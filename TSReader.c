@@ -189,7 +189,7 @@ char gszMainClass[256] = {TEXT("TSReaderMain")};
 char gszEPGGridClass[] = {"TSReaderEPGClass"};
 char gszChartClass[] = {"TSReaderChartClass"};
 char gszRestartNeeded[128] = {"For this change to take full effect you should restart "};
-char gszKeyName[64] = TEXT("Software\\TSReaderPro");
+char gszKeyName[64] = TEXT("Software\\TSReaderPro\\TSReader");	// profiles are TSReader-<name> siblings under gszProfilesKeyName
 #ifdef PRO
 char gszVideoMosaicClass[] = {"TSReaderVideoMosaicClass"};
 #endif PRO

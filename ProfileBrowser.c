@@ -15,7 +15,7 @@ extern char szLiteWarning[];
 extern char gszKeyName[];
 extern char gszMainClass[];
 char gszProfileClassName[] = {"TSReader.Profile"};
-char gszProfilesKeyName[] = {"Software\\COOL.STF"};
+char gszProfilesKeyName[] = {"Software\\TSReaderPro"};	// must be the parent of gszKeyName (TSReader.c)
 
 typedef struct _tagProfileList
 {

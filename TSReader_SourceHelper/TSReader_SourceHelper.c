@@ -6867,9 +6867,47 @@ int SourceHelper_ReadLineW(HANDLE hFile, wchar_t * szBuffer, int nMaxLength)
 	return 0;
 }
 
-BOOL SourceHelper_myGetOpenFileNameW(void * lpofn)
+// Wide-char twin of SourceHelper_myGetOpenFileName (ordinal 7); matches the
+// behaviour of Rod's 2.8.55 build (ordinal 58), used by TSReader_File*.dll 2.8.0.52.
+BOOL SourceHelper_myGetOpenFileNameW(LPOPENFILENAMEW lpofn)
 {
-	(void)lpofn;
+	int i;
+	wchar_t * szFileName = lpofn->lpstrFile;
+	wchar_t * szInitialDir = (wchar_t *)lpofn->lpstrInitialDir;
+
+	if (GetOpenFileNameW(lpofn) == FALSE)
+		return FALSE;
+
+	lstrcpyW(szInitialDir, szFileName);
+	for (i = lstrlenW(szInitialDir); i > 0; i--)
+	{
+		if (szInitialDir[i] == L'\\')
+			break;
+		szInitialDir[i] = 0;
+	}
+	return TRUE;
+}
+
+// Ordinal 64 in Rod's 2.8.55 build, imported by TSReader_Fwd_TCP.dll.
+// Reimplemented from that build: look up a program in the PAT and return its
+// PMT PID, PCR PID and the list of ES PIDs (no terminator written, as original).
+BOOL SourceHelper_GetProgramPIDs(int nProgramNumber, int * pnPMTPID, int * pnPCRPID, int * pnPIDs)
+{
+	int i, j;
+
+	if (!v)
+		return FALSE;
+	for (i = 0; i < MAX_PAT_ENTRIES && v->pat.pmt[i].nPMTPID != 0; i++)
+	{
+		if (v->pat.pmt[i].nProgramNumber == nProgramNumber)
+		{
+			*pnPMTPID = v->pat.pmt[i].nPMTPID;
+			*pnPCRPID = v->pat.pmt[i].nPCRPID;
+			for (j = 0; j < MAX_ESLIST_ENTRIES && v->pat.pmt[i].es[j].nESPID != 0; j++)
+				*pnPIDs++ = v->pat.pmt[i].es[j].nESPID;
+			return TRUE;
+		}
+	}
 	return FALSE;
 }
 
