@@ -15,6 +15,12 @@ void ATSCHuffmanDecode(int nBitBufferIndex, int type, int bytes, char * outtext)
 // In TSReader.c
 int GetLogicalChannelNumber(int nProgramNumber);
 
+// formatter_257.c (TSReader 2.8.57 port)
+BOOL DecodeMPEG2Descriptor257(BYTE * pDescriptorData, char * szOut);
+void FormatATSCServiceType(char * szOut, int nServiceType);
+void FormatATSCChannelNumber(char * szOut, int nMajor, int nMinor);
+void DecodeDescriptorNamesEx(char * szDescriptor, BYTE nDescriptorID, BYTE * pDescriptor);
+
 extern PVARIABLES v;
 extern Extern_Descriptor_Decode DescriptorDecode[5];
 
@@ -436,9 +442,19 @@ void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex
 		if (nPMTIndex != -1 && nESIndex != -1)
 		{
 			// Let's see if this is one of them fancy streams
-			if (IsAC3AudioStream(nPMTIndex, nESIndex) == TRUE)
+			if (IsAC3AudioStreamEx(nPMTIndex, nESIndex, FALSE) == TRUE)
 			{
 				lstrcpy(szStreamTypeEnglish, "Dolby AC3 Audio");
+				break;
+			}
+			if (IsAC4AudioStream(nPMTIndex, nESIndex) == TRUE)
+			{
+				lstrcpy(szStreamTypeEnglish, "Dolby AC4 Audio");
+				break;
+			}
+			if (IsEAC3AudioStream(nPMTIndex, nESIndex) == TRUE)
+			{
+				lstrcpy(szStreamTypeEnglish, "Dolby E-AC3 Audio");
 				break;
 			}
 			if (IsPCMAudioStream(nPMTIndex, nESIndex) == TRUE)
@@ -489,13 +505,13 @@ void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex
 		lstrcpy(szStreamTypeEnglish, "ISO/IEC 13818-1 auxiliary");
 		break;
 	case 0x0f:
-		lstrcpy(szStreamTypeEnglish, "MPEG-2 AAC Audio");
+		lstrcpy(szStreamTypeEnglish, "MPEG AAC ADTS Audio");
 		break;
 	case 0x10:
 		lstrcpy(szStreamTypeEnglish, "MPEG-4 Video");
 		break;
 	case 0x11:
-		lstrcpy(szStreamTypeEnglish, "MPEG-4 Audio");
+		lstrcpy(szStreamTypeEnglish, "MPEG AAC LATM Audio");
 		break;
 	case 0x12:
 		lstrcpy(szStreamTypeEnglish, "ISO/IEC 14496-1 SL-packetized stream");
@@ -527,17 +543,37 @@ void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex
 	case 0x1B:
 		lstrcpy(szStreamTypeEnglish, "H.264 Video");
 		break;
+	case 0x21:
+		lstrcpy(szStreamTypeEnglish, "JPEG 2000 Video");
+		break;
+	case 0x24:
+		lstrcpy(szStreamTypeEnglish, "H.265 Video");
+		break;
+	case 0x32:
+		lstrcpy(szStreamTypeEnglish, "H.266 Video");
+		break;
 	case 0x7f:
 		lstrcpy(szStreamTypeEnglish, "IPMP stream");
 		break;
 	case 0x81:
 		lstrcpy(szStreamTypeEnglish, "AC-3 Audio");
 		break;
+	case 0x82:
+		// SCTE-27 subtitles on ATSC/SCTE networks
+		if (v->nNetworkPID == 0x0ffe || v->nNetworkPID == 0x1ffc)
+		{
+			lstrcpy(szStreamTypeEnglish, "SCTE-27 Subtitles");
+			break;
+		}
+		goto stream_type_default;
 	case 0x83:
 		lstrcpy(szStreamTypeEnglish, "LPCM Audio");
 		break;
 	case 0x85:
 		lstrcpy(szStreamTypeEnglish, "DTS Audio");
+		break;
+	case 0x86:
+		lstrcpy(szStreamTypeEnglish, "CUE Messages");
 		break;
 	case 0x87:
 		lstrcpy(szStreamTypeEnglish, "Enhanced AC-3 Audio");
@@ -549,7 +585,8 @@ void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex
 		lstrcpy(szStreamTypeEnglish, "VC1 Video");
 		break;
 	default:
-		if (v->nNetworkPID != 0x0010)
+stream_type_default:
+		if (v->nNetworkPID != 0x0010 || v->fStreamType0x80AlwaysDCIIVideo)
 		{
 			if (nStreamType == 0x80)
 			{
@@ -565,6 +602,7 @@ void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex
 	}
 }
 
+// Service types per EN 300 468 v1.16 (updated to match TSReader 2.8.57)
 void DecodeServiceType(char * szServiceType, int nServiceType)
 {
 	switch(nServiceType)
@@ -591,31 +629,28 @@ void DecodeServiceType(char * szServiceType, int nServiceType)
 		lstrcpy(szServiceType, "mosaic service");
 		break;
 	case 0x07:
-		lstrcpy(szServiceType, "PAL coded signal");
+		lstrcpy(szServiceType, "FM radio service");
 		break;
 	case 0x08:
-		lstrcpy(szServiceType, "SECAM coded signal");
-		break;
-	case 0x09:
-		lstrcpy(szServiceType, "D/D2-MAC");
+		lstrcpy(szServiceType, "DVB SRM service");
 		break;
 	case 0x0A:
-		lstrcpy(szServiceType, "FM Radio");
+		lstrcpy(szServiceType, "advanced codec digital radio sound service");
 		break;
 	case 0x0B:
-		lstrcpy(szServiceType, "NTSC coded signal");
+		lstrcpy(szServiceType, "advanced codec mosaic service");
 		break;
 	case 0x0C:
 		lstrcpy(szServiceType, "data broadcast service");
 		break;
 	case 0x0D:
-		lstrcpy(szServiceType, "reserved for Common Interface Usage");
+		lstrcpy(szServiceType, "reserved for Common Interface Usage (EN 50221)");
 		break;
 	case 0x0E:
-		lstrcpy(szServiceType, "RCS Map (see EN 301 790 [24] )");
+		lstrcpy(szServiceType, "RCS Map (see EN 301 790)");
 		break;
 	case 0x0F:
-		lstrcpy(szServiceType, "RCS FLS (see EN 301 790 [24] )");
+		lstrcpy(szServiceType, "RCS FLS (see EN 301 790)");
 		break;
 	case 0x10:
 		lstrcpy(szServiceType, "DVB MHP service");
@@ -624,22 +659,25 @@ void DecodeServiceType(char * szServiceType, int nServiceType)
 		lstrcpy(szServiceType, "MPEG-2 HD digital television service");
 		break;
 	case 0x16:
-		lstrcpy(szServiceType, "advanced codec SD digital television");
+		lstrcpy(szServiceType, "H.264/AVC SD digital television service");
 		break;
 	case 0x17:
-		lstrcpy(szServiceType, "advanced codec SD NVOD time-shifted");
+		lstrcpy(szServiceType, "H.264/AVC SD NVOD time-shifted service");
 		break;
 	case 0x18:
-		lstrcpy(szServiceType, "advanced codec SD NVOD reference");
+		lstrcpy(szServiceType, "H.264/AVC SD NVOD reference service");
 		break;
 	case 0x19:
-		lstrcpy(szServiceType, "advanced codec HD digital television");
+		lstrcpy(szServiceType, "H.264/AVC HD digital television service");
 		break;
 	case 0x1A:
-		lstrcpy(szServiceType, "advanced codec HD NVOD time-shifted");
+		lstrcpy(szServiceType, "H.264/AVC HD NVOD time-shifted service");
 		break;
 	case 0x1B:
-		lstrcpy(szServiceType, "advanced codec HD NVOD reference");
+		lstrcpy(szServiceType, "H.264/AVC HD NVOD reference service");
+		break;
+	case 0x1F:
+		lstrcpy(szServiceType, "H.265/HEVC digital television service");
 		break;
 	default:
 		if (nServiceType >= 0x80 && nServiceType <= 0xfe)
@@ -925,8 +963,12 @@ void FormatDVBTHierarchyInformation(char * szHierarchyInformation, int nHierarch
 	}
 }
 
-void DecodeDescriptorNames(char * szDescriptor, BYTE nDescriptorID)
+// Descriptor names - updated to match TSReader 2.8.57. pDescriptor (may be NULL) points at the
+// descriptor tag byte so the extension descriptors (0x3f ISO, 0x7f DVB) can be named.
+void DecodeDescriptorNamesEx(char * szDescriptor, BYTE nDescriptorID, BYTE * pDescriptor)
 {
+	char * szName = NULL;
+
 #ifdef PRO
 	{
 		int i;
@@ -946,402 +988,561 @@ void DecodeDescriptorNames(char * szDescriptor, BYTE nDescriptorID)
 
 	switch(nDescriptorID)
 	{
-	case 0:
-	case 1:
-		lstrcpy(szDescriptor, "Reserved");
+	case 0x00:
+	case 0x01:
+		wsprintf(szDescriptor, "Reserved: 0x%02x", nDescriptorID);
 		return;
-	case 2:
-		lstrcpy(szDescriptor, "Video Stream");
+	case 0x02:
+		szName = "Video Stream";
 		break;
-	case 3:
-		lstrcpy(szDescriptor, "Audio Stream");
+	case 0x03:
+		szName = "Audio Stream";
 		break;
-	case 4:
-		lstrcpy(szDescriptor, "Hierarchy");
+	case 0x04:
+		szName = "Hierarchy";
 		break;
-	case 5:
-		lstrcpy(szDescriptor, "Registration");
+	case 0x05:
+		szName = "Registration";
 		break;
-	case 6:
-		lstrcpy(szDescriptor, "Data Stream Alignment");
+	case 0x06:
+		szName = "Data Stream Alignment";
 		break;
-	case 7:
-		lstrcpy(szDescriptor, "Target Background Grid");
+	case 0x07:
+		szName = "Target Background Grid";
 		break;
-	case 8:
-		lstrcpy(szDescriptor, "Video Window");
+	case 0x08:
+		szName = "Video Window";
 		break;
-	case 9:
-		lstrcpy(szDescriptor, "CA");
+	case 0x09:
+		szName = "CA";
 		break;
-	case 10:
-		lstrcpy(szDescriptor, "ISO639 Language");
+	case 0x0a:
+		szName = "ISO639 Language";
 		break;
-	case 11:
-		lstrcpy(szDescriptor, "System Clock");
+	case 0x0b:
+		szName = "System Clock";
 		break;
-	case 12:
-		lstrcpy(szDescriptor, "Multiplex Buffer Utilization");
+	case 0x0c:
+		szName = "Multiplex Buffer Utilization";
 		break;
-	case 13:
-		lstrcpy(szDescriptor, "Copyright");
+	case 0x0d:
+		szName = "Copyright";
 		break;
-	case 14:
-		lstrcpy(szDescriptor, "Maximum Bitrate");
+	case 0x0e:
+		szName = "Maximum Bitrate";
 		break;
-	case 15:
-		lstrcpy(szDescriptor, "Private Data Indicator");
+	case 0x0f:
+		szName = "Private Data Indicator";
 		break;
-	case 16:
-		lstrcpy(szDescriptor, "Smoothing Buffer");
+	case 0x10:
+		szName = "Smoothing Buffer";
 		break;
-	case 17:
-		lstrcpy(szDescriptor, "STD");
+	case 0x11:
+		szName = "STD";
 		break;
-	case 18:
-		lstrcpy(szDescriptor, "IBP");
+	case 0x12:
+		szName = "IBP";
 		break;
-	case 19:
-	case 20:
-	case 21:
-	case 22:
-	case 23:
-	case 24:
-	case 25:
-	case 26:
-		lstrcpy(szDescriptor, "Defined in ISO/IEC 13818-6");
+	case 0x13:
+	case 0x14:
+	case 0x15:
+	case 0x16:
+	case 0x17:
+	case 0x18:
+	case 0x19:
+	case 0x1a:
+		szName = "Defined in ISO/IEC 13818-6";
 		break;
-	case 27:
-		lstrcpy(szDescriptor, "MPEG-4 video");
+	case 0x1b:
+		szName = "MPEG-4 video";
 		break;
-	case 28:
-		lstrcpy(szDescriptor, "MPEG-4 audio");
+	case 0x1c:
+		szName = "MPEG-4 audio";
 		break;
-	case 29:
-		lstrcpy(szDescriptor, "IOD");
+	case 0x1d:
+		szName = "IOD";
 		break;
-	case 30:
-		lstrcpy(szDescriptor, "SL");
+	case 0x1e:
+		szName = "SL";
 		break;
-	case 31:
-		lstrcpy(szDescriptor, "FMC");
+	case 0x1f:
+		szName = "FMC";
 		break;
-	case 32:
-		lstrcpy(szDescriptor, "External ES ID");
+	case 0x20:
+		szName = "External ES ID";
 		break;
-	case 33:
-		lstrcpy(szDescriptor, "MuxCode");
+	case 0x21:
+		szName = "MuxCode";
 		break;
-	case 34:
-		lstrcpy(szDescriptor, "FmxBufferSize");
+	case 0x22:
+		szName = "FmxBufferSize";
 		break;
-	case 35:
-		lstrcpy(szDescriptor, "MultiplexBuffer");
+	case 0x23:
+		szName = "MultiplexBuffer";
 		break;
-	case 36:
-		lstrcpy(szDescriptor, "Content labeling");
+	case 0x24:
+		szName = "Content labeling";
 		break;
-	case 37:
-		lstrcpy(szDescriptor, "Metadata pointer");
+	case 0x25:
+		szName = "Metadata pointer";
 		break;
-	case 38:
-		lstrcpy(szDescriptor, "Metadata");
+	case 0x26:
+		szName = "Metadata";
 		break;
-	case 39:
-		lstrcpy(szDescriptor, "Metadata STD");
+	case 0x27:
+		szName = "Metadata STD";
 		break;
-	case 40:
-		lstrcpy(szDescriptor, "AVC video descriptor");
+	case 0x28:
+		szName = "AVC video";
 		break;
-	case 41:
-		lstrcpy(szDescriptor, "IPMP");
+	case 0x29:
+		szName = "IPMP";
 		break;
-	case 42:
-		lstrcpy(szDescriptor, "AVC timing and HRD");
+	case 0x2a:
+		szName = "AVC timing and HRD";
 		break;
-	case 43:
-		lstrcpy(szDescriptor, "MPEG-2 AAC audio");
+	case 0x2b:
+		szName = "MPEG AAC audio";
+		break;
+	case 0x38:
+		szName = "HEVC video";
 		break;
 	case 0x40:
-		lstrcpy(szDescriptor, "Network Name");
+		szName = "Network Name";
 		break;
 	case 0x41:
-		lstrcpy(szDescriptor, "Service List");
+		szName = "Service List";
 		break;
 	case 0x42:
-		lstrcpy(szDescriptor, "Stuffing");
+		szName = "Stuffing";
 		break;
 	case 0x43:
-		lstrcpy(szDescriptor, "Satellite Delivery System");
+		szName = "Satellite Delivery System";
 		break;
 	case 0x44:
-		lstrcpy(szDescriptor, "Cable Delivery System");
+		szName = "Cable Delivery System";
 		break;
 	case 0x45:
-		lstrcpy(szDescriptor, "VBI Data");
+		szName = "VBI Data";
 		break;
 	case 0x46:
-		lstrcpy(szDescriptor, "VBI Teletext");
+		szName = "VBI Teletext";
 		break;
 	case 0x47:
-		lstrcpy(szDescriptor, "Bouquet Name");
+		szName = "Bouquet Name";
 		break;
 	case 0x48:
-		lstrcpy(szDescriptor, "Service");
+		szName = "Service";
 		break;
 	case 0x49:
-		lstrcpy(szDescriptor, "Country Availability");
+		szName = "Country Availability";
 		break;
 	case 0x4a:
-		lstrcpy(szDescriptor, "Linkage");
+		szName = "Linkage";
 		break;
 	case 0x4b:
-		lstrcpy(szDescriptor, "NVOD Reference");
+		szName = "NVOD Reference";
 		break;
 	case 0x4c:
-		lstrcpy(szDescriptor, "Time Shifted Service");
+		szName = "Time Shifted Service";
 		break;
 	case 0x4d:
-		lstrcpy(szDescriptor, "Short Event");
+		szName = "Short Event";
 		break;
 	case 0x4e:
-		lstrcpy(szDescriptor, "Extended Event");
+		szName = "Extended Event";
 		break;
 	case 0x4f:
-		lstrcpy(szDescriptor, "Time Shifted Event");
+		szName = "Time Shifted Event";
 		break;
 	case 0x50:
-		lstrcpy(szDescriptor, "Component");
+		szName = "Component";
 		break;
 	case 0x51:
-		lstrcpy(szDescriptor, "Mosaic");
+		szName = "Mosaic";
 		break;
 	case 0x52:
-		lstrcpy(szDescriptor, "Stream Identifier");
+		szName = "Stream Identifier";
 		break;
 	case 0x53:
-		lstrcpy(szDescriptor, "CA Identifier");
+		szName = "CA Identifier";
 		break;
 	case 0x54:
-		lstrcpy(szDescriptor, "Content");
+		szName = "Content";
 		break;
 	case 0x55:
-		lstrcpy(szDescriptor, "Parental Rating");
+		szName = "Parental Rating";
 		break;
 	case 0x56:
-		lstrcpy(szDescriptor, "Teletext");
+		szName = "Teletext";
 		break;
 	case 0x57:
-		lstrcpy(szDescriptor, "Telephone");
+		szName = "Telephone";
 		break;
 	case 0x58:
-		lstrcpy(szDescriptor, "Local Time Offset");
+		szName = "Local Time Offset";
 		break;
 	case 0x59:
-		lstrcpy(szDescriptor, "Subtitling");
+		szName = "Subtitling";
+		break;
+	case 0x5a:
+		szName = "Terrestrial Delivery System";
+		break;
+	case 0x5b:
+		szName = "Multi lingual network name";
+		break;
+	case 0x5c:
+		szName = "Multi lingual bouquet name";
+		break;
+	case 0x5d:
+		szName = "Multi lingual service name";
+		break;
+	case 0x5e:
+		szName = "Multi lingual component name";
 		break;
 	case 0x5f:
-		lstrcpy(szDescriptor, "Private Data Specifier");
+		szName = "Private Data Specifier";
 		break;
 	case 0x60:
-		lstrcpy(szDescriptor, "Service Move");
+		szName = "Service Move";
 		break;
 	case 0x61:
-		lstrcpy(szDescriptor, "Short Smoothing Buffer");
+		szName = "Short Smoothing Buffer";
 		break;
 	case 0x62:
-		lstrcpy(szDescriptor, "Frequency List");
+		szName = "Frequency List";
 		break;
 	case 0x63:
-		lstrcpy(szDescriptor, "Partial Transport Stream");
+		szName = "Partial Transport Stream";
 		break;
 	case 0x64:
-		lstrcpy(szDescriptor, "Data Broadcast");
+		szName = "Data Broadcast";
 		break;
 	case 0x65:
-		lstrcpy(szDescriptor, "CA System");
+		szName = "CA System";
 		break;
 	case 0x66:
-		lstrcpy(szDescriptor, "Data Broadcast ID");
+		szName = "Data Broadcast ID";
 		break;
 	case 0x67:
-		lstrcpy(szDescriptor, "Transport Stream");
+		szName = "Transport Stream";
 		break;
 	case 0x68:
-		lstrcpy(szDescriptor, "DSNG");
+		szName = "DSNG";
 		break;
 	case 0x69:
-		lstrcpy(szDescriptor, "PDC");
+		szName = "PDC";
 		break;
 	case 0x6a:
-		lstrcpy(szDescriptor, "AC3 Audio");
+		szName = "AC3 Audio";
 		break;
 	case 0x6b:
-		lstrcpy(szDescriptor, "Ancillary Data");
+		szName = "Ancillary Data";
 		break;
 	case 0x6c:
-		lstrcpy(szDescriptor, "Cell List");
+		szName = "Cell List";
 		break;
 	case 0x6d:
-		lstrcpy(szDescriptor, "Cell Frequency Link");
+		szName = "Cell Frequency Link";
 		break;
 	case 0x6e:
-		lstrcpy(szDescriptor, "Announcement Support");
+		szName = "Announcement Support";
 		break;
 	case 0x6f:
-		lstrcpy(szDescriptor, "Application Signalling");
+		szName = "Application Signalling";
 		break;
 	case 0x70:
-		lstrcpy(szDescriptor, "Adaptation Field Data");
+		szName = "Adaptation Field Data";
 		break;
 	case 0x71:
-		lstrcpy(szDescriptor, "Service Identifier");
+		szName = "Service Identifier";
 		break;
 	case 0x72:
-		lstrcpy(szDescriptor, "Service Availability");
+		szName = "Service Availability";
 		break;
 	case 0x73:
-		lstrcpy(szDescriptor, "Default Authority");
+		szName = "Default Authority";
 		break;
 	case 0x74:
-		lstrcpy(szDescriptor, "Related Content");
+		szName = "Related Content";
 		break;
 	case 0x75:
-		lstrcpy(szDescriptor, "TVA ID");
+		szName = "TVA ID";
 		break;
 	case 0x76:
-		lstrcpy(szDescriptor, "Content Identifier");
+		szName = "Content Identifier";
 		break;
 	case 0x77:
-		lstrcpy(szDescriptor, "Time Slice FEC Identifier");
+		szName = "Time Slice FEC Identifier";
 		break;
 	case 0x78:
-		lstrcpy(szDescriptor, "ECM Repetition Rate");
+		szName = "ECM Repetition Rate";
 		break;
 	case 0x79:
-		lstrcpy(szDescriptor, "S2 Satellite Delivery System");
+		szName = "S2 Satellite Delivery System";
 		break;
 	case 0x7a:
-		lstrcpy(szDescriptor, "Enhanced AC-3");
+		szName = "Enhanced AC-3";
 		break;
 	case 0x7b:
-		lstrcpy(szDescriptor, "DTS");
+		szName = "DTS";
 		break;
 	case 0x7c:
-		lstrcpy(szDescriptor, "AAC");
+		szName = "AAC";
+		break;
+	case 0x7d:
+		szName = "XAIT";
+		break;
+	case 0x7e:
+		szName = "FTA Content Management";
+		break;
+	case 0x3f:	// ISO/IEC 13818-1 extension descriptor
+		if (pDescriptor == NULL)
+		{
+			szName = "Extension";
+			break;
+		}
+		if (pDescriptor[2] < 17)
+		{
+			static char * szISOExtension[] = {
+				"Extended Reserved",
+				"Extended Forbidden",
+				"OD Update",
+				"HEVC timing and HRD",
+				"AF extensions",
+				"HEVC operation point",
+				"HEVC hierarchy extension",
+				"Green extension",
+				"MPEG-H 3dAudio",
+				"MPEG-H 3dAudio config",
+				"MPEG-H 3dAudio scene",
+				"MPEG-H 3dAudio text label",
+				"MPEG-H 3dAudio multi-stream",
+				"MPEG-H_3dAudio_drc_loudness",
+				"MPEG-H_3dAudio_command",
+				"Quality_extension",
+				"Virtual_segmentation",
+			};
+			szName = szISOExtension[pDescriptor[2]];
+			break;
+		}
+		wsprintf(szDescriptor, "Rec. ITU-T H.222.0 | ISO/IEC 13818-1 Reserved (%02x) Descriptor", pDescriptor[2]);
+		return;
+	case 0x7f:	// DVB extension descriptor
+		if (pDescriptor == NULL)
+		{
+			szName = "Extension";
+			break;
+		}
+		switch(pDescriptor[2])
+		{
+		case 0x00:
+			szName = "Image Icon";
+			break;
+		case 0x01:
+			szName = "CPCM delivery signaling";
+			break;
+		case 0x02:
+			szName = "CP";
+			break;
+		case 0x03:
+			szName = "CP Identifier";
+			break;
+		case 0x04:
+			szName = "T2 delivery system";
+			break;
+		case 0x05:
+			szName = "SH delivery system";
+			break;
+		case 0x06:
+			szName = "Supplimentary audio";
+			break;
+		case 0x07:
+			szName = "Network change notify";
+			break;
+		case 0x08:
+			szName = "Message";
+			break;
+		case 0x09:
+			szName = "Target region";
+			break;
+		case 0x0a:
+			szName = "Target region name";
+			break;
+		case 0x0b:
+			szName = "Service relocated";
+			break;
+		case 0x11:
+			szName = "T2-MI";
+			break;
+		case 0x15:
+			szName = "AC-4 audio";
+			break;
+		default:
+			if (v->nNetworkPID == 0x0010 || v->nNetworkPID == -1)
+				wsprintf(szDescriptor, "Extended Undefined 0x%02x Descriptor", pDescriptor[2]);
+			else
+				wsprintf(szDescriptor, "Reserved for future use: 0x%02x Descriptor", pDescriptor[2]);
+			return;
+		}
 		break;
 	case 0x80:
 		if (v->nNetworkPID == 0x1ffb)
-			lstrcpy(szDescriptor, "ATSC Stuffing");
+			szName = "ATSC Stuffing";
 		else if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Stuffing");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Stuffing";
 		break;
 	case 0x81:
 		if (v->nNetworkPID == 0x1ffb)
-			lstrcpy(szDescriptor, "ATSC AC-3 audio");
+			szName = "ATSC AC-3 audio";
 		else if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII AC-3 audio");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII AC-3 audio";
 		break;
 	case 0x82:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Frame Rate");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Frame Rate";
 		break;
 	case 0x83:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Extended Video");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Extended Video";
 		break;
 	case 0x84:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Component Name");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
-		break;
-	case 0x86:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Caption Service");
-		break;
-	case 0x87:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Content Advisory");
+			szName = "DCII Component Name";
 		break;
 	case 0x90:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Frequency Specification");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Frequency Specification";
 		break;
 	case 0x91:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Modulation Parameters");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Modulation Parameters";
 		break;
 	case 0x92:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Transport Stream ID");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
-		break;
-	case 0xa0:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Extended Channel Name");
-		break;
-	case 0xa1:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Service Location");
-		break;
-	case 0xa2:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Time-shifted Service");
-		break;
-	case 0xa3:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Component Name");
-		break;
-	case 0xa8:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC DCC Departing Request");
-		break;
-	case 0xa9:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC DCC Arriving Request");
-		break;
-	case 0xaa:
-		if (v->nNetworkPID != 0x1ffb)
-			goto DecodeDescriptorNames_ForceDefault;
-		lstrcpy(szDescriptor, "ATSC Redistribution Control");
+			szName = "DCII Transport Stream ID";
 		break;
 	case 0xc0:
 		if (v->nNetworkPID == 0x0ffe)
-			lstrcpy(szDescriptor, "DCII Banner Override");
-		else
-			goto DecodeDescriptorNames_ForceDefault;
+			szName = "DCII Banner Override";
 		break;
-	default:
-DecodeDescriptorNames_ForceDefault:
-		if (nDescriptorID < 64)
+	case 0x86:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Caption Service";
+		break;
+	case 0x87:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Content Advisory";
+		break;
+	case 0xa0:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Extended Channel Name";
+		break;
+	case 0xa1:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Service Location";
+		break;
+	case 0xa2:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Time-shifted Service";
+		break;
+	case 0xa3:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Component Name";
+		break;
+	case 0xa8:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC DCC Departing Request";
+		break;
+	case 0xa9:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC DCC Arriving Request";
+		break;
+	case 0xaa:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Redistribution Control";
+		break;
+	case 0xab:
+		if (v->nNetworkPID == 0x1ffb)
+			szName = "ATSC Genre";
+		break;
+	case 0xc3:
+		if (v->nNetworkPID == 0x0010)
+			szName = v->fISDB ? "Partial Transport Stream Time" : "Auxiliary PAT Location";
+		break;
+	case 0xc4:
+		if (v->nNetworkPID == 0x0010)
+			szName = v->fISDB ? "Audio Component" : "Auxiliary CAT Location";
+		break;
+	case 0xc1:
+		if (v->fISDB)
+			szName = "Digital Copy Control";
+		break;
+	case 0xc7:
+		if (v->fISDB)
+			szName = "Data Content";
+		break;
+	case 0xcd:
+		if (v->fISDB)
+			szName = "TS Information";
+		break;
+	case 0xce:
+		if (v->fISDB)
+			szName = "Extended Broadcast";
+		break;
+	case 0xcf:
+		if (v->fISDB)
+			szName = "Logo Transmission";
+		break;
+	case 0xd6:
+		if (v->fISDB)
+			szName = "Event Group";
+		break;
+	case 0xd7:
+		if (v->fISDB)
+			szName = "SI Parameter";
+		break;
+	case 0xd8:
+		if (v->fISDB)
+			szName = "Broadcaster Name";
+		break;
+	case 0xde:
+		if (v->fISDB)
+			szName = "Content Availability";
+		break;
+	case 0xfa:
+		if (v->fISDB)
+			szName = "Terrestrial Delivery System";
+		break;
+	case 0xfb:
+		if (v->fISDB)
+			szName = "Partial Reception";
+		break;
+	case 0xfd:
+		if (v->fISDB)
+			szName = "Data Component";
+		break;
+	case 0xfe:
+		if (v->fISDB)
+			szName = "System Management";
+		break;
+	}
+
+	if (szName == NULL)
+	{
+		if (nDescriptorID < 0x40)
 			wsprintf(szDescriptor, "ISO/IEC 13818-1 Reserved Descriptor: 0x%02x", nDescriptorID);
 		else
 			wsprintf(szDescriptor, "User Private Descriptor: 0x%02x", nDescriptorID);
 		return;
 	}
+	lstrcpy(szDescriptor, szName);
 	lstrcat(szDescriptor, " Descriptor");
+}
+
+void DecodeDescriptorNames(char * szDescriptor, BYTE nDescriptorID)
+{
+	DecodeDescriptorNamesEx(szDescriptor, nDescriptorID, NULL);
 }
 
 void FormatCASystemName(int nCASystemID, char * szCAName)
@@ -1402,7 +1603,14 @@ void FormatCASystemName(int nCASystemID, char * szCAName)
 	else if (nCASystemID == 0x4ad6 || nCASystemID == 0x4ad7)	lstrcat(szCAName, "SK Telecom Co., Ltd.");
 	else if (nCASystemID == 0x4ad8 || nCASystemID == 0x4ad9)	lstrcat(szCAName, "Enigma Systems");
 	else if (nCASystemID == 0x4ae0 || nCASystemID == 0x4ae1)	lstrcat(szCAName, "Digi Raum Electronics Co. Ltd.");
+	else if (nCASystemID == 0x4aea)					lstrcat(szCAName, "CryptoQAM");
+	else if (nCASystemID == 0x5601)					lstrcat(szCAName, "Verimatrix, Inc. #1");
+	else if (nCASystemID == 0x5602)					lstrcat(szCAName, "Verimatrix, Inc. #2");
+	else if (nCASystemID == 0x5603)					lstrcat(szCAName, "Verimatrix, Inc. #3");
+	else if (nCASystemID == 0x5604)					lstrcat(szCAName, "Verimatrix, Inc. #4");
 	else if (nCASystemID == 0x7f39)					lstrcat(szCAName, "PrediWave");
+	else if (nCASystemID == 0x1ec0)					lstrcat(szCAName, "Cryptoguard Cardless");
+	else if (nCASystemID == 0x4b24)					lstrcat(szCAName, "Prowill CAS");
 }
 
 void DecodeDTSAudioDescriptor(BYTE * pDescriptorData, char * szBuffer)
@@ -1729,6 +1937,10 @@ char * DecodeComponentAndStreamContent(int stream_content, int component_type)
 			return "DVB subtitles (normal) for display on 16:9 aspect ratio monitor";
 		case 0x13:
 			return "DVB subtitles (normal) for display on 2.21:1 aspect ratio monitor";
+		case 0x14:
+			return "DVB subtitles (normal) for display on a high definition monitor";
+		case 0x15:
+			return "DVB subtitles (normal) with plano-stereoscopic disparity for display on a high definition monitor";
 		case 0x20:
 			return "DVBsubtitles (for the hard of hearing)with nomonitor aspect ratio criticality";
 		case 0x21:
@@ -1737,6 +1949,10 @@ char * DecodeComponentAndStreamContent(int stream_content, int component_type)
 			return "DVBsubtitles (for the hard of hearing) for display on 16:9 aspect ratiomonitor";
 		case 0x23:
 			return "DVBsubtitles (for the hard of hearing) for display on 2.21:1 aspect ratiomonitor";
+		case 0x24:
+			return "DVB subtitles (for the hard of hearing) for display on a high definition monitor";
+		case 0x25:
+			return "DVB subtitles (for the hard of hearing) with plano-stereoscopic disparity for display on a high definition monitor";
 		default:
 			if (component_type >= 0xB0 && component_type <= 0xFE)
 				return "user defined";
@@ -2112,7 +2328,7 @@ void DecodeContentDescriptor(char * szBuffer, BYTE * pDescriptor)
 			int user_nibble_1 = get_bits(BM_USER_THREAD, 4);
 			int user_nibble_2 = get_bits(BM_USER_THREAD, 4);
 
-			wsprintf(szTemp, "Content: %s (user 0x%1x/0x%1x)\r\n",
+			wsprintf(szTemp, " Content: %s (user 0x%1x/0x%1x)\r\n",
 					 DecodeContentNibbles(content_nibble_level_1, content_nibble_level_2),
 					 user_nibble_1, user_nibble_2);
 			lstrcat(szBuffer, szTemp);				     
@@ -2137,13 +2353,23 @@ void DecodeParentalRatingDescriptor(char * szBuffer, BYTE * pDescriptor)
 			int rating = get_bits(BM_USER_THREAD, 8);
 			char szRating[64];
 
-			if (rating == 0)
+			if (country_code == 0x415553)	// AUS uses its own classification (2.8.57)
+			{
+				static char * szAUS[] = {
+					"Not classified", "Not classified", "P pre-school", "P pre-school", "C children", "C children",
+					"G general", "G general", "PG parental guidance recommended", "PG parental guidance recommended",
+					"M mature adult audience 15+", "M mature adult audience 15+",
+					"MA mature adult audience 15+", "MA mature adult audience 15+",
+					"AV adult strong violence 15+", "R restricted 18+" };
+				lstrcpy(szRating, rating < 16 ? szAUS[rating] : "Undefined");
+			}
+			else if (rating == 0)
 				lstrcpy(szRating, "undefined");
 			else if (rating >= 1 && rating <= 0x0f)
 				wsprintf(szRating, "%d years old", rating + 3);
 			else
 				lstrcpy(szRating, "defined by broadcaster");
-			wsprintf(szTemp, "Parental rating: Country %c%c%c Rating %s\r\n",
+			wsprintf(szTemp, " Parental rating: Country %c%c%c Rating %s\r\n",
 				     country_code >> 16, country_code >> 8, country_code & 0xff,
 					 szRating);
 			lstrcat(szBuffer, szTemp);
@@ -2298,6 +2524,8 @@ void DecodeATSCCaptionServceDescriptor(char * szBuffer, BYTE * pDescriptor)
 					int reserved4 = get_bits(BM_USER_THREAD, 14);
 
 					wsprintf(szTemp, " Language: %s Format: %s\r\n", szLanguage, szCaptionFormat);
+					lstrcat(szBuffer, szTemp);
+					wsprintf(szTemp, " Easy Reader: %d Wide Aspect: %d\r\n", easy_reader, wide_aspect_ration);
 					lstrcat(szBuffer, szTemp);
 				}
 			}
@@ -2534,6 +2762,14 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 		}
 	}
 #endif PRO
+
+	// Descriptors added or reworked in 2.8.57 (formatter_257.c)
+	if (DecodeMPEG2Descriptor257(pDescriptorData, szTemp))
+	{
+		lstrcat(v->szSIFormatBuffer, szTemp);
+		return;
+	}
+	szTemp[0] = '\0';
 
 	switch(pDescriptorData[0])
 	{
@@ -4544,7 +4780,26 @@ char * GetTableDescription(nTableID)
 		return "Program Map Table (PMT - MPEG)";
 	case 0x03:
 		return "Transport Stream Description (TSDT - MPEG)";
-		break;
+	case 0x04:
+		return "ISO/IEC 14496 scene description";
+	case 0x05:
+		return "ISO/IEC 14496 object description";
+	case 0x06:
+		return "Metadata";
+	case 0x07:
+		return "ISO/IEC 13818-11 IPMP control";
+	case 0x3a:
+		return "DSM CC multiprotocol encapsulated";
+	case 0x3b:
+		return "DSM CC U-N messages";
+	case 0x3c:
+		return "DSM CC Download Data Messages";
+	case 0x3d:
+		return "DSM CC stream descriptor list";
+	case 0x3e:
+		return "DSM CC privately defined";
+	case 0x3f:
+		return "DSM CC addressable";
 	case 0x40:
 		if (v->nNetworkPID == 0x0010)
 			return "Network Information Actual (NIT - DVB)";
@@ -4646,18 +4901,26 @@ char * GetTableDescription(nTableID)
 	case 0xc2:
 		if (v->nNetworkPID == 0x0ffe)
 			return "Network Information (DCII)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Network Information (NIT - SCTE)";
 		break;
 	case 0xc3:
 		if (v->nNetworkPID == 0x0ffe)
 			return "Network Text (DCII)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Network Text (NTT - SCTE)";
 		break;
 	case 0xc4:
 		if (v->nNetworkPID == 0x0ffe)
 			return "Virtual Channel (DCII)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Short-form Virtual Channel (S-CVT - SCTE)";
 		break;
 	case 0xc5:
 		if (v->nNetworkPID == 0x0ffe)
 			return "System Time (DCII)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "System Time (STT - SCTE)";
 		break;
 	case 0xc6:
 		if (v->nNetworkPID == 0x0ffe)
@@ -4666,18 +4929,26 @@ char * GetTableDescription(nTableID)
 	case 0xc7:
 		if (v->nNetworkPID == 0x1ffb)
 			return "Master Guide Table (MGT - ATSC)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Master Guide Table (MGT - SCTE)";
 		break;
 	case 0xc8:
 		if (v->nNetworkPID == 0x1ffb)
 			return "Terrestrial Virtual Channel Table (TVCT - ATSC)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Reserved (SCTE)";
 		break;
 	case 0xc9:
 		if (v->nNetworkPID == 0x1ffb)
 			return "Cable Virtual Channel Table (CVCT - ATSC)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Long-form Virtual Channel Table (L-CVT - SCTE)";
 		break;
 	case 0xca:
 		if (v->nNetworkPID == 0x1ffb)
 			return "Rating Region Table (RRT - ATSC)";
+		if (v->nNetworkPID == 0x1ffc)
+			return "Rating Region Table (RRT - SCTE)";
 		break;
 	case 0xcb:
 		if (v->nNetworkPID == 0x1ffb)
@@ -4690,6 +4961,18 @@ char * GetTableDescription(nTableID)
 	case 0xcd:
 		if (v->nNetworkPID == 0x1ffb)
 			return "System Time Table (STT - ATSC)";
+		break;
+	case 0xd6:
+		if (v->nNetworkPID == 0x1ffc)
+			return "Aggregate Event Information (AEIT - SCTE)";
+		break;
+	case 0xd7:
+		if (v->nNetworkPID == 0x1ffc)
+			return "Aggregate Extended Text (AETT - SCTE)";
+		break;
+	case 0xd8:
+		if (v->nNetworkPID == 0x1ffc)
+			return "Cable Emergency Alert Message (SCTE)";
 		break;
 	}
 
@@ -4732,7 +5015,7 @@ char * FormatNITEntry(int nTransportStreamID, BOOL fIncludeHTMLTags)
 			char szDescriptor[128];
 			char szTemp[256];
 
-			DecodeDescriptorNames(szDescriptor, descriptor_tag);
+			DecodeDescriptorNamesEx(szDescriptor, (BYTE)descriptor_tag, pDescriptors);
 			wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 			DecodeMPEG2Descriptor(pDescriptors, fIncludeHTMLTags);
@@ -4853,7 +5136,7 @@ char * FormatNITEntry(int nTransportStreamID, BOOL fIncludeHTMLTags)
 			{
 				char szDescriptor[128];
 				char szTemp[256];
-				DecodeDescriptorNames(szDescriptor, v->pNITData[nTransportStreamID]->pExtraDescriptors[i][0]);
+				DecodeDescriptorNamesEx(szDescriptor, v->pNITData[nTransportStreamID]->pExtraDescriptors[i][0], v->pNITData[nTransportStreamID]->pExtraDescriptors[i]);
 				wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -4943,7 +5226,7 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 				memset(v->szSIFormatBuffer, 0, sizeof(v->szSIFormatBuffer));
 
 				if (nLCN)
-					wsprintf(szChannelString, "%d/%d", nLCN, v->pChannelData[nChannelNumber]->nChannelNumber);
+					{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelString, "%s/%d", szLCN, v->pChannelData[nChannelNumber]->nChannelNumber); }
 				else
 					wsprintf(szChannelString, "%d", v->pChannelData[nChannelNumber]->nChannelNumber);
 
@@ -5290,7 +5573,7 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 								char szDescriptor[256];
 								char szTemp[256];
 
-								DecodeDescriptorNames(szDescriptor, pSortList[nEITIndex].pExtraDescriptors[i][0]);
+								DecodeDescriptorNamesEx(szDescriptor, pSortList[nEITIndex].pExtraDescriptors[i][0], pSortList[nEITIndex].pExtraDescriptors[i]);
 								wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 								lstrcat(v->szSIFormatBuffer, szTemp);
 								DecodeMPEG2Descriptor(pSortList[nEITIndex].pExtraDescriptors[i], FALSE);
@@ -5346,7 +5629,7 @@ char * FormatCAT(BOOL fHTMLMode)
 		if (v->cat.pDescriptor[i] == NULL)
 			break;
 
-		DecodeDescriptorNames(szDescriptor, v->cat.pDescriptor[i][0]);
+		DecodeDescriptorNamesEx(szDescriptor, v->cat.pDescriptor[i][0], v->cat.pDescriptor[i]);
 		wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 		lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5375,10 +5658,15 @@ char * FormatCVCT(int nCVCTIndex)
 
 		for (i = 0; i < v->cvct[nCVCTIndex].num_channels_in_section; i++)
 		{
-			wsprintf(szTemp, "Channel: %s (%d.%d) Program %d TSID %d (0x%04x)\r\n",
+			char szChannelNumber[32];
+			char szServiceType[64];
+
+			FormatATSCChannelNumber(szChannelNumber, v->cvct[nCVCTIndex].CVCTEntry[i].major_channel_number,
+									v->cvct[nCVCTIndex].CVCTEntry[i].minor_channel_number);
+			FormatATSCServiceType(szServiceType, v->cvct[nCVCTIndex].CVCTEntry[i].service_type);
+			wsprintf(szTemp, "Channel: %s (%s) Program %d TSID %d (0x%04x)\r\n",
 				v->cvct[nCVCTIndex].CVCTEntry[i].szShortName,
-				v->cvct[nCVCTIndex].CVCTEntry[i].major_channel_number,
-				v->cvct[nCVCTIndex].CVCTEntry[i].minor_channel_number,
+				szChannelNumber,
 				v->cvct[nCVCTIndex].CVCTEntry[i].program_number,
 				v->cvct[nCVCTIndex].CVCTEntry[i].channel_TSID,
 				v->cvct[nCVCTIndex].CVCTEntry[i].channel_TSID);
@@ -5395,8 +5683,8 @@ char * FormatCVCT(int nCVCTIndex)
 				v->cvct[nCVCTIndex].CVCTEntry[i].out_of_band,
 				v->cvct[nCVCTIndex].CVCTEntry[i].hide_guide);
 			lstrcat(v->szSIFormatBuffer, szTemp);
-			wsprintf(szTemp, "Service Type %d Source ID %d\r\n",
-				v->cvct[nCVCTIndex].CVCTEntry[i].service_type,
+			wsprintf(szTemp, "Service Type %s Source ID %d\r\n",
+				szServiceType,
 				v->cvct[nCVCTIndex].CVCTEntry[i].source_id);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5411,7 +5699,7 @@ char * FormatCVCT(int nCVCTIndex)
 					int nDescriptorLength = pAdditionalDescriptors[1];
 					char szDescriptor[128];
 
-					DecodeDescriptorNames(szDescriptor, nDescriptor);
+					DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, pAdditionalDescriptors);
 					wsprintf(szTemp, " Descriptor: %s\r\n", szDescriptor);
 					lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5435,7 +5723,7 @@ char * FormatCVCT(int nCVCTIndex)
 				int nDescriptorLength = pAdditionalDescriptors[1];
 				char szDescriptor[128];
 
-				DecodeDescriptorNames(szDescriptor, nDescriptor);
+				DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, pAdditionalDescriptors);
 				wsprintf(szTemp, " Descriptor: %s", szDescriptor);
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5471,7 +5759,7 @@ char * FormatBAT(int nBATIndex)
 				int nDescriptorLength = pDescriptors[1];
 				char szDescriptor[128];
 
-				DecodeDescriptorNames(szDescriptor, nDescriptor);
+				DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, pDescriptors);
 				wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5500,7 +5788,7 @@ char * FormatBAT(int nBATIndex)
 					int nDescriptorLength = pDescriptors[1];
 					char szDescriptor[128];
 
-					DecodeDescriptorNames(szDescriptor, nDescriptor);
+					DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, pDescriptors);
 					wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 					lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5562,7 +5850,7 @@ char * FormatMGT()
 				char szTemp[256];
 				char szDescriptor[128];
 
-				DecodeDescriptorNames(szDescriptor, nDescriptor);
+				DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, &v->mgt[i].pDescriptors[nDescriptorOffset]);
 				wsprintf(szTemp, " Descriptor: %s\r\n", szDescriptor);
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5586,7 +5874,7 @@ char * FormatMGT()
 			char szTemp[256];
 			char szDescriptor[128];
 
-			DecodeDescriptorNames(szDescriptor, nDescriptor);
+			DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, &v->pMGTDescriptors[nDescriptorOffset]);
 			wsprintf(szTemp, " Descriptor: %s\r\n", szDescriptor);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -5727,7 +6015,7 @@ char * FormatDVBTOT()
 			char szTemp[256];
 			char szDescriptor[128];
 
-			DecodeDescriptorNames(szDescriptor, nDescriptor);
+			DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, &v->dvbtot.pDescriptors[nDescriptorOffset]);
 			wsprintf(szTemp, "\r\nDescriptor: %s\r\n", szDescriptor);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -6031,7 +6319,7 @@ char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode)
 		char szLogicalChannelNumber[64] = {0};
 
 		if (nLCN != 0)
-			wsprintf(szLogicalChannelNumber, "%d/", nLCN);
+			FormatLogicalChannelNumber(szLogicalChannelNumber, nLCN, "/");
 
 		wsprintf(v->szSIFormatBuffer, "Program Number: %s%d\r\nPCR on PID %d (0x%04x)\r\nPMT Version: %d\r\n",
 			     szLogicalChannelNumber,
@@ -6044,7 +6332,12 @@ char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode)
 			wsprintf(szTemp, "Service name: %s\r\n", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 		}
-		if (nLCN)
+		if (nLCN & 0xffff0000)
+		{
+			wsprintf(szTemp, "Virtual channel number: %d.%d\r\n", (nLCN >> 16) & 0xffff, nLCN & 0xffff);
+			lstrcat(v->szSIFormatBuffer, szTemp);
+		}
+		else if (nLCN)
 		{
 			wsprintf(szTemp, "Logical channel number: %d\r\n", nLCN);
 			lstrcat(v->szSIFormatBuffer, szTemp);
@@ -6076,7 +6369,7 @@ char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode)
 				int nDescriptorLength = v->pat.pmt[nPMTIndex].pProgramInfo[nOffset + 1];
 				char szDescriptor[128];
 
-				DecodeDescriptorNames(szDescriptor, nDescriptor);
+				DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, &v->pat.pmt[nPMTIndex].pProgramInfo[nOffset]);
 				wsprintf(szTemp, "\r\nDescriptor: %s\r\n", szDescriptor);
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -6759,7 +7052,7 @@ char * FormatESEntry(int nESPID)
 						char szDescriptor[128];
 						int nThisDescriptorLength = (BYTE)pDescriptorData[nCurrentIndex + 1];
 
-						DecodeDescriptorNames(szDescriptor, pDescriptorData[nCurrentIndex]);
+						DecodeDescriptorNamesEx(szDescriptor, pDescriptorData[nCurrentIndex], &pDescriptorData[nCurrentIndex]);
 						wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 						lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -6853,7 +7146,7 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 			char szChannelString[48];
 
 			if (nLCN)
-				wsprintf(szChannelString, "%d/%d", nLCN, nChannelNumber);
+				{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelString, "%s/%d", szLCN, nChannelNumber); }
 			else
 				wsprintf(szChannelString, "%d", nChannelNumber);
 			QuickFormatNIT(szQuickNIT, v->pChannelData[nChannelNumber]->nTransportStreamID, FALSE);
@@ -6912,7 +7205,7 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 				{
 					char szDescriptor[128];
 					char szTemp[256];
-					DecodeDescriptorNames(szDescriptor, v->pChannelData[nChannelNumber]->pExtraDescriptors[i][0]);
+					DecodeDescriptorNamesEx(szDescriptor, v->pChannelData[nChannelNumber]->pExtraDescriptors[i][0], v->pChannelData[nChannelNumber]->pExtraDescriptors[i]);
 					wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 					lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -6963,7 +7256,7 @@ char * FormatPAT(BOOL fIncludeHTMLTags, int nExportSITables)
 				int nLCN = GetLogicalChannelNumber(v->pat.pmt[i].nProgramNumber);
 				char szLogicalChannelNumber[64] = {0};
 				if (nLCN != 0)
-					wsprintf(szLogicalChannelNumber, "%d/", nLCN);
+					FormatLogicalChannelNumber(szLogicalChannelNumber, nLCN, "/");
 
 				if (fIncludeHTMLTags)
 					wsprintf(szTemp, "PMT PID %d (0x%04x) - <A HREF=\"#pmt_%d\">Program %s%d</A> ", v->pat.pmt[i].nPMTPID, v->pat.pmt[i].nPMTPID, v->pat.pmt[i].nProgramNumber, szLogicalChannelNumber, v->pat.pmt[i].nProgramNumber);

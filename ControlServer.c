@@ -1490,7 +1490,7 @@ DWORD WINAPI ControlServerXMLStreamer(LPVOID lpv)
 								{
 									char szDescriptor[128];
 
-									DecodeDescriptorNames(szDescriptor, v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex]);
+									DecodeDescriptorNamesEx(szDescriptor, v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex], &v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex]);
 
 									wsprintf(szTemp, "    <DS level='4' id=\"00000000\" parent=\"%08x\" label=\"%s\"/>\r\n",
 										     v->pat.pmt[nPMTIndex].es[nESIndex].hESTreeItem,

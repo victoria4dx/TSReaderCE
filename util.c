@@ -172,7 +172,9 @@ BOOL IsMPEGAudioStream(int nPMTProgramIndex, int nESIndex)
 	return FALSE;
 }
 
-BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex)
+// 2.8.57: AC-3 detection optionally includes E-AC3 (descriptor 0x7a), and falls back
+// to stream type 0x81 on ATSC/SCTE networks when no AC-3 descriptor is present.
+BOOL IsAC3AudioStreamEx(int nPMTProgramIndex, int nESIndex, BOOL fIncludeEAC3)
 {
 	if (v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors != NULL)
 	{
@@ -181,19 +183,87 @@ BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex)
 
 		do
 		{
-			if (v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors[nCurrentIndex] == 0x6a)	// AC3 tag?
-				return TRUE;
+			BYTE * pDescriptor = &v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors[nCurrentIndex];
 
-			if (v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors[nCurrentIndex] == 0x05)	// registration descriptor?
+			if (pDescriptor[0] == 0x6a)	// AC3 tag?
+				return TRUE;
+			if (fIncludeEAC3 && pDescriptor[0] == 0x7a)	// Enhanced AC-3 tag?
+				return TRUE;
+			if (pDescriptor[0] == 0x05)	// registration descriptor?
 			{
-				if (memcmp(&v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors[nCurrentIndex + 2], "AC-3", 4) == 0)
+				if (memcmp(&pDescriptor[2], "AC-3", 4) == 0)
 					return TRUE;
 			}
-			nCurrentIndex += (BYTE)v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors[nCurrentIndex + 1]; // descriptor length
+			nCurrentIndex += pDescriptor[1]; // descriptor length
 			nCurrentIndex += 2;	// descriptor tag and length
 		} while (nCurrentIndex < nDescriptorsLength);
 	}
+	if (   (v->nNetworkPID == 0x0ffe || v->nNetworkPID == 0x1ffb || v->nNetworkPID == 0x1ffc)
+		&& v->pat.pmt[nPMTProgramIndex].es[nESIndex].nStreamType == 0x81)
+		return TRUE;
 	return FALSE;
+}
+
+BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex)
+{
+	return IsAC3AudioStreamEx(nPMTProgramIndex, nESIndex, FALSE);
+}
+
+static BOOL ESHasDescriptor(int nPMTProgramIndex, int nESIndex, BYTE nTag, int nExtensionTag)
+{
+	BYTE * pDescriptors = v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors;
+	int nDescriptorsLength = v->pat.pmt[nPMTProgramIndex].es[nESIndex].nDescriptorsLength;
+	int nCurrentIndex = 0;
+
+	if (pDescriptors == NULL)
+		return FALSE;
+	while (nCurrentIndex < nDescriptorsLength)
+	{
+		if (pDescriptors[nCurrentIndex] == nTag)
+		{
+			if (nExtensionTag < 0 || pDescriptors[nCurrentIndex + 2] == nExtensionTag)
+				return TRUE;
+		}
+		nCurrentIndex += 2 + pDescriptors[nCurrentIndex + 1];
+	}
+	return FALSE;
+}
+
+// 2.8.57: E-AC3 audio is identified by the DVB enhanced_AC-3_descriptor (0x7a)
+BOOL IsEAC3AudioStream(int nPMTProgramIndex, int nESIndex)
+{
+	return ESHasDescriptor(nPMTProgramIndex, nESIndex, 0x7a, -1);
+}
+
+// 2.8.57: AC-4 audio is identified by the DVB extension descriptor (0x7f) with tag extension 0x15
+BOOL IsAC4AudioStream(int nPMTProgramIndex, int nESIndex)
+{
+	return ESHasDescriptor(nPMTProgramIndex, nESIndex, 0x7f, 0x15);
+}
+
+static BOOL DescriptorsHaveCUEIRegistration(BYTE * pDescriptors, int nDescriptorsLength)
+{
+	int nCurrentIndex = 0;
+
+	if (pDescriptors == NULL)
+		return FALSE;
+	while (nCurrentIndex < nDescriptorsLength)
+	{
+		if (pDescriptors[nCurrentIndex] == 0x05 && memcmp(&pDescriptors[nCurrentIndex + 2], "CUEI", 4) == 0)
+			return TRUE;
+		nCurrentIndex += 2 + pDescriptors[nCurrentIndex + 1];
+	}
+	return FALSE;
+}
+
+// 2.8.57: SCTE-35 streams carry a "CUEI" registration descriptor either on the
+// program (PMT loop) or on the elementary stream.
+BOOL IsSCTE35Stream(int nPMTProgramIndex, int nESIndex)
+{
+	if (DescriptorsHaveCUEIRegistration(v->pat.pmt[nPMTProgramIndex].pProgramInfo, v->pat.pmt[nPMTProgramIndex].nProgramInfoLength))
+		return TRUE;
+	return DescriptorsHaveCUEIRegistration(v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors,
+		                                   v->pat.pmt[nPMTProgramIndex].es[nESIndex].nDescriptorsLength);
 }
 
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex)
@@ -1586,11 +1656,26 @@ void ExtractSignalData(int nSignalChartMode, float * fNewValues0, float * fNewVa
 	}
 }
 
+// Returns the logical channel number for a program. On ATSC the virtual channel number is
+// returned packed as (major << 16) | minor (2.8.57); use FormatLogicalChannelNumber to show it.
 int GetLogicalChannelNumber(int nProgramNumber)
 {
 	if (v->pChannelData[nProgramNumber] != NULL)
+	{
+		if (v->nNetworkPID == 0x1ffb)
+			return (v->pChannelData[nProgramNumber]->nMajorChannelNumber << 16) | (v->pChannelData[nProgramNumber]->nMinorChannelNumber & 0xffff);
 		return v->pChannelData[nProgramNumber]->nLogicalChannelNumber;
+	}
 	return 0;
+}
+
+// Formats a value from GetLogicalChannelNumber as "n" or "major.minor", followed by szSuffix
+void FormatLogicalChannelNumber(char * szOut, int nLCN, const char * szSuffix)
+{
+	if (nLCN & 0xffff0000)
+		wsprintf(szOut, "%d.%d%s", (nLCN >> 16) & 0xffff, nLCN & 0xffff, szSuffix);
+	else
+		wsprintf(szOut, "%d%s", nLCN, szSuffix);
 }
 
 void GetBouquetName(int nBouquetIndex, char * szOutput)

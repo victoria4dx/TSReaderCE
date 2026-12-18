@@ -196,6 +196,8 @@ set(TSREADER_SOURCES
     TSReader.c
     parser.c
     formatter.c
+    formatter_257.c
+    crashlog.c
     export.c
     settings.c
     util.c
@@ -258,6 +260,8 @@ target_include_directories(TSReader PRIVATE
 )
 
 set_target_properties(TSReader PROPERTIES OUTPUT_NAME "TSReaderPro")
+# Linker map file: lets crash addresses from crashlog.c be resolved to functions
+target_link_options(TSReader PRIVATE /MAP)
 
 # STANDARD_ICON gates the VS_VERSION_INFO block in TSReader.rc.
 # Without it, rc.exe preprocesses the entire VERSIONINFO out and the

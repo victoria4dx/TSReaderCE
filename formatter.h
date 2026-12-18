@@ -13,7 +13,8 @@ void FormatDVBCInnerFEC(char * szFECInner, int nFECInner);
 void FormatDVBTBandwidth(char * szBandwidth, int nBandwidth);
 void FormatDVBTConstellation(char * szConstellation, int nConstellation);
 void FormatDVBTHierarchyInformation(char * szHierarchyInformation, int nHierarchyInformation);
-void DecodeDescriptorNames(char * szDescriptor, int nDescriptorID);
+void DecodeDescriptorNames(char * szDescriptor, BYTE nDescriptorID);
+void DecodeDescriptorNamesEx(char * szDescriptor, BYTE nDescriptorID, BYTE * pDescriptor);
 
 void FormatCASystemName(int nCASystemID, char * szCAName);
 void DecodeDTSAudioDescriptor(BYTE * pDescriptorData, char * szBuffer);
@@ -76,3 +77,8 @@ void GetAC3dsurmod(int dsurmod, char * szDSurMod);
 #ifdef PRO
 void FormatVC1VideoParse(int nPMTIndex, int nESIndex, char * szOutput);
 #endif PRO
+// formatter_257.c - descriptors ported from TSReader 2.8.57
+BOOL DecodeMPEG2Descriptor257(BYTE * pDescriptorData, char * szOut);
+void FormatMPEG4AudioProfileAndLevel(int nProfileAndLevel, char * szOut);
+void FormatATSCServiceType(char * szOut, int nServiceType);
+void FormatATSCChannelNumber(char * szOut, int nMajor, int nMinor);

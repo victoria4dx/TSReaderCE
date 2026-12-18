@@ -10,6 +10,10 @@ BOOL FillAddr(PSOCKADDR_IN psin, TCHAR * szHostName, unsigned short usPort);
 
 BOOL IsMPEGAudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsAC3AudioStreamEx(int nPMTProgramIndex, int nESIndex, BOOL fIncludeEAC3);
+BOOL IsEAC3AudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsAC4AudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsSCTE35Stream(int nPMTProgramIndex, int nESIndex);
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsDTSAudioStream(int nPMTProgramIndex, int nESIndex);
 int GetDTSAudioDescriptor(int nPMTProgramIndex, int nESIndex, BYTE * pBuffer);
@@ -76,3 +80,5 @@ void GetBouquetName(int nBouquetIndex, char * szOutput);
 BOOL GetPIDTooltipInfo(int nPID, char * szString);
 void GetSourceInfoLine(int nLine, char * szOutput);
 char * FormatTooltipPID(int nPID);
+int GetLogicalChannelNumber(int nProgramNumber);
+void FormatLogicalChannelNumber(char * szOut, int nLCN, const char * szSuffix);

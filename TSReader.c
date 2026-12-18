@@ -442,6 +442,8 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 #ifdef PRO
 			if (v->nMaximumThumbnailThreads <= 0)
 				v->nMaximumThumbnailThreads = 4;
+			if (v->nMaximumThumbnailThreads > MAX_ES_PARSERS)	// profiles from other versions may hold larger values
+				v->nMaximumThumbnailThreads = MAX_ES_PARSERS;
 			if (v->nGPSSerialBaudRate == 0)
 				v->nGPSSerialBaudRate = 4800;
 			if (v->nGPSLogSeconds == 0)
@@ -7806,7 +7808,7 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 	if (nLCN == 0)
 		wsprintf(szChannelNumber, "%d", v->pat.pmt[nPMTIndex].nProgramNumber);
 	else
-		wsprintf(szChannelNumber, "%d/%d", nLCN, v->pat.pmt[nPMTIndex].nProgramNumber);
+		{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelNumber, "%s/%d", szLCN, v->pat.pmt[nPMTIndex].nProgramNumber); }
 	
 	if (v->pat.pmt[nPMTIndex].fSetupSDTName && v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 	{
@@ -10956,7 +10958,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 					{
 						char szDescriptor[128];
 
-						DecodeDescriptorNames(szDescriptor, v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex]);
+						DecodeDescriptorNamesEx(szDescriptor, v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex], &v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex]);
 						AddItemToSITree(hWndTV, szDescriptor, 4, SI_PARSER_NOP, 8, v->pat.pmt[nPMTIndex].es[nESIndex].hESTreeItem, NULL);
 						nCurrentIndex += (BYTE)v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors[nCurrentIndex + 1]; // descriptor length
 						nCurrentIndex += 2;	// descriptor tag and length
@@ -11274,7 +11276,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				if (v->cat.pDescriptor[i] == NULL)
 					break;
 
-				DecodeDescriptorNames(szDescriptor, v->cat.pDescriptor[i][0]);
+				DecodeDescriptorNamesEx(szDescriptor, v->cat.pDescriptor[i][0], v->cat.pDescriptor[i]);
 				set_buf(BM_USER_THREAD, v->cat.pDescriptor[i], 0, FALSE);
 				{
 					int descriptor_tag = get_bits(BM_USER_THREAD, 8);
@@ -20364,6 +20366,9 @@ void LoadForwardDLLs(HWND hWnd)
 	{
 		do
 		{
+			// Only TSReader_Fwd_*.dll are forwarders; the folder also holds their support DLLs (2.8.57)
+			if (_strnicmp(fd.cFileName, "TSReader_Fwd_", 13) != 0)
+				continue;
 			wsprintf(szCurrentFile, "%s\\Forwarders\\%s", szCurrentDir, fd.cFileName);
 			v->fwd.hDLL[v->fwd.nForwarderDLLCount] = LoadLibrary(szCurrentFile);
 			if (v->fwd.hDLL[v->fwd.nForwarderDLLCount] != NULL)
@@ -20375,6 +20380,15 @@ void LoadForwardDLLs(HWND hWnd)
 				v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_Data = (void *)GetProcAddress(v->fwd.hDLL[v->fwd.nForwarderDLLCount], "TSReader_Fwd_Data");
 				v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_GetDescription = (void *)GetProcAddress(v->fwd.hDLL[v->fwd.nForwarderDLLCount], "TSReader_Fwd_GetDescription");
 
+				if (v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_Init == NULL ||
+					v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_DeInit == NULL ||
+					v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_Data == NULL ||
+					v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_GetDescription == NULL)
+				{
+					FreeLibrary(v->fwd.hDLL[v->fwd.nForwarderDLLCount]);
+					v->fwd.hDLL[v->fwd.nForwarderDLLCount] = NULL;
+					continue;
+				}
 				v->fwd.functions[v->fwd.nForwarderDLLCount].Fwd_GetDescription(szForwarderDescription);
 				AppendMenu(hForwardMenu, MF_BYPOSITION | MF_POPUP | MF_ENABLED, (unsigned int)ID_FORWARD_DLL_BASE + v->fwd.nForwarderDLLCount, (LPCTSTR)szForwarderDescription);
 
@@ -22474,6 +22488,7 @@ BOOL CheckHASP()
 
 // Memorial splash screen for Rod Hewitt KG6TTD (G6TTD), defined in splash.c
 extern void ShowMemorialSplash(HINSTANCE hInstance);
+extern void InstallCrashLogger(void);	// crashlog.c, active only with TSREADER_CRASHLOG set
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLine, int nCmdShow)
 {
@@ -22481,6 +22496,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 	char * szCmdLinePtr = lpszCmdLine;
 	char szTemp[128];
 	char szVersion[32];
+
+	InstallCrashLogger();
 
 	// In memory of Rod Hewitt KG6TTD (G6TTD) - shows for 5 seconds, click/key to dismiss
 	ShowMemorialSplash(hInstance);

@@ -283,5 +283,7 @@ static REGISTRYLIST rl[] =
 	"GPSErrorLogEnabled", offsetof(VARIABLES, fGPSErrorLogEnabled), sizeofstruct(VARIABLES, fGPSErrorLogEnabled), REG_DWORD,
 	"GPSErrorLogMilliseconds", offsetof(VARIABLES, nGPSErrorLogMilliseconds), sizeofstruct(VARIABLES, nGPSErrorLogMilliseconds), REG_DWORD,
 #endif PRO
+	// Settings ported from TSReader 2.8.57
+	"StreamType0x80AlwaysDCIIVideo", offsetof(VARIABLES, fStreamType0x80AlwaysDCIIVideo), sizeofstruct(VARIABLES, fStreamType0x80AlwaysDCIIVideo), REG_DWORD,
 	"", 0, 0, 0
 };

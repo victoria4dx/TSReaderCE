@@ -119,10 +119,10 @@ enum SIGNAL_CHART_MODE
  #define MAX_ES_PARSERS 1
 #else PRO
  #define MAX_CHARTS 16
- #define MAX_ES_PARSERS 32
+ #define MAX_ES_PARSERS 64		// 2.8.57 runs up to 64 thumbnail/ES parsers
 #endif PRO
 #define REAL_MAX_CHARTS 32
-#define REAL_MAX_ES_PARSERS 32
+#define REAL_MAX_ES_PARSERS 64
 
 #define IP_UDP_ID 17
 #define PMT_TIMEOUT 15
@@ -1981,6 +1981,9 @@ typedef struct tag_Variables
 	WORD epg_map[65535];				// sorted by EPG ID - contains service_number
 
 	WORD wChartMenuItems[32];
+
+	// ---- Features ported from TSReader 2.8.57 (decompiled reference) ----
+	BOOL fStreamType0x80AlwaysDCIIVideo;	// treat stream type 0x80 as DCII video even on DVB networks
 
 	BYTE bSafety[1 * 1024 * 1024];
 } VARIABLES, *PVARIABLES;

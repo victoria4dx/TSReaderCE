@@ -346,7 +346,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 				wsprintf(v->szSIFormatBuffer, "   <VERSION>%d</VERSION>", v->pat.pmt[nPMTIndex].nVersionNumber); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				if (nLCN != 0)
 				{
-					wsprintf(v->szSIFormatBuffer, "   <LCN>%d</LCN>", nLCN); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);			
+					{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(v->szSIFormatBuffer, "   <LCN>%s</LCN>", szLCN); } 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);			
 				}
 				wsprintf(v->szSIFormatBuffer, "   <PMT-PID>%d</PMT-PID>", v->pat.pmt[nPMTIndex].nPMTPID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <PCR-PID>%d</PCR-PID>", v->pat.pmt[nPMTIndex].nPCRPID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
@@ -1465,7 +1465,7 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 
 					// Program number and link to SDT possibly
 					if (nLCN != 0)
-						wsprintf(szLogicalChannelNumber, "%d/", nLCN);
+						FormatLogicalChannelNumber(szLogicalChannelNumber, nLCN, "/");
 					wsprintf(v->szSIFormatBuffer, "<A NAME=\"pmt_%d\"></A>Program Number: %s%d",
 							 v->pat.pmt[nPMTIndex].nProgramNumber, szLogicalChannelNumber, v->pat.pmt[nPMTIndex].nProgramNumber);
 					if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
@@ -1492,7 +1492,7 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 							int nDescriptorLength = v->pat.pmt[nPMTIndex].pProgramInfo[nOffset + 1];
 							char szDescriptor[128];
 
-							DecodeDescriptorNames(szDescriptor, nDescriptor);
+							DecodeDescriptorNamesEx(szDescriptor, (BYTE)nDescriptor, &v->pat.pmt[nPMTIndex].pProgramInfo[nOffset]);
 							wsprintf(szTemp, "Descriptor: %s<BR>", szDescriptor);
 							lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -1634,7 +1634,7 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 								char szDescriptor[128];
 								int nThisDescriptorLength = (BYTE)pDescriptorData[nCurrentIndex + 1];
 
-								DecodeDescriptorNames(szDescriptor, pDescriptorData[nCurrentIndex]);
+								DecodeDescriptorNamesEx(szDescriptor, pDescriptorData[nCurrentIndex], &pDescriptorData[nCurrentIndex]);
 								wsprintf(szTemp, "Descriptor: %s\r\n", szDescriptor);
 								lstrcat(v->szSIFormatBuffer, szTemp);
 
