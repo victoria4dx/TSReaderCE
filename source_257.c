@@ -152,6 +152,58 @@ int Source_CantBeLoaded(HWND hWnd)
 	return MessageBox(hWnd, szText, gszAppName, MB_OKCANCEL | MB_ICONWARNING);
 }
 
+// Windows puts a message in the middle of the screen. This one appears in the middle of its owner, or of the main window
+// if the owner can't be seen
+static __declspec(thread) HHOOK hCenterHook;
+static __declspec(thread) HWND hWndCenter;
+
+static LRESULT CALLBACK CenterProc(int nCode, WPARAM wParam, LPARAM lParam)
+{
+	HHOOK hHook = hCenterHook;
+	char szClass[16];
+
+	if (nCode == HCBT_ACTIVATE && GetClassName((HWND)wParam, szClass, sizeof(szClass)) != 0 && lstrcmp(szClass, "#32770") == 0)
+	{
+		RECT rcOwner, rcMessage;
+		MONITORINFO mi;
+		int x, y;
+
+		UnhookWindowsHookEx(hHook);			// only for the message, not for what comes after it
+		hCenterHook = NULL;
+		mi.cbSize = sizeof(mi);
+		if (GetWindowRect(hWndCenter, &rcOwner) && GetWindowRect((HWND)wParam, &rcMessage) &&
+			GetMonitorInfo(MonitorFromWindow(hWndCenter, MONITOR_DEFAULTTONEAREST), &mi))
+		{
+			int nWidth = rcMessage.right - rcMessage.left, nHeight = rcMessage.bottom - rcMessage.top;
+
+			x = (rcOwner.left + rcOwner.right - nWidth) / 2;
+			y = (rcOwner.top + rcOwner.bottom - nHeight) / 2;
+			x = max(mi.rcWork.left, min(x, mi.rcWork.right - nWidth));
+			y = max(mi.rcWork.top, min(y, mi.rcWork.bottom - nHeight));
+			SetWindowPos((HWND)wParam, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+	}
+	return CallNextHookEx(hHook, nCode, wParam, lParam);
+}
+
+static int CenteredMessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, UINT uType)
+{
+	int nResult;
+
+	hWndCenter = hWnd != NULL ? GetAncestor(hWnd, GA_ROOT) : NULL;
+	if (hWndCenter == NULL || !IsWindowVisible(hWndCenter) || IsIconic(hWndCenter))
+		hWndCenter = v->hWndMainWindow;
+	if (hCenterHook == NULL && hWndCenter != NULL && IsWindowVisible(hWndCenter) && !IsIconic(hWndCenter))
+		hCenterHook = SetWindowsHookEx(WH_CBT, CenterProc, NULL, GetCurrentThreadId());
+	nResult = MessageBoxA(hWnd, szText, szCaption, uType);
+	if (hCenterHook != NULL)
+	{
+		UnhookWindowsHookEx(hCenterHook);
+		hCenterHook = NULL;
+	}
+	return nResult;
+}
+
 // The modules for the TBS 6504, 6904SE and 6910 ask the driver at every tuning if it can select a stream of a multistream
 // transponder (properties 19 and 20 of TBS's USB boxes), also when no stream has been chosen: for the PLS code they
 // forget to check that. The driver of the 6904SE doesn't have these properties, so there was always the message
@@ -164,7 +216,7 @@ static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, 
 	char szMessage[512];
 
 	if (szText == NULL || (strncmp(szText, "PLP interface not supported", 27) != 0 && strncmp(szText, "PLS interface not supported", 27) != 0))
-		return MessageBoxA(hWnd, szText, szCaption, uType);
+		return CenteredMessageBox(hWnd, szText, szCaption, uType);
 
 	wsprintf(szMessage, "TSReader: the driver can't select streams (%.3s), chosen: %d\n", szText, nStream);
 	OutputDebugString(szMessage);
@@ -174,7 +226,7 @@ static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, 
 	wsprintf(szMessage, "The driver of this tuner doesn't let the source module select a stream of a multistream transponder.\n\n"
 			 "Input stream or PLP %d (PLS code %d) has no effect, the tuner chooses the stream by itself.",
 			 STREAM_ISI(nStream), (DWORD)nStream >> 14);
-	return MessageBoxA(hWnd, szMessage, szCaption, MB_ICONEXCLAMATION);
+	return CenteredMessageBox(hWnd, szMessage, szCaption, MB_ICONEXCLAMATION);
 }
 
 // Lets the module call Module_MessageBox instead of MessageBoxA. Only changes the module's import table in memory
@@ -217,8 +269,7 @@ void Source_Loaded()
 		InitializeCriticalSection(&csSource);
 		fLockReady = TRUE;
 	}
-	if (strstr(v->szSourceName, "TSReader_BDASource_TBS") != NULL)
-		ReplaceMessageBox(v->hSource);
+	ReplaceMessageBox(v->hSource);
 	if (Load != NULL)
 		Load(&v->ss);
 	Unload = (BOOL (*)())GetProcAddress(v->hSource, "TSReader_Unload");
@@ -299,7 +350,7 @@ BOOL TuneSource(HWND hWnd)
 		}
 	}
 	if (!fQuietMode)
-		MessageBox(hWnd, "Failed to lock signal", v->szSourceModuleDescription, MB_ICONEXCLAMATION);
+		CenteredMessageBox(hWnd, "Failed to lock signal", v->szSourceModuleDescription, MB_ICONEXCLAMATION);
 	return FALSE;
 }
 
