@@ -3,6 +3,9 @@
 #include <commctrl.h>
 #include <math.h>
 #include <shlobj.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "..\TSReader.h"
 #include "resource.h"
@@ -11,6 +14,7 @@
 #include "dvbcbandplans.h"
 #include "dvbtbandplans.h"
 #include "isdbbandplans.h"
+#include "helper_257.h"
 
 PVARIABLES v;
 PSOURCESTRUCT ss;
@@ -49,7 +53,13 @@ typedef struct _tagUDPList
 	char szInterfaceAddress[128];
 	char szDescription[256];
 } UDPLIST, *PUDPLIST;
-#define MAX_UDP_LIST_ENTRIES 1000
+#define MAX_UDP_LIST_ENTRIES 5000
+#define UDP_OPTION_MINIMAL_BUFFERING 0x01
+#define UDP_OPTION_NO_NULL_PACKETS 0x02
+#define UDP_OPTION_LOG_RTP_LOSS 0x04
+#define UDP_OPTION_IGNORE_FEC 0x08
+#define UDP_OPTION_DEBUG_WINDOW 0x10
+#define UDP_OPTION_LOG_IP_ERRORS 0x20
 
 // This should be moved into VARIABLES
 PUDPLIST pUDPList;
@@ -339,6 +349,11 @@ int SetupCodeRateOptions(HWND hDlg, int nADVModulationMode)
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"0xd0");
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"0xe0");
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"0xf0");
+#else
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"2/3");
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"5/6");
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"Auto");
+		nAutoFECSelect = 5;
 #endif _DEBUG
 		break;
 	case ADV_MOD_TURBO_8PSK:
@@ -347,6 +362,8 @@ int SetupCodeRateOptions(HWND hDlg, int nADVModulationMode)
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"3/4-II");
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"5/6");
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"8/9");
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"Auto");
+		nAutoFECSelect = 5;
 		break;
 	case ADV_MOD_TURBO_16QAM:
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"3/4");
@@ -380,6 +397,12 @@ int SetupCodeRateOptions(HWND hDlg, int nADVModulationMode)
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"9/10");
 		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"Auto");
 		nAutoFECSelect = 11;
+		break;
+	case ADV_MOD_DSS_QPSK:
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"2/3");
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"6/7");
+		SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_ADDSTRING, 0, (LPARAM)"Auto");
+		nAutoFECSelect = 2;
 		break;
 	}
 	return nAutoFECSelect;
@@ -480,7 +503,13 @@ void SetupAutoSwitchParameters(HWND hDlg, BOOL fFromFrequencyChange)
 						CheckDlgButton(hDlg, nSwitchButtons[j], FALSE);
 					CheckDlgButton(hDlg, IDC_INPUT_NONE, FALSE);
 					CheckDlgButton(hDlg, IDC_INPUT_DISH, FALSE);
-					CheckDlgButton(hDlg, nSwitchButtons[i], TRUE);
+					if (i < 6)
+						CheckDlgButton(hDlg, nSwitchButtons[i], TRUE);
+					else
+					{
+						CheckDlgButton(hDlg, IDC_INPUT_DISH, TRUE);
+						SendDlgItemMessage(hDlg, IDC_DISH_COMBO, CB_SETCURSEL, i - 6, 0);
+					}
 					break;
 				}
 				break;
@@ -508,7 +537,7 @@ void SetupAutoSwitchParameters(HWND hDlg, BOOL fFromFrequencyChange)
 		int nItem = SendDlgItemMessage(hDlg, IDC_DISH_COMBO, CB_GETCURSEL, 0, 0);
 		nCurrentSwitch = 6 + nItem;
 	}
-	if (nCurrentSwitch == -1)
+	if (nCurrentSwitch < 0 || nCurrentSwitch >= MAX_SWITCH_PARAMETERS)
 		return;
 
 	if (IsDlgButtonChecked(hDlg, IDC_HORZ))
@@ -581,6 +610,67 @@ void UpdateSatelliteMux(HWND hDlg, int nMuxIndex)
 	v->nCurrentlySelectedMux = nMuxIndex;
 }
 
+// Next and previous mux: the main program sets v->nMuxStep and opens the tune dialog, which takes the
+// mux after or before the current one of its list and accepts itself
+#define STEP_SATELLITE 0
+#define STEP_TERRESTRIAL 1
+#define STEP_ATSC 2
+#define STEP_CABLE 3
+#define STEP_UDP 4
+
+static BOOL IsCurrentMux(int nType, int nIndex)
+{
+	switch(nType)
+	{
+	case STEP_SATELLITE:
+		{
+			PMUX pMux = &v->sats[v->nCurrentSelectedSatellite].mux[nIndex];
+			BOOL fHorizontal = pMux->szPolarity[0] == 'H' || pMux->szPolarity[0] == 'L';
+
+			return pMux->nFrequency == v->ss.nFrequency && pMux->nSymbolRate == v->ss.nSymbolRate && (v->nPolarity == -1 || v->nPolarity == fHorizontal);
+		}
+	case STEP_TERRESTRIAL:
+		return abs(v->tmuxes[nIndex].nFrequency - v->ss.nFrequency) <= 1;	// it went through a text in MHz
+	case STEP_ATSC:
+		return v->amuxes[nIndex].nFrequency == v->ss.nFrequency;
+	case STEP_CABLE:
+		return abs(v->cmuxes[nIndex].nFrequency - v->ss.nFrequency) <= 1;	// it went through a text in MHz
+	case STEP_UDP:
+		return pUDPList[nIndex].nPort == v->ss.nUDPMulticastPort
+			   && (v->nSocketDialogMode == SOCKET_MODE_UDP_UNICAST || lstrcmp(pUDPList[nIndex].szAddress, v->ss.szUDPMulticastAddress) == 0);
+	}
+	return FALSE;
+}
+
+static void StepToMux(HWND hDlg, int nType, int nCount, void (* UpdateMux)(HWND, int))
+{
+	static int nLast = -1;		// a list may have the same mux more than once
+	int nStep = v->nMuxStep;
+	int nMux;
+
+	v->nMuxStep = 0;
+	if (nStep == 0 || nCount <= 0)
+		return;
+	if (nLast >= 0 && nLast < nCount && IsCurrentMux(nType, nLast))
+		nMux = nLast;
+	else
+	{
+		for (nMux = 0; nMux < nCount && !IsCurrentMux(nType, nMux); nMux++)
+			;
+		if (nMux == nCount)
+			nMux = nStep > 0 ? -1 : nCount;
+	}
+	nMux += nStep;
+	if (nMux < 0)
+		nMux = nCount - 1;
+	else if (nMux >= nCount)
+		nMux = 0;
+	nLast = nMux;
+	v->fBlockFirstMuxListSelection = FALSE;
+	UpdateMux(hDlg, nMux);
+	PostMessage(hDlg, WM_COMMAND, IDOK, 0);
+}
+
 void UpdateMuxTitle(HWND hDlg, char * szFilename)
 {
 	char szTemp[128];
@@ -603,6 +693,9 @@ void WriteSatelliteLNBFAndSwitch(HWND hDlg, int nSatellite)
 	char szLOF[32];
 	char szDiSEqCInput[32];
 
+	// Nothing selected or a satellite of satellites.xml
+	if (nSatellite < 0 || v->sats[nSatellite].szSourceFilename[0] == '\0')
+		return;
 	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szCurrentDir, sizeof(szCurrentDir));
 	wsprintf(szCurrentINIFile, "%s\\Satellites\\%s", szCurrentDir, v->sats[nSatellite].szSourceFilename);
 	GetDlgItemText(hDlg, IDC_LOF, szLOF, sizeof(szLOF));
@@ -676,9 +769,9 @@ void ReadSatelliteLNBFAndSwitch(HWND hDlg, int nSatellite)
 			CheckDlgButton(hDlg, IDC_INPUT_TB_B, TRUE);
 			break;
 		default:
-			if (nDiSEqCInput >= 7 && nDiSEqCInput <= 20)
+			if (nDiSEqCInput >= 7 && nDiSEqCInput <= MAX_SWITCH_PARAMETERS)
 			{
-				// Dish switch
+				// DiSEqC 1.1
 				CheckDlgButton(hDlg, IDC_INPUT_DISH, TRUE);
 				SendDlgItemMessage(hDlg, IDC_DISH_COMBO, CB_SETCURSEL, nDiSEqCInput - 7, 0);
 			}
@@ -800,6 +893,54 @@ void SetupCableListView(HWND hDlg)
 	}
 }
 
+// DVB-T and DVB-C2 have the same dialog, but lists of their own
+static BOOL fDVBC2;
+static char * szBandwidths[] = {"6 MHz", "7 MHz", "8 MHz", "5 MHz", "4 MHz", "3 MHz", "2 MHz"};
+#define BANDWIDTHS (sizeof(szBandwidths) / sizeof(szBandwidths[0]))
+#define BANDWIDTHS_DVBC2 3
+
+// The stream of the sources with CAPABILITIES_PLP. They ask the hardware, so ask them each time
+static BOOL ModuleCapability(DWORD dwCapability)
+{
+	td_GetDescription GetDescription = (td_GetDescription)GetProcAddress(v->hSource, "TSReader_GetDescription");
+	DWORD dwCapabilities = 0;
+
+	if (GetDescription != NULL)
+		GetDescription(NULL, NULL, NULL, NULL, &dwCapabilities);
+	return (dwCapabilities & dwCapability) != 0;
+}
+
+static void ShowStream(HWND hDlg)
+{
+	HWND hPLS = GetDlgItem(hDlg, IDC_STREAM_PLS);
+	int nStream = v->ss.nUDPMulticastPort;
+
+	if (!ModuleCapability(CAPABILITIES_PLP))
+		return;
+	ShowWindow(GetDlgItem(hDlg, IDC_STREAM_ID), SW_SHOW);
+	ShowWindow(GetDlgItem(hDlg, IDC_STREAM_ID_CAPTION), SW_SHOW);
+	ShowWindow(GetDlgItem(hDlg, IDC_STREAM_ID_NOTE), SW_SHOW);
+	if (hPLS != NULL)
+		ShowWindow(hPLS, SW_SHOW);
+	if (nStream == SINGLE_STREAM)
+		return;
+	SetDlgItemInt(hDlg, IDC_STREAM_ID, hPLS == NULL ? nStream & 0xffff : STREAM_ISI(nStream), FALSE);
+	if (hPLS != NULL)
+		SetDlgItemInt(hDlg, IDC_STREAM_PLS, STREAM_PLS((DWORD)nStream), FALSE);
+}
+
+static void GetStream(HWND hDlg)
+{
+	if (!ModuleCapability(CAPABILITIES_PLP))
+		return;
+	if (GetWindowTextLength(GetDlgItem(hDlg, IDC_STREAM_ID)) == 0)
+		v->ss.nUDPMulticastPort = SINGLE_STREAM;
+	else if (GetDlgItem(hDlg, IDC_STREAM_PLS) == NULL)
+		v->ss.nUDPMulticastPort = GetDlgItemInt(hDlg, IDC_STREAM_ID, NULL, FALSE) & 0xffff;
+	else
+		v->ss.nUDPMulticastPort = GetDlgItemInt(hDlg, IDC_STREAM_PLS, NULL, FALSE) << 14 | STREAM_ISI(GetDlgItemInt(hDlg, IDC_STREAM_ID, NULL, FALSE));
+}
+
 void SetupTerrestrialListView(HWND hDlg, BOOL fInit)
 {
 	int nColumnPosition = 0;
@@ -821,10 +962,13 @@ void SetupTerrestrialListView(HWND hDlg, BOOL fInit)
 		lstrcpy(szTemp, TEXT("Freq."));
 		ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
 
-		lvc.fmt = LVCFMT_CENTER; 
-		lvc.cx = 40; 
-		lstrcpy(szTemp, TEXT("Inv."));
-		ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
+		if (!fDVBC2)
+		{
+			lvc.fmt = LVCFMT_CENTER; 
+			lvc.cx = 40; 
+			lstrcpy(szTemp, TEXT("Inv."));
+			ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
+		}
 
 		lvc.fmt = LVCFMT_CENTER; 
 		lvc.cx = 50; 
@@ -1017,6 +1161,23 @@ int __cdecl SortATSCCompareFunction(const void *elem1, const void *elem2)
 	return 0;
 }
 
+// The channel list, the scan and the dialog are the same for ATSC, QAM and ISDB-T
+#define CHANNELS_ANY 0						// nobody opened a dialog yet
+#define CHANNELS_ATSC 1
+#define CHANNELS_QAM 2
+#define CHANNELS_ISDBT 3
+static int nChannelMode = CHANNELS_ANY;
+
+#define JAPANESE_CHANNELS (v->fISDBTJapan && (nChannelMode == CHANNELS_ISDBT || nChannelMode == CHANNELS_ANY))
+static BYTE bJapaneseVHFFrequencies[] = {93, 99, 105, 173, 179, 185, 191, 195, 201, 207, 213, 219};
+
+static char * ChannelListFile()
+{
+	if (nChannelMode == CHANNELS_ISDBT)
+		return "\\ISDBT.lst";
+	return v->fQAMMode ? "\\QAM.lst" : "\\ATSC.lst";
+}
+
 void LoadATSCQAMFile()
 {
 	int i;
@@ -1026,36 +1187,24 @@ void LoadATSCQAMFile()
 	v->nATSCMuxes = 0;
 
 	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-	if (v->fQAMMode)
-		lstrcat(szListFile, "\\QAM.lst");
-	else
-		lstrcat(szListFile, "\\ATSC.lst");
+	lstrcat(szListFile, ChannelListFile());
 
 	hList = CreateFile(szListFile, GENERIC_READ, 0, (LPSECURITY_ATTRIBUTES) NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 	if (hList != INVALID_HANDLE_VALUE)
 	{
 		char szLine[256];
-		char szCommaValue[32][100];
 
 		while (SourceHelper_ReadLine(hList, szLine, sizeof(szLine)))
 		{
-			char * szCurrent = szLine;
-			int nItem = 0;
 			int nFrequency;
-			char * szNextTab;
+			char * szDescription = strstr(szLine, "\t");
 
-			do
-			{
-				szNextTab = strstr(szCurrent, "\t");
-				if (szNextTab != NULL)
-					*szNextTab = '\0';
-				lstrcpy(szCommaValue[nItem++], szCurrent);
-				szCurrent = szNextTab + 1;
-			} while (szNextTab != NULL);
+			if (szDescription != NULL)
+				*szDescription++ = '\0';
 
-			if (nItem)
+			if (v->nATSCMuxes < MAX_TERRESTRIAL_MUXES)
 			{
-				if (sscanf(szCommaValue[0], "%d", &nFrequency) == 1)
+				if (sscanf(szLine, "%d", &nFrequency) == 1)
 				{
 					for (i = 0; i < v->nATSCMuxes; i++)
 					{
@@ -1065,7 +1214,7 @@ void LoadATSCQAMFile()
 					if (i == v->nATSCMuxes)
 					{
 						v->amuxes[v->nATSCMuxes].nFrequency = nFrequency;
-						lstrcpy(v->amuxes[v->nATSCMuxes].szDescription, szCommaValue[1]);
+						lstrcpyn(v->amuxes[v->nATSCMuxes].szDescription, szDescription != NULL ? szDescription : "", sizeof(v->amuxes[0].szDescription));
 						v->nATSCMuxes++;
 					}
 				}
@@ -1150,7 +1299,7 @@ void SaveDVBTFile()
 		char szListFile[MAX_PATH];
 
 		SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-		lstrcat(szListFile, "\\DVBT.lst");
+		lstrcat(szListFile, fDVBC2 ? "\\DVBC2.lst" : "\\DVBT.lst");
 		hList = CreateFile(szListFile, GENERIC_WRITE, 0, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 		if (hList != INVALID_HANDLE_VALUE)
 		{
@@ -1159,7 +1308,10 @@ void SaveDVBTFile()
 
 			for (i = 0; i < v->nTerrestrialMuxes; i++)
 			{
-				wsprintf(szLine, "%d\t%d\t%d\t%s\r\n", v->tmuxes[i].nFrequency, v->tmuxes[i].nBandwidth, v->tmuxes[i].fSpectrumInversion, v->tmuxes[i].szDescription);
+				if (fDVBC2)
+					wsprintf(szLine, "%d\t%d\t%s\r\n", v->tmuxes[i].nFrequency, v->tmuxes[i].nBandwidth, v->tmuxes[i].szDescription);
+				else
+					wsprintf(szLine, "%d\t%d\t%d\t%s\r\n", v->tmuxes[i].nFrequency, v->tmuxes[i].nBandwidth, v->tmuxes[i].fSpectrumInversion & 1, v->tmuxes[i].szDescription);
 				WriteFile(hList, szLine, lstrlen(szLine), &dwWritten, NULL);
 			}
 			CloseHandle(hList);
@@ -1176,32 +1328,35 @@ void LoadDVBTFile()
 	v->nTerrestrialMuxes = 0;
 
 	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-	lstrcat(szListFile, "\\DVBT.lst");
+	lstrcat(szListFile, fDVBC2 ? "\\DVBC2.lst" : "\\DVBT.lst");
 
 	hList = CreateFile(szListFile, GENERIC_READ, 0, (LPSECURITY_ATTRIBUTES) NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 	if (hList != INVALID_HANDLE_VALUE)
 	{
 		BOOL fNeedToReWriteFile = FALSE;
 		char szLine[256];
-		char szCommaValue[32][100];
+		char szCommaValue[4][100];
 
 		while (SourceHelper_ReadLine(hList, szLine, sizeof(szLine)))
 		{
-			char * szCurrent = szLine;
-			int nItem = 0;
+			int nItem;
 			int nFrequency;
-			char * szNextTab;
+			char * szNextTab = szLine;
 
-			do
+			for (nItem = 0; nItem < 4; nItem++)
 			{
+				char * szCurrent = szNextTab;
+
+				szCommaValue[nItem][0] = '\0';
+				if (szCurrent == NULL)
+					continue;
 				szNextTab = strstr(szCurrent, "\t");
 				if (szNextTab != NULL)
-					*szNextTab = '\0';
-				lstrcpy(szCommaValue[nItem++], szCurrent);
-				szCurrent = szNextTab + 1;
-			} while (szNextTab != NULL);
+					*szNextTab++ = '\0';
+				lstrcpyn(szCommaValue[nItem], szCurrent, sizeof(szCommaValue[nItem]));
+			}
 
-			if (nItem)
+			if (v->nTerrestrialMuxes < MAX_TERRESTRIAL_MUXES)
 			{
 				if (sscanf(szCommaValue[0], "%d", &nFrequency) == 1)
 				{
@@ -1220,9 +1375,9 @@ void LoadDVBTFile()
 					{
 						
 						v->tmuxes[v->nTerrestrialMuxes].nFrequency = nFrequency;
-						sscanf(szCommaValue[1], "%d", &v->tmuxes[v->nTerrestrialMuxes].nBandwidth);
-						sscanf(szCommaValue[2], "%d", &v->tmuxes[v->nTerrestrialMuxes].fSpectrumInversion);
-						lstrcpy(v->tmuxes[v->nTerrestrialMuxes].szDescription, szCommaValue[3]);
+						v->tmuxes[v->nTerrestrialMuxes].nBandwidth = atoi(szCommaValue[1]);
+						v->tmuxes[v->nTerrestrialMuxes].fSpectrumInversion = fDVBC2 ? FALSE : atoi(szCommaValue[2]) & 1;
+						lstrcpyn(v->tmuxes[v->nTerrestrialMuxes].szDescription, szCommaValue[fDVBC2 ? 2 : 3], sizeof(v->tmuxes[0].szDescription));
 						v->nTerrestrialMuxes++;
 					}
 				}
@@ -1302,30 +1457,21 @@ void GetTerrestrialDispInfo(LV_DISPINFO *pnmv)
     if (pnmv->item.mask & LVIF_TEXT)
 	{ 
         int nMuxIndex = (int)(pnmv->item.iItem);
-		switch(pnmv->item.iSubItem)
+		int nColumn = pnmv->item.iSubItem;
+
+		if (fDVBC2 && nColumn > 0)
+			nColumn++;				// no inversion
+		switch(nColumn)
 		{
 		case 0:
 			sprintf(pnmv->item.pszText, "%.3f", (double)v->tmuxes[nMuxIndex].nFrequency / 1000.0);
 			break;
 		case 1:
-			if (v->tmuxes[nMuxIndex].fSpectrumInversion)
-				lstrcpy(pnmv->item.pszText, "Yes");
-			else
-				lstrcpy(pnmv->item.pszText, "No");
+			lstrcpy(pnmv->item.pszText, v->tmuxes[nMuxIndex].fSpectrumInversion ? "Yes" : "No");
 			break;
 		case 2:
-			switch(v->tmuxes[nMuxIndex].nBandwidth)
-			{
-			case 0:
-				lstrcpy(pnmv->item.pszText, "6 MHz");
-				break;
-			case 1:
-				lstrcpy(pnmv->item.pszText, "7 MHz");
-				break;
-			case 2:
-				lstrcpy(pnmv->item.pszText, "8 MHz");
-				break;
-			}
+			if (v->tmuxes[nMuxIndex].nBandwidth >= 0 && v->tmuxes[nMuxIndex].nBandwidth < BANDWIDTHS)
+				lstrcpy(pnmv->item.pszText, szBandwidths[v->tmuxes[nMuxIndex].nBandwidth]);
 			break;
 		case 3:
 			lstrcpy(pnmv->item.pszText, v->tmuxes[nMuxIndex].szDescription);
@@ -1341,7 +1487,7 @@ int SourceHelper_GetQAMChannelFromFrequency(int nFrequency)
 	if (v->fHRCQAM == TRUE)
 		nFrequency++;
 
-	for (nChannel = 0; nChannel <= sizeof(nIRCChannelTable) / sizeof(nIRCChannelTable[0]); nChannel++)
+	for (nChannel = 0; nChannel < sizeof(nIRCChannelTable) / sizeof(nIRCChannelTable[0]); nChannel++)
 	{
 		if (nFrequency == nIRCChannelTable[nChannel])
 			return nChannel + 1;
@@ -1360,6 +1506,15 @@ int SourceHelper_GetATSCChannelFromFrequency(int nFrequency)
 {
 	int nChannel = 0;
 
+	if (JAPANESE_CHANNELS)
+	{
+		for (nChannel = 0; nChannel < sizeof(bJapaneseVHFFrequencies); nChannel++)
+		{
+			if (nFrequency == bJapaneseVHFFrequencies[nChannel])
+				return nChannel + 1;
+		}
+		return nFrequency >= 473 && nFrequency <= 809 ? (nFrequency - 473) / 6 + 13 : 0;
+	}
 	if (nFrequency >= bVHFLowBandOffAirFrequencies[0] &&
 		nFrequency <= bVHFLowBandOffAirFrequencies[4])
 	{
@@ -1438,9 +1593,7 @@ void UpdateTerrestrialMux(HWND hDlg, int nMuxItem)
 	SetDlgItemText(hDlg, IDC_FREQUENCY, szTemp);
 	CheckDlgButton(hDlg, IDC_SPECTRUM_INVERSE, (v->tmuxes[nMuxItem].fSpectrumInversion == 1));
 	CheckDlgButton(hDlg, IDC_SPECTRUM_NORMAL, (v->tmuxes[nMuxItem].fSpectrumInversion == 0));
-	CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, (v->tmuxes[nMuxItem].nBandwidth == 0));
-	CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, (v->tmuxes[nMuxItem].nBandwidth == 1));
-	CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, (v->tmuxes[nMuxItem].nBandwidth == 2));
+	SendDlgItemMessage(hDlg, IDC_BANDWIDTH, CB_SETCURSEL, v->tmuxes[nMuxItem].nBandwidth, 0);
 }
 
 void UpdateCableMux(HWND hDlg, int nMuxItem)
@@ -1528,6 +1681,7 @@ BOOL CALLBACK TuneDVBCableDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 			}
 			SendDlgItemMessage(hDlg, IDC_FREQUENCY, EM_SETSEL, 0, -1);
 			SetFocus(GetDlgItem(hDlg, IDC_FREQUENCY));
+			StepToMux(hDlg, STEP_CABLE, v->nCableMuxes, UpdateCableMux);
 		}
 		break;
 	case WM_COMMAND:
@@ -1684,26 +1838,22 @@ ScanDVBTThread_Rescan:
 				break;
 			if ((nDVBTBandwidths[nBandplanTable] & nBandwidth) == 0)
 				continue;
-			CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, BST_UNCHECKED);
-			CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, BST_UNCHECKED);
-			CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, BST_UNCHECKED);
 			switch(nBandwidth)
 			{
 			case 1:		// 5 MHz
-				break;		// not yet supported
+				v->ss.nBandwidth = 3;
+				break;
 			case 2:		// 6 MHz
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, BST_CHECKED);
 				v->ss.nBandwidth = 0;
 				break;
 			case 4:		// 7 MHz
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, BST_CHECKED);
 				v->ss.nBandwidth = 1;
 				break;
 			case 8:		// 8 MHz
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, BST_CHECKED);
 				v->ss.nBandwidth = 2;
 				break;
 			}
+			SendDlgItemMessage(hDlg, IDC_BANDWIDTH, CB_SETCURSEL, v->ss.nBandwidth, 0);
 			v->ss.nFrequency = nDVBTBandplans[nIndex] + nFrequencyOffset;
 			nTuneStatus = Tune();
 			if (nTuneStatus == TRUE)
@@ -1719,7 +1869,7 @@ ScanDVBTThread_Rescan:
 					if (v->tmuxes[i].nFrequency == v->ss.nFrequency)
 						break;	// already got it
 				}
-				if (i == v->nTerrestrialMuxes)
+				if (i == v->nTerrestrialMuxes && i < MAX_TERRESTRIAL_MUXES)
 				{
 					// New one - add it
 					v->tmuxes[i].nFrequency = v->ss.nFrequency;
@@ -1786,16 +1936,38 @@ ScanDVBTThread_Wrapup:
 
 void GetDVBTSelectedBandwidthAndInversion(HWND hDlg)
 {
-	if (IsDlgButtonChecked(hDlg, IDC_BANDWIDTH_6MHz))
-		v->ss.nBandwidth = 0;
-	else if (IsDlgButtonChecked(hDlg, IDC_BANDWIDTH_7MHz))
-		v->ss.nBandwidth = 1;
-	else if (IsDlgButtonChecked(hDlg, IDC_BANDWIDTH_8MHz))
-		v->ss.nBandwidth = 2;
+	int nBandwidth = SendDlgItemMessage(hDlg, IDC_BANDWIDTH, CB_GETCURSEL, 0, 0);
+
+	if (nBandwidth != CB_ERR)
+		v->ss.nBandwidth = nBandwidth;
 	if (IsDlgButtonChecked(hDlg, IDC_SPECTRUM_INVERSE))
 		v->ss.fSpectrumInversion = TRUE;
 	else
 		v->ss.fSpectrumInversion = FALSE;
+}
+
+BOOL CALLBACK DeleteDVBTDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		MessageBeep(0);
+		return TRUE;				// "No" has the focus
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDOK:
+			v->fDontShowDVBTDeleteConfirmation = IsDlgButtonChecked(hDlg, IDC_DONT_SHOW_AGAIN);
+			EndDialog(hDlg, TRUE);
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, FALSE);
+			break;
+		}
+		break;
+	}
+
+	return FALSE;
 }
 
 BOOL CALLBACK EditDVBTDescriptionDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -1841,6 +2013,10 @@ BOOL CALLBACK TuneDVBTerrestrialDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 		{
 			HANDLE hIcon;
 			char szTemp[128];
+			int i;
+
+			for (i = 0; i < (fDVBC2 ? BANDWIDTHS_DVBC2 : BANDWIDTHS); i++)
+				SendDlgItemMessage(hDlg, IDC_BANDWIDTH, CB_ADDSTRING, 0, (LPARAM)szBandwidths[i]);
 
 			if (fTuneDialogFirstTime == TRUE)
 			{
@@ -1856,63 +2032,31 @@ BOOL CALLBACK TuneDVBTerrestrialDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 
 			sprintf(szTemp, "%.3f", (double)v->ss.nFrequency / 1000.0);
 			SetDlgItemText(hDlg, IDC_FREQUENCY, szTemp);
-			if (v->ss.fSpectrumInversion)
+			if (v->ss.fSpectrumInversion & 1)
 				CheckDlgButton(hDlg, IDC_SPECTRUM_INVERSE, BST_CHECKED);
 			else
 				CheckDlgButton(hDlg, IDC_SPECTRUM_NORMAL, BST_CHECKED);
-			switch(v->ss.nBandwidth)
-			{
-			case 0:
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, BST_CHECKED);
-				break;
-			case 1:
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, BST_CHECKED);
-				break;
-			case 2:
-				CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, BST_CHECKED);
-				break;
-			}
+			SendDlgItemMessage(hDlg, IDC_BANDWIDTH, CB_SETCURSEL, v->ss.nBandwidth, 0);
 			if (v->dwSourceCapabilities & CAPABILITIES_ACTIVE_ANTENNA)
 				CheckDlgButton(hDlg, IDC_ACTIVE_ANTENNA_POWER, v->ss.nPolarity);
 			else
 				EnableWindow(GetDlgItem(hDlg, IDC_ACTIVE_ANTENNA_POWER), FALSE);
 			
-			SetupDVBTBandplanCombo(hDlg);
+			if (!fDVBC2)
+				SetupDVBTBandplanCombo(hDlg);
 			SetupTerrestrialListView(hDlg, TRUE);
 
 			hIcon = LoadImage(hInstance, MAKEINTRESOURCE(IDI_DELETE), IMAGE_ICON, 16, 16, 0);
 			SendDlgItemMessage(hDlg, IDC_DVBT_DELETE, BM_SETIMAGE, IMAGE_ICON, (LPARAM)hIcon);
 			SendDlgItemMessage(hDlg, IDC_FREQUENCY, EM_SETSEL, 0, -1);
 			SetFocus(GetDlgItem(hDlg, IDC_FREQUENCY));
+			ShowStream(hDlg);
+			StepToMux(hDlg, STEP_TERRESTRIAL, v->nTerrestrialMuxes, UpdateTerrestrialMux);
 		}
 		break;
 	case WM_COMMAND:
 		switch(HIWORD(wParam))
 		{
-		/*case CBN_SELCHANGE:
-			{
-				int nCursel = SendDlgItemMessage(hDlg, IDC_DVBT_BANDPLAN, CB_GETCURSEL, 0, 0);
-				if (nCursel != LB_ERR)
-				{
-					CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, BST_UNCHECKED);
-					CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, BST_UNCHECKED);
-					CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, BST_UNCHECKED);
-
-					switch(nDVBTBandwidths[nCursel] & 0xffff)
-					{
-					case 0:
-						CheckDlgButton(hDlg, IDC_BANDWIDTH_6MHz, BST_CHECKED);
-						break;
-					case 1:
-						CheckDlgButton(hDlg, IDC_BANDWIDTH_7MHz, BST_CHECKED);
-						break;
-					case 2:
-						CheckDlgButton(hDlg, IDC_BANDWIDTH_8MHz, BST_CHECKED);
-						break;
-					}
-				}
-			}
-			break;*/
 		case BN_CLICKED:
 			switch(LOWORD(wParam))
 			{
@@ -1935,6 +2079,7 @@ BOOL CALLBACK TuneDVBTerrestrialDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 						v->ss.nPolarity = IsDlgButtonChecked(hDlg, IDC_ACTIVE_ANTENNA_POWER);
 					else
 						v->ss.nPolarity = FALSE;
+					GetStream(hDlg);
 					EndDialog(hDlg, TRUE);
 				}
 				break;
@@ -1988,11 +2133,11 @@ BOOL CALLBACK TuneDVBTerrestrialDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 			case IDC_DVBT_DELETE:
 				if (v->nSelectedDVBTMux != -1)
 				{
-					if (MessageBox(hDlg, "Are you sure you want to delete this mux?", gszAppName, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+					if (v->fDontShowDVBTDeleteConfirmation || DialogBox(hInstance, MAKEINTRESOURCE(IDD_DELETE_DVBT), hDlg, DeleteDVBTDlgProc) == TRUE)
 					{
 						int i;
 						int nOutCounter = 0;
-						PTERRESTRIALMUX pNewMuxes = LocalAlloc(LPTR, sizeof(TERRESTRIALMUX) * v->nTerrestrialMuxes - 1);
+						PTERRESTRIALMUX pNewMuxes = LocalAlloc(LPTR, sizeof(TERRESTRIALMUX) * v->nTerrestrialMuxes);
 						
 						for (i = 0; i < v->nTerrestrialMuxes; i++)
 						{
@@ -2005,6 +2150,7 @@ BOOL CALLBACK TuneDVBTerrestrialDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 						LocalFree(pNewMuxes);
 						ListView_DeleteItem(GetDlgItem(hDlg, IDC_TERRESTRIAL_LIST), v->nSelectedDVBTMux);
 						ListView_RedrawItems(GetDlgItem(hDlg, IDC_TERRESTRIAL_LIST), 0, v->nTerrestrialMuxes);
+						v->nSelectedDVBTMux = -1;
 					}
 					SetFocus(GetDlgItem(hDlg, IDC_TERRESTRIAL_LIST));
 				}
@@ -2058,7 +2204,7 @@ int SourceHelper_GetFrequencyFromQAMChannel(int nChannel)
 {
 	// Such a pain we just use a table!
 
-	if (nChannel < 1 || nChannel > 134)
+	if (nChannel < 1 || nChannel > sizeof(nIRCChannelTable) / sizeof(nIRCChannelTable[0]))
 		return 0;
 
 	if (v->fHRCQAM == TRUE)
@@ -2071,6 +2217,12 @@ int SourceHelper_GetFrequencyFromATSCChannel(int nChannel)
 {
 	int nFrequency = 0;
 
+	if (JAPANESE_CHANNELS && nChannel >= 1)
+	{
+		if (nChannel <= sizeof(bJapaneseVHFFrequencies))
+			return bJapaneseVHFFrequencies[nChannel - 1];
+		return nChannel <= 69 ? 473 + (nChannel - 13) * 6 : 0;
+	}
 	if (nChannel < 2)
 		return 0;
 
@@ -2113,7 +2265,7 @@ DWORD WINAPI ScanATSCQAMThread(LPVOID lpv)
 		{
 			int i;
 			char szTemp[32];
-			wsprintf(szTemp, "%d - locked", nChannel);
+			wsprintf(szTemp, "%3d/%3d MHz - locked", nChannel, v->ss.nFrequency);
 			SetDlgItemText(hDlg, IDC_ATSC_SCAN_STATUS, szTemp);
 			lstrcat(szTemp, "\n");
 			OutputDebugString(szTemp);
@@ -2122,7 +2274,7 @@ DWORD WINAPI ScanATSCQAMThread(LPVOID lpv)
 				if (v->amuxes[i].nFrequency == v->ss.nFrequency)
 					break;	// already got it
 			}
-			if (i == v->nATSCMuxes)
+			if (i == v->nATSCMuxes && i < MAX_TERRESTRIAL_MUXES)
 			{
 				// New one - add it
 				v->amuxes[i].nFrequency = v->ss.nFrequency;
@@ -2133,7 +2285,7 @@ DWORD WINAPI ScanATSCQAMThread(LPVOID lpv)
 		else if (nTuneStatus == -1)
 		{
 			char szTemp[32];
-			wsprintf(szTemp, "%d - NTSC", nChannel);
+			wsprintf(szTemp, "%3d/%3d MHz - NTSC", nChannel, v->ss.nFrequency);
 			SetDlgItemText(hDlg, IDC_ATSC_SCAN_STATUS, szTemp);
 			lstrcat(szTemp, "\n");
 			OutputDebugString(szTemp);
@@ -2141,7 +2293,7 @@ DWORD WINAPI ScanATSCQAMThread(LPVOID lpv)
 		else
 		{
 			char szTemp[32];
-			wsprintf(szTemp, "%d", nChannel);
+			wsprintf(szTemp, "%3d/%3d MHz", nChannel, v->ss.nFrequency);
 			SetDlgItemText(hDlg, IDC_ATSC_SCAN_STATUS, szTemp);
 			lstrcat(szTemp, "\n");
 			OutputDebugString(szTemp);
@@ -2270,10 +2422,15 @@ BOOL CALLBACK ScanATSCQAMRangeDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 			nATSCQAMScanRangeStart = 2;
 			nATSCQAMScanRangeEnd = 135;
 		}
+		else if (nChannelMode == CHANNELS_ISDBT)
+		{
+			nATSCQAMScanRangeStart = 7;
+			nATSCQAMScanRangeEnd = 69;
+		}
 		else
 		{
 			nATSCQAMScanRangeStart = 2;
-			nATSCQAMScanRangeEnd = 69;
+			nATSCQAMScanRangeEnd = 51;
 			if (IsDlgButtonChecked(GetParent(hDlg), IDC_ATSC_SCAN_UHF))
 				nATSCQAMScanRangeStart = 14;
 		}
@@ -2348,6 +2505,8 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 				else
 					CheckDlgButton(hDlg, IDC_QAM_TYPE_IRC, BST_CHECKED);
 			}
+			else if (nChannelMode == CHANNELS_ISDBT)
+				CheckDlgButton(hDlg, v->fISDBTJapan ? IDC_ISDBT_JAPAN : IDC_ISDBT_AMERICAS, BST_CHECKED);
 
 			hIcon = LoadImage(hInstance, MAKEINTRESOURCE(IDI_DELETE), IMAGE_ICON, 16, 16, 0);
 			SendDlgItemMessage(hDlg, IDC_ATSC_DELETE, BM_SETIMAGE, IMAGE_ICON, (LPARAM)hIcon);
@@ -2356,6 +2515,7 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 						
 			SendDlgItemMessage(hDlg, IDC_ATSC_CHANNEL, EM_SETSEL, 0, -1);
 			SetFocus(GetDlgItem(hDlg, IDC_ATSC_CHANNEL));
+			StepToMux(hDlg, STEP_ATSC, v->nATSCMuxes, UpdateATSCMux);
 		}
 		break;
 	case WM_COMMAND:
@@ -2419,7 +2579,7 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 					
 					if (v->nATSCMuxes)
 					{
-						pNewMuxes = LocalAlloc(LPTR, sizeof(ATSCMUX) * v->nATSCMuxes - 1);
+						pNewMuxes = LocalAlloc(LPTR, sizeof(ATSCMUX) * v->nATSCMuxes);
 						for (i = 0; i < v->nATSCMuxes; i++)
 						{
 							if (i != v->nSelectedATSCMux)
@@ -2465,6 +2625,11 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 							break;
 						}
 					}
+					if (fContinue && v->nATSCMuxes >= MAX_TERRESTRIAL_MUXES)
+					{
+						MessageBox(hDlg, "The list is full. Please delete a mux first.", gszAppName, MB_ICONWARNING);
+						fContinue = FALSE;
+					}
 					if (!fContinue)
 						break;
 
@@ -2474,7 +2639,7 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 						LV_ITEM lvi;
 
 						v->amuxes[v->nATSCMuxes].nFrequency = nFrequency;
-						lstrcpy(v->amuxes[v->nATSCMuxes].szDescription, v->szNewMuxName);
+						lstrcpyn(v->amuxes[v->nATSCMuxes].szDescription, v->szNewMuxName, sizeof(v->amuxes[0].szDescription));
 
 						memset(&lvi, 0, sizeof(lvi));
 						lvi.state = 0; 
@@ -2529,6 +2694,12 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 				v->fHRCQAM = IsDlgButtonChecked(hDlg, IDC_QAM_TYPE_HRC);
 				InvalidateRect(hDlg, NULL, FALSE);
 				break;
+			case IDC_ISDBT_AMERICAS:
+			case IDC_ISDBT_JAPAN:
+				v->fISDBTJapan = IsDlgButtonChecked(hDlg, IDC_ISDBT_JAPAN);
+				SetDlgItemInt(hDlg, IDC_FREQUENCY, SourceHelper_GetFrequencyFromATSCChannel(GetDlgItemInt(hDlg, IDC_ATSC_CHANNEL, NULL, FALSE)), FALSE);
+				InvalidateRect(GetDlgItem(hDlg, IDC_ATSC_LIST), NULL, FALSE);
+				break;
 			}
 			break;	
 		}
@@ -2546,10 +2717,7 @@ BOOL CALLBACK TuneATSCQAMDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 			char szListFile[MAX_PATH];
 
 			SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-			if (v->fQAMMode)
-				lstrcat(szListFile, "\\QAM.lst");
-			else
-				lstrcat(szListFile, "\\ATSC.lst");
+			lstrcat(szListFile, ChannelListFile());
 			hList = CreateFile(szListFile, GENERIC_WRITE, 0, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 			if (hList != INVALID_HANDLE_VALUE)
 			{
@@ -2713,6 +2881,8 @@ void LoadSatelliteFiles()
 	WIN32_FIND_DATA fd;
 
 	v->nSatellites = 0;
+	if (LoadSatellitesXML())
+		return;
 	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szCurrentDir, sizeof(szCurrentDir));
 	wsprintf(szCurrentFile, "%s\\Satellites\\*.ini", szCurrentDir);
     hFind = FindFirstFile(szCurrentFile, &fd);
@@ -2726,6 +2896,7 @@ void LoadSatelliteFiles()
 			char szADVMuxCount[16] = {0};
 			char szLastLOF[16];
 			char szLastDiSEqC[16];
+			int nDigits;
 
 			wsprintf(szCurrentFile, "%s\\Satellites\\%s", szCurrentDir, fd.cFileName);
 			GetPrivateProfileString("SATTYPE", "1", "", szOrbitalPosition, sizeof(szOrbitalPosition), szCurrentFile);
@@ -2777,8 +2948,13 @@ void LoadSatelliteFiles()
 							{
 								char szMuxNumber[16];
 								char szMuxLine[256] = {0};
-								wsprintf(szMuxNumber, "%d", nMux + 1);
-								GetPrivateProfileString(szTypeName, szMuxNumber, "", szMuxLine, sizeof(szMuxLine), szCurrentFile);
+								// Some lists number the lines 01 or 001
+								for (nDigits = 1; nDigits < 6; nDigits++)
+								{
+									sprintf(szMuxNumber, "%0*d", nDigits, nMux + 1);
+									if (GetPrivateProfileString(szTypeName, szMuxNumber, "", szMuxLine, sizeof(szMuxLine), szCurrentFile))
+										break;
+								}
 								sscanf(szMuxLine, "%d,%c,%d,%d", 
 									   &v->sats[nIndex].mux[nMux].nFrequency,
 									   v->sats[nIndex].mux[nMux].szPolarity,
@@ -2888,10 +3064,69 @@ BOOL CALLBACK LNBLOWarningDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 	return FALSE;
 }
 
+// Sends a command and shows it in the dialog
+static void SendDiSEqCCommand(HWND hDlg, BYTE * bCommand, int nLength)
+{
+	char szCommand[128];
+	int i;
+
+	for (i = 0; i < nLength && i < 32; i++)
+		wsprintf(&szCommand[i * 2], "%02x", bCommand[i]);
+	SendDiSEqC(bCommand, nLength);
+	SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, szCommand);
+}
+
+#define MAX_DISEQC_COMMAND 16
+
+BOOL CALLBACK CustomDiSEqCDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		SendDlgItemMessage(hDlg, IDC_POSITIONER_DISEQC_STRING, EM_LIMITTEXT, MAX_DISEQC_COMMAND * 2, 0);
+		SetFocus(GetDlgItem(hDlg, IDC_POSITIONER_DISEQC_STRING));
+		break;
+	case WM_CLOSE:
+		EndDialog(hDlg, FALSE);
+		break;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDCANCEL:
+			EndDialog(hDlg, FALSE);
+			break;
+		case IDOK:
+			{
+				char szHex[MAX_DISEQC_COMMAND * 2 + 1];
+				BYTE bCommand[MAX_DISEQC_COMMAND];
+				int nLength = GetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, szHex, sizeof(szHex));
+				int i;
+
+				if (nLength == 0 || (nLength & 1) || strspn(szHex, "0123456789abcdefABCDEF") != (size_t)nLength)
+					MessageBox(hDlg, "Please enter the command as pairs of hexadecimal digits without spaces.", gszAppName, MB_ICONSTOP);
+				else
+				{
+					for (i = 0; i < nLength / 2; i++)
+					{
+						char szByte[3] = {szHex[i * 2], szHex[i * 2 + 1], '\0'};
+
+						bCommand[i] = (BYTE)strtoul(szByte, NULL, 16);
+					}
+					SendDiSEqCCommand(hDlg, bCommand, nLength / 2);
+				}
+				SetFocus(GetDlgItem(hDlg, IDC_POSITIONER_DISEQC_STRING));
+			}
+			break;
+		}
+		break;
+	}
+	return FALSE;
+}
+
 void StopMoving(HWND hDlg)
 {
 	BYTE bCommand[] = {0xE0, 0x31, 0x60};
-	SendDiSEqC(bCommand, sizeof(bCommand));
+	SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 	SetDlgItemText(hDlg, IDC_MOVE_EAST, "< East");
 	SetDlgItemText(hDlg, IDC_MOVE_WEST, "> West");
 }
@@ -3305,15 +3540,15 @@ void GotoUSALSPosition(HWND hDlg)
 		CalculateUSALSString(hDlg, bUSALS);
 		wsprintf(szTemp, "SourceHelper: USALS new: %02x %02x %02x %02x %02x\n", bUSALS[0], bUSALS[1], bUSALS[2], bUSALS[3], bUSALS[4]);
 		OutputDebugString(szTemp);
-		SendDiSEqC(bUSALS, 5);
+		SendDiSEqCCommand(hDlg, bUSALS, 5);
 		Sleep(15);
 
 		bUSALS[0] = 0xe1;	// Committed?
-		SendDiSEqC(bUSALS, 5);
+		SendDiSEqCCommand(hDlg, bUSALS, 5);
 		Sleep(100);
 
 		bUSALS[0] = 0xe0;	// Repeat
-		SendDiSEqC(bUSALS, 5);
+		SendDiSEqCCommand(hDlg, bUSALS, 5);
 		Sleep(15);
 
 		CursorNormal();
@@ -3348,7 +3583,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			fMoving = FALSE;
 			SetTimer(hDlg, 1, 1000, NULL);
-			SendDiSEqC(bCommand, sizeof(bCommand));
+			SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			
 			if (v->nDiSEqCPosition != -1)
 			{
@@ -3382,6 +3617,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			else
 				CheckDlgButton(hDlg, IDC_POSITIONER_SAT_EAST, BST_CHECKED);
 			SetDlgItemText(hDlg, IDC_POSITIONER_DEBUG, "");
+			SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, "");
 			SetFocus(GetDlgItem(hDlg, IDCANCEL));
 		}
 		break;
@@ -3389,7 +3625,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		if (fMoving == TRUE)
 		{
 			BYTE bCommand[] = {0xE0, 0x31, 0x60};
-			SendDiSEqC(bCommand, sizeof(bCommand));
+			SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 		}
 		KillTimer(hDlg, 1);
 		v->nDiSEqCPosition = -1;
@@ -3430,7 +3666,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				else if (LOWORD(wParam) == IDC_POSITIONER_DISEQC3) bCommand[3] = 0xc8;
 				else if (LOWORD(wParam) == IDC_POSITIONER_DISEQC4) bCommand[3] = 0xcc;
 
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
 			break;
 		case IDC_BUMP_WEST:
@@ -3441,7 +3677,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			{
 				BYTE bCommand[] = {0xE0, 0x31, 0x69, 0xff};
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
 			break;
 		case IDC_BUMP_EAST:
@@ -3452,7 +3688,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			{
 				BYTE bCommand[] = {0xE0, 0x31, 0x68, 0xff};
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
 			break;
 		case IDC_MOVE_EAST:
@@ -3467,12 +3703,12 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				if (LOWORD(wParam) == IDC_MOVE_EAST)
 				{
 					BYTE bCommand[] = {0xE0, 0x31, 0x68, 0x00};
-					SendDiSEqC(bCommand, sizeof(bCommand));
+					SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 				}
 				else
 				{
 					BYTE bCommand[] = {0xE0, 0x31, 0x69, 0x00};
-					SendDiSEqC(bCommand, sizeof(bCommand));
+					SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 				}
 				fMoving = TRUE;
 				SetDlgItemText(hDlg, IDC_MOVE_EAST, "Stop");
@@ -3496,13 +3732,13 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 					{
 						BYTE bCommand[] = {0xE0, 0x31, 0x6B, 0x00};
 						bCommand[3] = nPosition;
-						SendDiSEqC(bCommand, sizeof(bCommand));
+						SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 					}
 					else
 					{
 						BYTE bCommand[] = {0xE0, 0x31, 0x6A, 0x00};
 						bCommand[3] = nPosition;
-						SendDiSEqC(bCommand, sizeof(bCommand));
+						SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 					}
 				}
 			}
@@ -3515,7 +3751,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			{
 				BYTE bCommand[] = {0xE0, 0x31, 0x66};
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
 			break;
 		case IDC_SET_WEST_LIMIT:
@@ -3526,7 +3762,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			{
 				BYTE bCommand[] = {0xE0, 0x31, 0x67};
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
 			break;
 		case IDC_DISABLE_LIMITS:
@@ -3537,8 +3773,11 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			}
 			{
 				BYTE bCommand[] = {0xE0, 0x31, 0x63};
-				SendDiSEqC(bCommand, sizeof(bCommand));
+				SendDiSEqCCommand(hDlg, bCommand, sizeof(bCommand));
 			}
+			break;
+		case IDC_POSITIONER_CUSTOM:
+			DialogBox(hInstance, MAKEINTRESOURCE(IDD_CUSTOM_DISEQC), hDlg, CustomDiSEqCDlgProc);
 			break;
 		case IDC_POSITIONER_GOTO_USALS:
 			GetUSALSParameters(hDlg);
@@ -3702,22 +3941,18 @@ void GetSwitchDialogValues(HWND hDlg)
 	if (IsDlgButtonChecked(hDlg, IDC_INPUT_POLARITY_FIXEDH))	spcopy[v->nCurrentEditSwitch].nAutoSelectPolarity = 2;
 }
 
+// Input 7 and up. They were the switches of Dish Network until 2.8.54, which no source module knows any more
 void LoadDishSwitchCombo(HWND hDlg, int nID)
 {
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW21 Dish 1");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW21 Dish 2");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW42 Dish 1");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW42 Dish 2");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW44 Dish 2");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 1A");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 1B");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 2A");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 2B");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 3A");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"SW64 Dish 3B");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"Twin LNB 1");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"Twin LNB 2");
-	SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)"Quad LNB 2");
+	int i;
+
+	for (i = 1; i <= MAX_SWITCH_PARAMETERS - 6; i++)
+	{
+		char szTemp[32];
+
+		wsprintf(szTemp, "DiSEqC 1.1 Port %d", i);
+		SendDlgItemMessage(hDlg, nID, CB_ADDSTRING, 0, (LPARAM)szTemp);
+	}
 }
 
 BOOL CALLBACK InputSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -3825,7 +4060,7 @@ BOOL CALLBACK InputSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 void EnableOrDisableInputs(HWND hDlg)
 {
 	if (    ((v->dwSourceCapabilities & CAPABILITIES_DISEQC) == 0) 
-		 && ((v->dwSourceCapabilities && CAPABILITIES_SERIAL_CONTROL) == 0) )
+		 && ((v->dwSourceCapabilities & CAPABILITIES_SERIAL_CONTROL) == 0) )
 	{
 		EnableWindow(GetDlgItem(hDlg, IDC_DISEQC1), FALSE);
 		EnableWindow(GetDlgItem(hDlg, IDC_DISEQC2), FALSE);
@@ -3840,7 +4075,7 @@ void EnableOrDisableInputs(HWND hDlg)
 		EnableWindow(GetDlgItem(hDlg, IDC_INPUT_TB_A), FALSE);
 		EnableWindow(GetDlgItem(hDlg, IDC_INPUT_TB_B), FALSE);
 	}
-	if ((v->dwSourceCapabilities & CAPABILITIES_DISH_SWITCH) == 0)
+	if ((v->dwSourceCapabilities & CAPABILITIES_DISEQC) == 0)
 	{
 		EnableWindow(GetDlgItem(hDlg, IDC_INPUT_DISH), FALSE);
 		EnableWindow(GetDlgItem(hDlg, IDC_DISH_COMBO), FALSE);
@@ -3867,7 +4102,7 @@ void SetupUDPListControl(HWND hDlg)
 	if (v->nSocketDialogMode == SOCKET_MODE_UDP_MULTICAST || v->nSocketDialogMode == SOCKET_MODE_TCP)
 	{
 		lvc.fmt = LVCFMT_CENTER; 
-		lvc.cx = 75; 
+		lvc.cx = 100; 
 		lstrcpy(szTemp, TEXT("Address"));
 		ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
 	}
@@ -3884,13 +4119,13 @@ void SetupUDPListControl(HWND hDlg)
 		lvc.cx = 75; 
 		lstrcpy(szTemp, TEXT("Interface"));
 		ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
-		lvc.cx = 150; 
+		lvc.cx = 185; 
 		break;
 	case SOCKET_MODE_UDP_UNICAST:
-		lvc.cx = 300; 
+		lvc.cx = 275; 
 		break;
 	case SOCKET_MODE_TCP:
-		lvc.cx = 220; 
+		lvc.cx = 195; 
 		break;
 	}
 	lvc.fmt = LVCFMT_LEFT; 
@@ -3898,6 +4133,27 @@ void SetupUDPListControl(HWND hDlg)
 	ListView_InsertColumn(hWndMuxList, nColumnPosition++, &lvc); 
 
 	ListView_SetExtendedListViewStyle(hWndMuxList, LVS_EX_FULLROWSELECT);
+}
+
+static void GetUDPListFile(char * szListFile, int nMaxLength)
+{
+	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, nMaxLength - 32);
+	szListFile += lstrlen(szListFile);
+	switch(v->nSocketDialogMode)
+	{
+	case SOCKET_MODE_UDP_MULTICAST:
+		if (v->nMulticastList)
+			wsprintf(szListFile, "\\UDPMulticast-%d.lst", v->nMulticastList);
+		else
+			lstrcpy(szListFile, "\\UDPMulticast.lst");
+		break;
+	case SOCKET_MODE_UDP_UNICAST:
+		lstrcpy(szListFile, "\\UDPUnicast.lst");
+		break;
+	case SOCKET_MODE_TCP:
+		lstrcpy(szListFile, "\\TCP.lst");
+		break;
+	}
 }
 
 void LoadUDPList(HWND hDlg)
@@ -3908,68 +4164,50 @@ void LoadUDPList(HWND hDlg)
 
 	v->nUDPListEntries = 0;
 
-	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-	switch(v->nSocketDialogMode)
-	{
-	case SOCKET_MODE_UDP_MULTICAST:
-		lstrcat(szListFile, "\\UDPMulticast.lst");
-		break;
-	case SOCKET_MODE_TCP:
-		lstrcat(szListFile, "\\TCP.lst");
-		break;
-	case SOCKET_MODE_UDP_UNICAST:
-		lstrcat(szListFile, "\\UDPUnicast.lst");
-		break;
-	}
-
-	hList = CreateFile(szListFile, GENERIC_READ, 0, (LPSECURITY_ATTRIBUTES) NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
+	GetUDPListFile(szListFile, sizeof(szListFile));
+	hList = CreateFile(szListFile, GENERIC_READ, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 	if (hList != INVALID_HANDLE_VALUE)
 	{
-		char szLine[256];
-		char szCommaValue[32][128];
+		char szLine[1024];
 
 		while (SourceHelper_ReadLine(hList, szLine, sizeof(szLine)))
 		{
+			char * szValue[4] = {"", "", "", ""};
 			char * szCurrent = szLine;
-			int nItem = 0;
-			char * szNextTab;
+			PUDPLIST pEntry = &pUDPList[v->nUDPListEntries];
+			int nItem;
 
-			do
+			if (v->nUDPListEntries == MAX_UDP_LIST_ENTRIES)
 			{
-				szNextTab = strstr(szCurrent, "\t");
-				if (szNextTab != NULL)
-					*szNextTab = '\0';
-				lstrcpy(szCommaValue[nItem++], szCurrent);
-				szCurrent = szNextTab + 1;
-			} while (szNextTab != NULL);
-
-			if (nItem)
-			{
-				switch(v->nSocketDialogMode)
-				{
-				case SOCKET_MODE_UDP_MULTICAST:
-					lstrcpy(pUDPList[v->nUDPListEntries].szAddress, szCommaValue[0]);
-					sscanf(szCommaValue[1], "%d", &pUDPList[v->nUDPListEntries].nPort);
-					lstrcpy(pUDPList[v->nUDPListEntries].szInterfaceAddress, szCommaValue[2]);
-					lstrcpy(pUDPList[v->nUDPListEntries].szDescription, szCommaValue[3]);
-					break;
-				case SOCKET_MODE_UDP_UNICAST:
-					sscanf(szCommaValue[0], "%d", &pUDPList[v->nUDPListEntries].nPort);
-					lstrcpy(pUDPList[v->nUDPListEntries].szDescription, szCommaValue[1]);
-					break;
-				case SOCKET_MODE_TCP:
-					lstrcpy(pUDPList[v->nUDPListEntries].szAddress, szCommaValue[0]);
-					sscanf(szCommaValue[1], "%d", &pUDPList[v->nUDPListEntries].nPort);
-					lstrcpy(pUDPList[v->nUDPListEntries].szDescription, szCommaValue[2]);
-					break;
-				}
-				v->nUDPListEntries++;
-				if (v->nUDPListEntries == MAX_UDP_LIST_ENTRIES)
-				{
-					MessageBox(hDlg, "Out of space for TCP/UDP list entries - tell rod@coolstf.com this happened!", gszAppName, MB_ICONSTOP);
-					break;
-				}
+				MessageBox(hDlg, "The list has too many entries. Only the first 5000 are shown.", gszAppName, MB_ICONSTOP);
+				break;
 			}
+			for (nItem = 0; nItem < 4 && szCurrent != NULL; nItem++)
+			{
+				szValue[nItem] = szCurrent;
+				szCurrent = strchr(szCurrent, '\t');
+				if (szCurrent != NULL)
+					*szCurrent++ = '\0';
+			}
+			switch(v->nSocketDialogMode)
+			{
+			case SOCKET_MODE_UDP_MULTICAST:
+				lstrcpyn(pEntry->szAddress, szValue[0], sizeof(pEntry->szAddress));
+				pEntry->nPort = atoi(szValue[1]);
+				lstrcpyn(pEntry->szInterfaceAddress, szValue[2], sizeof(pEntry->szInterfaceAddress));
+				lstrcpyn(pEntry->szDescription, szValue[3], sizeof(pEntry->szDescription));
+				break;
+			case SOCKET_MODE_UDP_UNICAST:
+				pEntry->nPort = atoi(szValue[0]);
+				lstrcpyn(pEntry->szDescription, szValue[1], sizeof(pEntry->szDescription));
+				break;
+			case SOCKET_MODE_TCP:
+				lstrcpyn(pEntry->szAddress, szValue[0], sizeof(pEntry->szAddress));
+				pEntry->nPort = atoi(szValue[1]);
+				lstrcpyn(pEntry->szDescription, szValue[2], sizeof(pEntry->szDescription));
+				break;
+			}
+			v->nUDPListEntries++;
 		}
 		CloseHandle(hList);
 	}
@@ -4001,25 +4239,14 @@ void SaveUDPList(HWND hDlg)
 	int i;
 	DWORD dwWritten;
 	HANDLE hList;
-    char szListFile[MAX_PATH];
-	char szTemp[MAX_PATH];
-	char szDescription[128];
+	char szListFile[MAX_PATH];
+	char szTemp[1024];
+	char szDescription[256];
 
-	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szListFile, sizeof(szListFile));
-	switch(v->nSocketDialogMode)
-	{
-	case SOCKET_MODE_UDP_MULTICAST:
-		lstrcat(szListFile, "\\UDPMulticast.lst");
-		break;
-	case SOCKET_MODE_UDP_UNICAST:
-		lstrcat(szListFile, "\\UDPUnicast.lst");
-		break;
-	case SOCKET_MODE_TCP:
-		lstrcat(szListFile, "\\TCP.lst");
-		break;
-	}
-
+	GetUDPListFile(szListFile, sizeof(szListFile));
 	hList = CreateFile(szListFile, GENERIC_WRITE, 0, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
+	if (hList == INVALID_HANDLE_VALUE)
+		return;
 	GetDlgItemText(hDlg, IDC_UDP_DESCRIPTION, szDescription, sizeof(szDescription));
 	switch(v->nSocketDialogMode)
 	{
@@ -4114,6 +4341,15 @@ void GetUDPItemDispInfo(LV_DISPINFO *pnmv)
 	}
 }
 
+// "192.168.1.2 (Network card)" to the address
+static void CutInterfaceName(char * szInterface)
+{
+	char * sz = strstr(szInterface, " (");
+
+	if (sz != NULL)
+		*sz = '\0';
+}
+
 void UpdateUDPItem(HWND hDlg, int nItem)
 {
 	v->nSelectedUDPEntry = nItem;
@@ -4128,6 +4364,7 @@ void UpdateUDPItem(HWND hDlg, int nItem)
 			int nRetVal = SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_GETLBTEXT, nComboItem, (LPARAM)szTemp);
 			if (nRetVal == CB_ERR)
 				break;
+			CutInterfaceName(szTemp);
 			if (lstrcmp(szTemp, pUDPList[nItem].szInterfaceAddress) == 0)
 			{
 				SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_SETCURSEL, nComboItem, 0);
@@ -4135,8 +4372,9 @@ void UpdateUDPItem(HWND hDlg, int nItem)
 			}
 			nComboItem++;
 		}
-		//SetDlgItemText(hDlg, IDC_UDP_MULTICAST_INTERFACE, pUDPList[nItem].szInterfaceAddress);
 	}
+	else if (v->nSocketDialogMode == SOCKET_MODE_TCP)
+		SetDlgItemText(hDlg, IDC_UDP_MULTICAST_ADDRESS, pUDPList[nItem].szAddress);
 	SetDlgItemInt(hDlg, IDC_UDP_MULTICAST_PORT, pUDPList[nItem].nPort, FALSE);
 	SetDlgItemText(hDlg, IDC_UDP_DESCRIPTION, pUDPList[nItem].szDescription);
 }
@@ -4181,29 +4419,131 @@ BOOL CALLBACK EditUDPDescriptionDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 	return FALSE;
 }
 
+typedef struct tag_NetworkInterface
+{
+	char szAddress[32];
+	char szName[128];
+} NETWORKINTERFACE;
+
+static int __cdecl CompareInterfaces(const void * p1, const void * p2)
+{
+	return lstrcmpi(((NETWORKINTERFACE *)p1)->szName, ((NETWORKINTERFACE *)p2)->szName);
+}
+
 void SetupUDPInterfaceCombo(HWND hDlg)
 {
 	HOSTENT *pHost; 
 	HWND hCombo = GetDlgItem(hDlg, IDC_INTERFACE_ADDRESS);
-	int  nAdapter = 0; 
+	NETWORKINTERFACE interfaces[64];
+	int nInterfaces = 0;
+	int i;
 	char szHostname[MAX_PATH]; 
+	HMODULE hModule = LoadLibrary("TSReader_GetNetworkFriendlyName.dll");
+	void (* GetFriendlyName)(char * szAddress, char * szName) = NULL;
 
+	if (hModule != NULL)
+		GetFriendlyName = (void *)GetProcAddress(hModule, "TSReader_GetNetworkFriendlyName");
+	memset(interfaces, 0, sizeof(interfaces));
 	gethostname(szHostname, sizeof(szHostname)); 
 	pHost = gethostbyname(szHostname); 
-	while (pHost->h_addr_list[nAdapter]) 
+	while (pHost != NULL && pHost->h_addr_list[nInterfaces] != NULL && nInterfaces < 63) 
+	{
+		BYTE * bAddress = (BYTE *)pHost->h_addr_list[nInterfaces];
+		char szName[1024] = {0};
+
+		wsprintf(interfaces[nInterfaces].szAddress, "%d.%d.%d.%d", bAddress[0], bAddress[1], bAddress[2], bAddress[3]);
+		if (GetFriendlyName != NULL)
+			GetFriendlyName(interfaces[nInterfaces].szAddress, szName);
+		lstrcpyn(interfaces[nInterfaces].szName, szName, sizeof(interfaces[0].szName));
+		nInterfaces++;
+	}
+	lstrcpy(interfaces[nInterfaces].szAddress, "127.0.0.1");
+	lstrcpy(interfaces[nInterfaces++].szName, "Loopback Interface");
+	if (hModule != NULL)
+		FreeLibrary(hModule);
+
+	qsort(interfaces, nInterfaces, sizeof(interfaces[0]), CompareInterfaces);
+	for (i = 0; i < nInterfaces; i++)
 	{
 		int nItem;
-		char szTemp[128];
+		char szTemp[256];
 
-		wsprintf(szTemp, "%d.%d.%d.%d", 
-			(BYTE)pHost->h_addr_list[nAdapter][0],
-			(BYTE)pHost->h_addr_list[nAdapter][1],
-			(BYTE)pHost->h_addr_list[nAdapter][2],
-			(BYTE)pHost->h_addr_list[nAdapter][3]);
+		wsprintf(szTemp, interfaces[i].szName[0] ? "%s (%s)" : "%s", interfaces[i].szAddress, interfaces[i].szName);
 		nItem = SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)szTemp);
-		if (lstrcmp(szTemp, v->ss.szUDPMulticastInterface) == 0)
+		if (lstrcmp(interfaces[i].szAddress, v->ss.szUDPMulticastInterface) == 0)
 			SendMessage(hCombo, CB_SETCURSEL, nItem, 0);
-		nAdapter++;
+	}
+}
+
+// The check boxes. The modules get them in place of the spectrum inversion
+static struct {int nID; int nOption; BOOL fMulticast, fUnicast, fTCP;} nUDPOptions[] =
+{
+	{IDC_UDP_MINIMAL_BUFFERING, UDP_OPTION_MINIMAL_BUFFERING, TRUE, TRUE, FALSE},
+	{IDC_UDP_NO_NULL_PACKETS, UDP_OPTION_NO_NULL_PACKETS, TRUE, FALSE, FALSE},
+	{IDC_UDP_LOG_RTP_LOSS, UDP_OPTION_LOG_RTP_LOSS, TRUE, TRUE, FALSE},
+	{IDC_UDP_IGNORE_FEC, UDP_OPTION_IGNORE_FEC, TRUE, FALSE, FALSE},
+	{IDC_UDP_DEBUG_WINDOW, UDP_OPTION_DEBUG_WINDOW, TRUE, TRUE, FALSE},
+	{IDC_UDP_LOG_IP_ERRORS, UDP_OPTION_LOG_IP_ERRORS, TRUE, FALSE, FALSE},
+};
+
+// Options of the last start with another kind of source or another dialog mean something else
+static BOOL HasUDPOption(int nOption)
+{
+	return v->nSocketDialogMode == SOCKET_MODE_UDP_MULTICAST ? nUDPOptions[nOption].fMulticast :
+	       v->nSocketDialogMode == SOCKET_MODE_UDP_UNICAST ? nUDPOptions[nOption].fUnicast : nUDPOptions[nOption].fTCP;
+}
+
+static void ShowUDPOptions(HWND hDlg)
+{
+	int nOptions = v->nSocketDialogMode == SOCKET_MODE_UDP_MULTICAST ? v->nUDPMulticastOptions : v->ss.fSpectrumInversion;
+	int i;
+
+	for (i = 0; i < sizeof(nUDPOptions) / sizeof(nUDPOptions[0]); i++)
+	{
+		if (HasUDPOption(i) && (nOptions & nUDPOptions[i].nOption))
+			CheckDlgButton(hDlg, nUDPOptions[i].nID, BST_CHECKED);
+	}
+}
+
+static void GetUDPOptions(HWND hDlg)
+{
+	int i;
+
+	v->ss.fSpectrumInversion = 0;
+	for (i = 0; i < sizeof(nUDPOptions) / sizeof(nUDPOptions[0]); i++)
+	{
+		if (HasUDPOption(i) && IsDlgButtonChecked(hDlg, nUDPOptions[i].nID))
+			v->ss.fSpectrumInversion |= nUDPOptions[i].nOption;
+	}
+	if (v->nSocketDialogMode == SOCKET_MODE_UDP_MULTICAST)
+		v->nUDPMulticastOptions = v->ss.fSpectrumInversion;
+}
+
+static int CALLBACK RTPLossFolderCallback(HWND hWnd, UINT uMsg, LPARAM lParam, LPARAM lpData)
+{
+	if (uMsg == BFFM_INITIALIZED && ((char *)lpData)[0])
+		SendMessage(hWnd, BFFM_SETSELECTION, TRUE, lpData);
+	return 0;
+}
+
+static void SelectRTPLossFolder(HWND hDlg)
+{
+	BROWSEINFO bi = {0};
+	LPITEMIDLIST pidl;
+	char szFolder[MAX_PATH];
+
+	bi.hwndOwner = hDlg;
+	bi.pszDisplayName = szFolder;
+	bi.lpszTitle = "Folder for the RTP packet loss logs";
+	bi.ulFlags = BIF_RETURNONLYFSDIRS;
+	bi.lpfn = RTPLossFolderCallback;
+	bi.lParam = (LPARAM)v->szRTPLossFolder;
+	pidl = SHBrowseForFolder(&bi);
+	if (pidl != NULL)
+	{
+		if (SHGetPathFromIDList(pidl, szFolder))
+			lstrcpy(v->szRTPLossFolder, szFolder);
+		CoTaskMemFree(pidl);
 	}
 }
 
@@ -4232,7 +4572,8 @@ BOOL CALLBACK TuneSocketDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				SetDlgItemInt(hDlg, IDC_UDP_MULTICAST_PORT, v->ss.nUDPMulticastPort, FALSE);
 				for (i = 0; i < v->nUDPListEntries; i++)
 				{
-					if (v->ss.nUDPMulticastPort == pUDPList[i].nPort)
+					if (   v->ss.nUDPMulticastPort == pUDPList[i].nPort
+						&& (v->nSocketDialogMode == SOCKET_MODE_UDP_UNICAST || lstrcmp(v->ss.szUDPMulticastAddress, pUDPList[i].szAddress) == 0))
 					{
 						SetDlgItemText(hDlg, IDC_UDP_DESCRIPTION, pUDPList[i].szDescription);
 						break;
@@ -4251,6 +4592,8 @@ BOOL CALLBACK TuneSocketDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				SendDlgItemMessage(hDlg, IDC_UDP_MULTICAST_PORT, EM_SETSEL, 0, -1);
 				SetFocus(GetDlgItem(hDlg, IDC_UDP_MULTICAST_PORT));
 			}
+			ShowUDPOptions(hDlg);
+			StepToMux(hDlg, STEP_UDP, v->nUDPListEntries, UpdateUDPItem);
 		}
 		break;
 	case WM_CLOSE:
@@ -4274,12 +4617,17 @@ BOOL CALLBACK TuneSocketDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 					v->ss.szUDPMulticastInterface[0] = '\0';
 				else
 				{
-					int nRetVal = SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_GETLBTEXT, nItem, (LPARAM)v->ss.szUDPMulticastInterface);
+					SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_GETLBTEXT, nItem, (LPARAM)v->ss.szUDPMulticastInterface);
+					CutInterfaceName(v->ss.szUDPMulticastInterface);
 				}
 			}
 			v->ss.nUDPMulticastPort = GetDlgItemInt(hDlg, IDC_UDP_MULTICAST_PORT, NULL, FALSE);
+			GetUDPOptions(hDlg);
 			SaveUDPList(hDlg);
 			EndDialog(hDlg, TRUE);
+			break;
+		case IDC_UDP_RTP_LOSS_FOLDER:
+			SelectRTPLossFolder(hDlg);
 			break;
 		case IDC_UDP_EDIT:
 			if (v->nSelectedUDPEntry != -1)
@@ -4836,6 +5184,9 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 			HANDLE hIcon;
 			char szTemp[256];
 
+			hIcon = LoadImage(hInstance, MAKEINTRESOURCE(IDI_TUNE), IMAGE_ICON, 16, 16, 0);
+			SendMessage(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
+			ShowStream(hDlg);
 			SetDlgItemText(hDlg, IDC_TUNER_MUX_TITLE, "");
 
 			if (fTuneDialogFirstTime == TRUE)
@@ -4899,9 +5250,9 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 				CheckDlgButton(hDlg, IDC_INPUT_TB_B, TRUE);
 				break;
 			default:
-				if (v->ss.nDiSEqCInput >= 7 && v->ss.nDiSEqCInput <= 20)
+				if (v->ss.nDiSEqCInput >= 7 && v->ss.nDiSEqCInput <= MAX_SWITCH_PARAMETERS)
 				{
-					// Dish switch
+					// DiSEqC 1.1
 					CheckDlgButton(hDlg, IDC_INPUT_DISH, TRUE);
 					SendDlgItemMessage(hDlg, IDC_DISH_COMBO, CB_SETCURSEL, v->ss.nDiSEqCInput - 7, 0);
 				}
@@ -4920,13 +5271,25 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_ADDSTRING, 0, (LPARAM)"DCII-Q QPSK");
 				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_ADDSTRING, 0, (LPARAM)"DCII-C OQPSK");
 				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_ADDSTRING, 0, (LPARAM)"DVB-S2");
-				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_SETCURSEL, (WPARAM)v->ss.nADVModulationMode, 0);
-				SetupCodeRateOptions(hDlg, v->ss.nADVModulationMode);
+				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_ADDSTRING, 0, (LPARAM)"DSS");
+				SendDlgItemMessage(hDlg, IDC_MODULATION, CB_SETCURSEL, (WPARAM)v->ss.nADVModulationMode & 0xffff, 0);
+				SetupCodeRateOptions(hDlg, v->ss.nADVModulationMode & 0xffff);
 				SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_SETCURSEL, (WPARAM)v->ss.nCodeRate, 0);
+				if (v->ss.nADVModulationMode & ADV_MODB_DVB2_PILOT)
+					CheckDlgButton(hDlg, IDC_DVBS2_PILOT, BST_CHECKED);
+				if (v->ss.nADVModulationMode & ADV_MODB_DVB2_RO020)
+					CheckDlgButton(hDlg, IDC_DVBS2_ROLLOFF_020, BST_CHECKED);
+				else if (v->ss.nADVModulationMode & ADV_MODB_DVB2_RO025)
+					CheckDlgButton(hDlg, IDC_DVBS2_ROLLOFF_025, BST_CHECKED);
+				else
+					CheckDlgButton(hDlg, IDC_DVBS2_ROLLOFF_035, BST_CHECKED);
+				if ((v->dwSourceCapabilities & CAPABILITIES_AUTOSCAN) == 0)
+					ShowWindow(GetDlgItem(hDlg, IDC_AUTO_SCAN), SW_HIDE);
 			}
 
 			if (v->nSatellites)
 			{
+				RestoreSatelliteWindow(hDlg);
 				SetupSatelliteListViews(hDlg);
 				PopulateSatelliteListView(hDlg);
 			}
@@ -4963,10 +5326,26 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 			SendDlgItemMessage(hDlg, IDC_SATELLITE_USALS, BM_SETIMAGE, IMAGE_ICON, (LPARAM)hIcon);
 			if ((v->dwSourceCapabilities & CAPABILITIES_DISEQC_POSITIONER) == 0)
 				EnableWindow(GetDlgItem(hDlg, IDC_SATELLITE_USALS), FALSE);				
+			if (v->nSatellites && v->sats[0].szSourceFilename[0] == '\0')
+			{
+				// The satellites come from satellites.xml, which TSReader doesn't change
+				static int nButtons[] = {IDC_SATELLITE_EDIT, IDC_SATELLITE_ADD, IDC_SATELLITE_DELETE, IDC_MUX_EDIT, IDC_MUX_ADD, IDC_MUX_DELETE};
+				int i;
+
+				for (i = 0; i < sizeof(nButtons) / sizeof(nButtons[0]); i++)
+					EnableWindow(GetDlgItem(hDlg, nButtons[i]), FALSE);
+			}
+			if (v->nCurrentSelectedSatellite != -1)
+				StepToMux(hDlg, STEP_SATELLITE, v->sats[v->nCurrentSelectedSatellite].nMuxCount, UpdateSatelliteMux);
 		}
 		break;
 	case WM_DESTROY:
+		if (v->nSatellites)
+			SaveSatelliteWindow(hDlg);
 		KillTimer(hDlg, 1);
+		break;
+	case WM_SIZE:
+		SizeSatelliteLists(hDlg);
 		break;
 	case WM_CLOSE:
 		EndDialog(hDlg, FALSE);
@@ -5078,6 +5457,14 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 					}
 				}
 				break;
+			case IDC_AUTO_SCAN:
+				{
+					void (* AutoScan)(HWND hDlg) = (void *)GetProcAddress(v->hSource, "TSReader_AutoScan");
+
+					if (AutoScan != NULL)
+						AutoScan(hDlg);
+				}
+				break;
 			case IDC_INPUT_NONE:
 				EnableOrDisableAutoLNBSettings(hDlg, TRUE);
 				break;
@@ -5146,9 +5533,16 @@ BOOL CALLBACK TuneDVBSatelliteDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARA
 
 				if (v->fADVModulation)
 				{
-					v->ss.nADVModulationMode = SendDlgItemMessage(hDlg, IDC_MODULATION, CB_GETCURSEL, 0, 0);
+					v->ss.nADVModulationMode = SendDlgItemMessage(hDlg, IDC_MODULATION, CB_GETCURSEL, 0, 0) & 0xffff;
 					v->ss.nCodeRate = SendDlgItemMessage(hDlg, IDC_CODE_RATE, CB_GETCURSEL, 0, 0);
+					if (IsDlgButtonChecked(hDlg, IDC_DVBS2_PILOT))
+						v->ss.nADVModulationMode |= ADV_MODB_DVB2_PILOT;
+					if (IsDlgButtonChecked(hDlg, IDC_DVBS2_ROLLOFF_020))
+						v->ss.nADVModulationMode |= ADV_MODB_DVB2_RO020;
+					else if (IsDlgButtonChecked(hDlg, IDC_DVBS2_ROLLOFF_025))
+						v->ss.nADVModulationMode |= ADV_MODB_DVB2_RO025;
 				}
+				GetStream(hDlg);
 				WriteSatelliteLNBFAndSwitch(hDlg, v->nCurrentSelectedSatellite);
 				FlushDirtySatellites();
 				EndDialog(hDlg, TRUE);
@@ -5289,25 +5683,36 @@ BOOL SourceHelper_DVBSTuneDialog(HWND hWnd)
 	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_DVBS), hWnd, TuneDVBSatelliteDlgProc));
 }
 
+BOOL SourceHelper_DVBC2TuneDialog(HWND hWnd)
+{
+	fDVBC2 = TRUE;
+	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_DVBC2), hWnd, TuneDVBTerrestrialDlgProc));
+}
+
 BOOL SourceHelper_DVBTTuneDialog(HWND hWnd)
 {
+	fDVBC2 = FALSE;
 	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_DVBT), hWnd, TuneDVBTerrestrialDlgProc));
 }
 
 BOOL SourceHelper_ATSCTuneDialog(HWND hWnd)
 {
 	v->fQAMMode = FALSE;
+	nChannelMode = CHANNELS_ATSC;
 	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_ATSC), hWnd, TuneATSCQAMDlgProc));
 }
 
 BOOL SourceHelper_ISDBTTuneDialog(HWND hWnd)
 {
+	v->fQAMMode = FALSE;
+	nChannelMode = CHANNELS_ISDBT;
 	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_ISDBT), hWnd, TuneATSCQAMDlgProc));
 }
 
 BOOL SourceHelper_QAMTuneDialog(HWND hWnd)
 {
 	v->fQAMMode = TRUE;
+	nChannelMode = CHANNELS_QAM;
 	return (DialogBox(hInstance, MAKEINTRESOURCE(IDD_TUNE_QAM), hWnd, TuneATSCQAMDlgProc));
 }
 
@@ -5727,7 +6132,7 @@ void WriteINIFiles(HWND hDlg, PSDXBUILDLIST pSDX, int nItemCount)
 	char szTSReaderDir[MAX_PATH];
 	char szCurrentINIFile[MAX_PATH];
 
-	if (MessageBox(hDlg, "Warning: This will overwrite all existing data for the satellites being imported.\n\nAre you sure you want to do this?", gszAppName, MB_ICONWARNING | MB_YESNO) == IDNO)
+	if (hDlg != NULL && MessageBox(hDlg, "Warning: This will overwrite all existing data for the satellites being imported.\n\nAre you sure you want to do this?", gszAppName, MB_ICONWARNING | MB_YESNO) == IDNO)
 		return;
 
 	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szTSReaderDir, sizeof(szTSReaderDir));
@@ -6485,6 +6890,194 @@ BOOL CALLBACK ImportSDXDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 	return FALSE;
 }
 
+static BOOL CALLBACK SatcoDXWarningDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		SetFocus(GetDlgItem(hDlg, IDCANCEL));
+		break;
+	case WM_CLOSE:
+		EndDialog(hDlg, FALSE);
+		break;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDOK:
+			v->fDontWarnAboutSatcoDXImport = IsDlgButtonChecked(hDlg, IDC_SATCODX_DONT_ASK);
+			EndDialog(hDlg, TRUE);
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, FALSE);
+			break;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+// Next value of a line: they have a semicolon in between and may have quotes
+static char * GetSatcoDXField(char ** pszLine)
+{
+	char * szField = *pszLine;
+	char * szEnd = strchr(szField, ';');
+	int nLength;
+
+	if (szEnd != NULL)
+	{
+		*szEnd = '\0';
+		*pszLine = szEnd + 1;
+	}
+	else
+		*pszLine = szField + lstrlen(szField);
+	while (*szField == ' ' || *szField == '"')
+		szField++;
+	nLength = lstrlen(szField);
+	while (nLength > 0 && (szField[nLength - 1] == ' ' || szField[nLength - 1] == '"' || szField[nLength - 1] == '\r' || szField[nLength - 1] == '\n'))
+		szField[--nLength] = '\0';
+	return szField;
+}
+
+// The number in the name of the satellite files: degrees east in tenths, from the same number, "19.2E" or "133.0W"
+static int GetSatcoDXOrbital(char * szOrbital)
+{
+	double dDegrees;
+	char szTemp[32];
+	char cDirection;
+
+	if (szOrbital[0] < '0' || szOrbital[0] > '9')
+		return -1;
+	lstrcpyn(szTemp, szOrbital, sizeof(szTemp));
+	cDirection = szTemp[lstrlen(szTemp) - 1];
+	if (cDirection >= '0' && cDirection <= '9')
+		return atoi(szTemp);
+	szTemp[lstrlen(szTemp) - 1] = '\0';		// or the E starts an exponent
+	dDegrees = atof(szTemp);
+	if (dDegrees > 180.0)
+		return -1;
+	switch(cDirection)
+	{
+	case 'E':
+	case 'e':
+		return (int)(dDegrees * 10.0 + 0.5);
+	case 'W':
+	case 'w':
+		return (3600 - (int)(dDegrees * 10.0 + 0.5)) % 3600;
+	}
+	return -1;
+}
+
+#define MAX_SATCODX_ENTRIES 50000
+
+static void ImportSatcoDX(HWND hWnd)
+{
+	static char * szCodeRates[] = {"1/2", "2/3", "3/4", "5/6", "7/8"};
+	static int nCodeRates[] = {1, 2, 3, 5, 7};
+	HKEY hKey;
+	FILE * f = NULL;
+	PSDXBUILDLIST pSDX;
+	int nItemCount = 0;
+	char szPath[MAX_PATH + 64] = {0};
+	char szLine[2048];
+	DWORD dwLength = MAX_PATH - 1;
+
+	if (RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\SatcoDX", 0, KEY_READ, &hKey) == ERROR_SUCCESS)
+	{
+		if (RegQueryValueEx(hKey, "Path", NULL, NULL, (BYTE *)szPath, &dwLength) != ERROR_SUCCESS)
+			szPath[0] = '\0';
+		RegCloseKey(hKey);
+	}
+	if (!szPath[0])
+	{
+		MessageBox(hWnd, "Unable to locate the SatcoDX Suite updater - are you sure it's installed?", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	if (szPath[lstrlen(szPath) - 1] != '\\')
+		lstrcat(szPath, "\\");
+	lstrcat(szPath, "SatcoDX-all-transponders.csv");
+	f = fopen(szPath, "r");
+	if (f == NULL)
+	{
+		MessageBox(hWnd, "Unable to open the SatcoDX all-transponders file", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	if (!v->fDontWarnAboutSatcoDXImport && DialogBox(hInstance, MAKEINTRESOURCE(IDD_SATCODX_WARNING), hWnd, SatcoDXWarningDlgProc) != TRUE)
+	{
+		fclose(f);
+		return;
+	}
+
+	SetCursor(LoadCursor(NULL, IDC_WAIT));
+	pSDX = LocalAlloc(LPTR, sizeof(SDXBUILDLIST) * MAX_SATCODX_ENTRIES);
+	while (pSDX != NULL && nItemCount < MAX_SATCODX_ENTRIES && fgets(szLine, sizeof(szLine), f) != NULL)
+	{
+		PSDXBUILDLIST pItem = &pSDX[nItemCount];
+		char * szNext = szLine;
+		char * szField[13];
+		int i, nFrequency = 0;
+
+		for (i = 0; i < 13; i++)
+			szField[i] = GetSatcoDXField(&szNext);
+		for (i = 0; szField[8][i]; i++)		// "11.778"
+		{
+			if (szField[8][i] >= '0' && szField[8][i] <= '9')
+				nFrequency = nFrequency * 10 + szField[8][i] - '0';
+		}
+		pItem->nOrbital = GetSatcoDXOrbital(szField[1]);
+		pItem->nFrequency = nFrequency * 1000;
+		pItem->nSymbolRate = atoi(szField[10]);
+		if (pItem->nOrbital < 0 || pItem->nOrbital > 3600 || nFrequency < 1000 || nFrequency > 100000 || pItem->nSymbolRate == 0)
+			continue;		// also the line with the titles
+		switch(szField[9][0])
+		{
+		case 'H':
+		case 'h':
+			pItem->nPolarity = 1;
+			break;
+		case 'L':
+		case 'l':
+			pItem->nPolarity = 2;
+			break;
+		case 'R':
+		case 'r':
+			pItem->nPolarity = 3;
+			break;
+		default:
+			pItem->nPolarity = 0;
+			break;
+		}
+		pItem->nCodeRate = 0;
+		for (i = 0; i < 5; i++)
+		{
+			if (lstrcmp(szField[11], szCodeRates[i]) == 0)
+				pItem->nCodeRate = nCodeRates[i];
+		}
+		if (strstr(szField[12], "S2") != NULL)
+		{
+			pItem->nModulationType = 1 | (8 << 8);	// DVB-S2, automatic code rate
+			pItem->nCodeRate = 11;
+		}
+		else
+			pItem->nModulationType = strstr(szField[12], "DSS") != NULL ? 2 : 0;
+		lstrcpyn(pItem->szSatelliteName, szField[4], sizeof(pItem->szSatelliteName));
+		lstrcpyn(pItem->szMuxName, szField[11], 64);
+		nItemCount++;
+	}
+	fclose(f);
+	if (nItemCount)
+	{
+		WriteINIFiles(NULL, pSDX, nItemCount);
+		SourceHelper_ResetFirstTimeFlag();
+	}
+	if (pSDX != NULL)
+		LocalFree(pSDX);
+	SetCursor(LoadCursor(NULL, IDC_ARROW));
+	if (nItemCount)
+		MessageBox(hWnd, "Completed importing SatcoDX All Transponders CSV", gszAppName, MB_ICONINFORMATION);
+	else
+		MessageBox(hWnd, "There are no transponders in the SatcoDX all-transponders file", gszAppName, MB_ICONSTOP);
+}
+
 void SourceHelper_ImportSatelliteList(HWND hDlg, int nImportType)
 {
 	switch(nImportType)
@@ -6494,6 +7087,9 @@ void SourceHelper_ImportSatelliteList(HWND hDlg, int nImportType)
 		break;
 	case 1:		// CSV
 		DialogBox(hInstance, MAKEINTRESOURCE(IDD_IMPORT_CSV), hDlg, ImportCSVDialogProc);
+		break;
+	case 2:		// SatcoDX "All Transponders"
+		ImportSatcoDX(hDlg);
 		break;
 	}
 }
@@ -6542,6 +7138,8 @@ DWORD WINAPI ReadPipeThread(LPVOID lpv)
 	OutputDebugString("SourceHelper: +ReadPipeThread\n");
 	v->fSyncThread_PipeThreadTerminated = FALSE;
 	v->nSyncThread_SyncLossCount = 0;
+	v->nSyncThread_GoodPackets = 0;
+	v->fSyncThread_Flush = FALSE;
 	do
 	{
 		if (nSync == 0)
@@ -6624,6 +7222,18 @@ DWORD WINAPI ReadPipeThread(LPVOID lpv)
 		}
 		if (nSync)
 		{
+			if (v->fSyncThread_Flush)
+			{
+				EnterCriticalSection(&ss->csTSBuffersInUse);
+				ss->nTSBuffersInUse = 0;
+				LeaveCriticalSection(&ss->csTSBuffersInUse);
+				EnterCriticalSection(&ss->csPIDCounter);
+				ss->nLastSecondByteCounter = 0;		// or the first second has the bytes of all seconds since tuning
+				LeaveCriticalSection(&ss->csPIDCounter);
+				nTSBufferIndex = 0;
+				ss->tsb[nTSBufferIndex].nSize = 0;
+				v->fSyncThread_Flush = FALSE;
+			}
 			while ((nOutputBufferSize - (ss->tsb[nTSBufferIndex].nSize)) >= v->nSyncThread_PacketLength)
 			{
 				nRead = ReadFromPipe(ss->tsb[nTSBufferIndex].pData + ss->tsb[nTSBufferIndex].nSize, v->nSyncThread_PacketLength);
@@ -6644,6 +7254,8 @@ DWORD WINAPI ReadPipeThread(LPVOID lpv)
 #endif _DEBUG
 					break;
 				}
+				if ((ss->tsb[nTSBufferIndex].pData[ss->tsb[nTSBufferIndex].nSize + 1] & 0x80) == 0)
+					v->nSyncThread_GoodPackets++;
 				ss->tsb[nTSBufferIndex].nSize += nRead;
 				if (nSync > v->nSyncThread_PacketLength)
 				{
@@ -6683,6 +7295,7 @@ DWORD WINAPI ReadPipeThread(LPVOID lpv)
 	} while (fAbort == FALSE);
 
 	CloseHandle(v->hSyncThread_PipeRead);
+	v->nSyncThread_GoodPackets = 0;
 	OutputDebugString("SourceHelper: -ReadPipeThread\n");
 	v->fSyncThread_PipeThreadTerminated = TRUE;
 	return 0;
@@ -6784,89 +7397,6 @@ BOOL SourceHelper_GetProfileName(char * szBuffer)
 #endif PRO
 }
 
-// =====================================================================
-// Stubs for SourceHelper functions added between 2008 and 2018 that
-// the in-repo source predates. The prebuilt 2019-2022 source plugins
-// (notably the TBS BDA tuner DLLs in Sources_Archive/) import these
-// by ordinal and need them to exist for LoadLibrary to succeed.
-// Returning FALSE/0/NULL leaves the new functionality silently
-// disabled; fully restoring each function would require access to
-// Rod's post-2008 SourceHelper source. All stubs are __cdecl (C
-// default on x86), so even argument-count mismatches between the
-// plugin's call site and our stub are absorbed by the caller-cleans-
-// the-stack convention.
-// =====================================================================
-
-BOOL SourceHelper_DVBC2TuneDialog(HWND hWnd)
-{
-	(void)hWnd;
-	return FALSE;
-}
-
-HANDLE SourceHelper_GetSourceBufferEventHandle(void)
-{
-	return NULL;
-}
-
-void SourceHelper_LogRTPLoss(int nLoss, int nTotal)
-{
-	(void)nLoss; (void)nTotal;
-}
-
-void SourceHelper_OutputDebugString(const char * sz)
-{
-	if (sz != NULL)
-		OutputDebugStringA(sz);
-}
-
-BOOL SourceHelper_Parse_CommandLine_ATSC(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_QAM(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_DVBS(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_DVBT(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_DVBC(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_ADV(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-BOOL SourceHelper_Parse_CommandLine_DVBC2(char * szCmd)
-{
-	(void)szCmd;
-	return FALSE;
-}
-
-int SourceHelper_ReadLineW(HANDLE hFile, wchar_t * szBuffer, int nMaxLength)
-{
-	(void)hFile; (void)szBuffer; (void)nMaxLength;
-	return 0;
-}
-
 // Wide-char twin of SourceHelper_myGetOpenFileName (ordinal 7); matches the
 // behaviour of Rod's 2.8.55 build (ordinal 58), used by TSReader_File*.dll 2.8.0.52.
 BOOL SourceHelper_myGetOpenFileNameW(LPOPENFILENAMEW lpofn)
@@ -6908,11 +7438,6 @@ BOOL SourceHelper_GetProgramPIDs(int nProgramNumber, int * pnPMTPID, int * pnPCR
 			return TRUE;
 		}
 	}
-	return FALSE;
-}
-
-BOOL SourceHelper_RunningOnWine(void)
-{
 	return FALSE;
 }
 

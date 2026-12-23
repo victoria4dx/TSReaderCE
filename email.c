@@ -3,8 +3,11 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <winsock.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "TSReader.h"
+#include "resource.h"
 #include "bcdmux.h"
 #include "util.h"
 
@@ -150,212 +153,343 @@ BOOL ReadSMTPSocket(SOCKET mysocket, char * szBuffer, int nSize)
 		{
 			*szBuffer++ = c;
 			nCounter++;
-			if (nCounter > nSize)
+			if (nCounter >= nSize - 1)
 				return TRUE;
 		}
 	} while (TRUE);
 	return FALSE;			// should never get here
 }
 
+// The dialog has a list box in which a test message shows the conversation with the server
+static void EmailTrace(PEVENTEMAILITEM pItem, char * szPrefix, char * szText)
+{
+	char szLine[1100];
+
+	_snprintf(szLine, sizeof(szLine) - 1, "%s%s", szPrefix, szText);
+	szLine[sizeof(szLine) - 1] = '\0';
+	szLine[strcspn(szLine, "\r\n")] = '\0';
+	if (pItem->hWndTrace != NULL && IsWindow(pItem->hWndTrace))
+	{
+		int nIndex = SendMessage(pItem->hWndTrace, LB_ADDSTRING, 0, (LPARAM)szLine);
+		SendMessage(pItem->hWndTrace, LB_SETCURSEL, nIndex, 0);
+	}
+}
+
+static void EmailError(PEVENTEMAILITEM pItem, char * szText)
+{
+	char szLine[256];
+
+	wsprintf(szLine, "Email: %s\n", szText);
+	OutputDebugString(szLine);
+	EmailTrace(pItem, "", szText);
+}
+
+static BOOL EmailSendAll(SOCKET s, char * szText, int nLength)
+{
+	while (nLength > 0)
+	{
+		int n = send(s, szText, nLength, 0);
+
+		if (n <= 0)
+			return FALSE;
+		szText += n;
+		nLength -= n;
+	}
+	return TRUE;
+}
+
+// szShown is what the trace shows instead of the line, for passwords
+static BOOL EmailSendLine(PEVENTEMAILITEM pItem, SOCKET s, char * szLine, char * szShown)
+{
+	EmailTrace(pItem, "> ", szShown != NULL ? szShown : szLine);
+	return EmailSendAll(s, szLine, lstrlen(szLine)) && EmailSendAll(s, "\r\n", 2);
+}
+
+// Reads a reply, which can have several lines (nnn-text), and leaves the last one. TRUE when it has this code
+static BOOL EmailReadReply(PEVENTEMAILITEM pItem, SOCKET s, char * szCode, char * szReply, int nSize)
+{
+	do
+	{
+		if (!ReadSMTPSocket(s, szReply, nSize))
+		{
+			EmailError(pItem, "The mail server closed the connection");
+			return FALSE;
+		}
+		EmailTrace(pItem, "< ", szReply);
+	} while (lstrlen(szReply) > 3 && szReply[3] == '-');
+	return strncmp(szReply, szCode, 3) == 0;
+}
+
+static BOOL EmailLogin(PEVENTEMAILITEM pItem, SOCKET s, char * szReply, int nSize)
+{
+	char szPrompt[1024], szEncoded[MAX_PATH * 2];
+	int i;
+
+	if (!EmailSendLine(pItem, s, "AUTH LOGIN", NULL))
+		return FALSE;
+	for (i = 0; i < 4; i++)
+	{
+		if (EmailReadReply(pItem, s, "235", szReply, nSize))
+			return TRUE;
+		if (strncmp(szReply, "334", 3) != 0 || lstrlen(szReply) < 5)
+			break;
+		memset(szPrompt, 0, sizeof(szPrompt));
+		Base64Decode(szPrompt, &szReply[4]);
+		strlwr(szPrompt);
+		memset(szEncoded, 0, sizeof(szEncoded));
+		if (strstr(szPrompt, "username") != NULL)
+			Base64Encode(szEncoded, pItem->szUsername);
+		else if (strstr(szPrompt, "password") != NULL)
+			Base64Encode(szEncoded, pItem->szPassword);
+		else
+			break;
+		if (!EmailSendLine(pItem, s, szEncoded, "********"))
+			return FALSE;
+	}
+	EmailError(pItem, "The mail server didn't accept the username and password");
+	return FALSE;
+}
+
+// The message may not have a line with only a dot in it: one that starts with a dot gets another
+static BOOL EmailSendBody(SOCKET s, char * szText)
+{
+	while (*szText)
+	{
+		int nLength = strcspn(szText, "\n");
+
+		if (szText[nLength] == '\n')
+			nLength++;
+		if (*szText == '.' && !EmailSendAll(s, ".", 1))
+			return FALSE;
+		if (!EmailSendAll(s, szText, nLength))
+			return FALSE;
+		szText += nLength;
+	}
+	return TRUE;
+}
+
+static void EmailAddressLine(char * szLine, char * szField, char * szName, char * szAddress)
+{
+	if (lstrlen(szName))
+		wsprintf(szLine, "%s: \"%s\" <%s>", szField, szName, szAddress);
+	else
+		wsprintf(szLine, "%s: %s", szField, szAddress);
+}
+
+static BOOL EmailSendMessage(PEVENTEMAILITEM pItem, SOCKET s)
+{
+	char szReply[1024], szLine[1100], szHostname[MAX_PATH] = {"localhost"};
+
+	if (!EmailReadReply(pItem, s, "220", szReply, sizeof(szReply)))
+		return FALSE;
+	gethostname(szHostname, sizeof(szHostname));
+	wsprintf(szLine, "%s %s", pItem->fAuthenticate ? "EHLO" : "HELO", szHostname);
+	if (!EmailSendLine(pItem, s, szLine, NULL) || !EmailReadReply(pItem, s, "250", szReply, sizeof(szReply)))
+		return FALSE;
+	if (pItem->fAuthenticate && !EmailLogin(pItem, s, szReply, sizeof(szReply)))
+		return FALSE;
+
+	wsprintf(szLine, "MAIL FROM:<%s>", pItem->szEmailFrom);
+	if (!EmailSendLine(pItem, s, szLine, NULL) || !EmailReadReply(pItem, s, "250", szReply, sizeof(szReply)))
+		return FALSE;
+	wsprintf(szLine, "RCPT TO:<%s>", pItem->szEmailAddress);
+	if (!EmailSendLine(pItem, s, szLine, NULL) || (!EmailReadReply(pItem, s, "250", szReply, sizeof(szReply)) && strncmp(szReply, "251", 3) != 0))
+		return FALSE;
+	if (!EmailSendLine(pItem, s, "DATA", NULL) || !EmailReadReply(pItem, s, "354", szReply, sizeof(szReply)))
+		return FALSE;
+
+	EmailAddressLine(szLine, "From", pItem->szEmailFromName, pItem->szEmailFrom);
+	EmailSendLine(pItem, s, szLine, NULL);
+	EmailAddressLine(szLine, "To", pItem->szEmailAddressName, pItem->szEmailAddress);
+	EmailSendLine(pItem, s, szLine, NULL);
+	if (pItem->el.nEventType != EVENT_ICON_BODY_ONLY)
+	{
+		SYSTEMTIME stLocal, * pst = &pItem->el.stEvent;
+		char * szType = pItem->el.nEventType == EVENT_ICON_WARNING ? "Warning" : pItem->el.nEventType == EVENT_ICON_STOP ? "Error" : "Info";
+
+		wsprintf(szLine, "Subject: %s%s", pItem->szSubjectPrefix, szType);
+		EmailSendLine(pItem, s, szLine, NULL);
+		if (pItem->el.nEventType != EVENT_ICON_INFORMATION)
+			EmailSendLine(pItem, s, "Importance: High", NULL);
+		EmailSendLine(pItem, s, "", NULL);
+		SystemTimeToTzSpecificLocalTime(NULL, pst, &stLocal);
+		wsprintf(szLine, "%04d/%02d/%02d %02d:%02d:%02d (local) %04d/%02d/%02d %02d:%02d:%02d (UTC)",
+				 stLocal.wYear, stLocal.wMonth, stLocal.wDay, stLocal.wHour, stLocal.wMinute, stLocal.wSecond,
+				 pst->wYear, pst->wMonth, pst->wDay, pst->wHour, pst->wMinute, pst->wSecond);
+		EmailSendLine(pItem, s, szLine, NULL);
+		EmailSendBody(s, pItem->el.szShort);
+		EmailSendAll(s, "\r\n", 2);
+		EmailSendBody(s, pItem->el.szLong);
+	}
+	else if (pItem->szMessageBody != NULL)
+		EmailSendBody(s, pItem->szMessageBody);
+	EmailSendAll(s, "\r\n", 2);
+	if (!EmailSendLine(pItem, s, ".", NULL) || !EmailReadReply(pItem, s, "250", szReply, sizeof(szReply)))
+		return FALSE;
+	EmailSendLine(pItem, s, "QUIT", NULL);
+	return TRUE;
+}
+
 DWORD WINAPI EmailThread(LPVOID pPtr)
 {
-	int nStatus;
-	PEVENTEMAILITEM pEventEmailData = (PEVENTEMAILITEM)pPtr;
+	PEVENTEMAILITEM pItem = (PEVENTEMAILITEM)pPtr;
 	SOCKADDR_IN sin;
-	SOCKET mysocket;
-	char szBuffer[1024];
-	char szTemp[128];
-	char szTemp2[128];
+	SOCKET s;
+	char szServer[MAX_PATH], * szColon;
+	int nPort = 25, nTimeout = 60000;
 
-	mysocket = socket(AF_INET, SOCK_STREAM, 0);
-	if (mysocket == INVALID_SOCKET)
-		goto EmailThreadWindup;
-
-	if (FillAddr(&sin, pEventEmailData->szSMTPServer, 25) == FALSE)
+	lstrcpy(szServer, pItem->szSMTPServer);
+	szColon = strchr(szServer, ':');
+	if (szColon != NULL)
 	{
-		OutputDebugString("Email: FillAddr() failed\n");
-		goto EmailThreadWindup;
+		*szColon = '\0';
+		nPort = atoi(szColon + 1);
 	}
-
-	nStatus = connect(mysocket, (PSOCKADDR)&sin, sizeof(sin));
-	if (nStatus == SOCKET_ERROR)
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s != INVALID_SOCKET)
 	{
-		OutputDebugString("Email: Unable to connect to SMTP server\n");
-		goto EmailThreadWindup;
-	}
-
-	do	// easy way out - break!
-	{
-		// Read the signon message from the SMTP server
-		if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-		{
-			OutputDebugString("Email: Socket error expecting 220 after connect\n");
-			break;
-		}
-		szBuffer[3] = '\0';
-		if (lstrcmp(szBuffer, "220") != 0)
-		{
-			OutputDebugString("Email: no 220 after connect\n");
-			break;
-		}
-
-		if (v->fSMTPNeedsAuthentication)
-		{
-			BOOL fError = FALSE;
-			char szHostname[MAX_PATH];
-			
-			// Send the EHLO and discard the responding 250 messages
-			gethostname(szHostname, sizeof(szHostname));
-			wsprintf(szTemp, "EHLO %s\r\n", szHostname);
-			send(mysocket, szTemp, lstrlen(szTemp), 0);
-			do
-			{
-				if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-				{
-					fError = TRUE;
-					break;
-				}
-				if (szBuffer[3] != '-')
-					break;
-			} while (TRUE);
-			if (fError)
-			{
-				OutputDebugString("Email: Socket error reading data after EHLO\n");
-				break;
-			}
-
-			wsprintf(szTemp, "AUTH LOGIN\r\n");
-			send(mysocket, szTemp, lstrlen(szTemp), 0);
-			
-			do
-			{
-				if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-				{
-					fError = TRUE;
-					break;
-				}
-				if (memcmp(szBuffer, "235", 3) == 0)
-					break;		// we authenticated
-				else if (memcmp(szBuffer, "334", 3) == 0)
-				{
-					memset(szTemp, 0, sizeof(szTemp));
-					Base64Decode(szTemp, &szBuffer[4]);
-					strlwr(szTemp);
-					if (strstr(szTemp, "username") != NULL)
-					{
-						memset(szBuffer, 0, sizeof(szBuffer));
-						Base64Encode(szBuffer, v->szSMTPUsername);
-						wsprintf(szTemp, "%s\r\n", szBuffer);
-						send(mysocket, szTemp, lstrlen(szTemp), 0);
-					}
-					else if (strstr(szTemp, "password") != NULL)
-					{
-						memset(szBuffer, 0, sizeof(szBuffer));
-						Base64Encode(szBuffer, v->szSMTPPassword);
-						wsprintf(szTemp, "%s\r\n", szBuffer);
-						send(mysocket, szTemp, lstrlen(szTemp), 0);
-					}
-					else
-					{
-						fError = TRUE;
-						break;
-					}
-				}
-				else
-				{
-					fError = TRUE;
-					break;
-				}
-			} while (TRUE);
-		}
-
-		// Send "MAIL FROM:"
-		wsprintf(szTemp, "MAIL FROM:<%s>\r\n", pEventEmailData->szEmailFrom);
-		send(mysocket, szTemp, lstrlen(szTemp), 0);
-		if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-			break;
-		szBuffer[3] = '\0';
-		if (lstrcmp(szBuffer, "250") != 0)
-			break;
-
-		// Send "RCPT TO:" (errors and warnings address)
-		wsprintf(szTemp, "RCPT TO:<%s>\r\n", pEventEmailData->szEmailAddress);
-		send(mysocket, szTemp, lstrlen(szTemp), 0);
-		if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-			break;
-		szBuffer[3] = '\0';
-		if (lstrcmp(szBuffer, "250") != 0)
-			break;
-
-		// Send "DATA"
-		send(mysocket, "DATA\r\n", 6, 0);
-		if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-			break;
-		szBuffer[3] = '\0';
-		if (lstrcmp(szBuffer, "354") != 0)
-			break;
-		
-		// Send the email header
-		wsprintf(szTemp, "From: %s\r\n", pEventEmailData->szEmailFrom);
-		send(mysocket, szTemp, lstrlen(szTemp), 0);
-		wsprintf(szTemp, "To: %s\r\n", pEventEmailData->szEmailAddress);
-		send(mysocket, szTemp, lstrlen(szTemp), 0);
-
-		if (pEventEmailData->el.nEventType != EVENT_ICON_BODY_ONLY)
-		{
-			SYSTEMTIME stLocal;
-
-			switch(pEventEmailData->el.nEventType)
-			{
-			case EVENT_ICON_INFORMATION:
-				lstrcpy(szTemp2, "Info");
-				break;
-			case EVENT_ICON_WARNING:
-				lstrcpy(szTemp2, "Warning");
-				break;
-			case EVENT_ICON_STOP:
-				lstrcpy(szTemp2, "Error");
-				break;
-			}
-			wsprintf(szTemp, "Subject: %s\r\n", szTemp2);
-			send(mysocket, szTemp, lstrlen(szTemp), 0);
-			if (pEventEmailData->el.nEventType != EVENT_ICON_INFORMATION)
-			{
-				lstrcpy(szTemp, "Importance: High\r\n");
-				send(mysocket, szTemp, lstrlen(szTemp), 0);
-			}
-			send(mysocket, "\r\n", 2, 0);
-			
-			// Send the message
-			SystemTimeToTzSpecificLocalTime(NULL, &pEventEmailData->el.stEvent, &stLocal);		
-			wsprintf(szTemp, "%04d/%02d/%02d %02d:%02d:%02d\r\n", 
-					 stLocal.wYear, stLocal.wMonth, stLocal.wDay,
-					 stLocal.wHour, stLocal.wMinute, stLocal.wSecond);
-			send(mysocket, szTemp, lstrlen(szTemp), 0);
-			send(mysocket, pEventEmailData->el.szShort, lstrlen(pEventEmailData->el.szShort), 0);
-			send(mysocket, "\r\n", 2, 0);
-			send(mysocket, pEventEmailData->el.szLong, lstrlen(pEventEmailData->el.szLong), 0);
-			send(mysocket, "\r\n", 2, 0);
-		}
+		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&nTimeout, sizeof(nTimeout));
+		setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&nTimeout, sizeof(nTimeout));
+		if (lstrlen(szServer) == 0 || FillAddr(&sin, szServer, (u_short)nPort) == FALSE)
+			EmailError(pItem, "Unable to resolve the mail server address");
+		else if (connect(s, (PSOCKADDR)&sin, sizeof(sin)) == SOCKET_ERROR)
+			EmailError(pItem, "Unable to connect to the mail server");
+		else if (EmailSendMessage(pItem, s))
+			EmailTrace(pItem, "", "The message was sent");
 		else
-		{
-			send(mysocket, pEventEmailData->szMessageBody, lstrlen(pEventEmailData->szMessageBody), 0);
-			LocalFree(pEventEmailData->szMessageBody);
-		}
-
-		// Terminate the send
-		send(mysocket, "\r\n.\r\n", 5, 0);
-		if (ReadSMTPSocket(mysocket, szBuffer, sizeof(szBuffer)) == FALSE)
-			break;
-		szBuffer[3] = '\0';
-		if (lstrcmp(szBuffer, "250") != 0)
-			break;
-	} while (FALSE);
-
-	closesocket(mysocket);
-EmailThreadWindup:
-	LocalFree(pEventEmailData);
+			EmailError(pItem, "The message was not sent");
+		closesocket(s);
+	}
+	if (pItem->szMessageBody != NULL)
+		LocalFree(pItem->szMessageBody);
+	LocalFree(pItem);
 	return 0;
+}
+
+// A message with the server and the addresses of the settings. szBody is NULL for one that has an event in ->el;
+// otherwise it comes from LocalAlloc, starts with the header lines and is freed when it is sent
+PEVENTEMAILITEM NewEmail(char * szBody)
+{
+	PEVENTEMAILITEM pItem = LocalAlloc(LPTR, sizeof(EVENTEMAILITEM));
+
+	if (pItem == NULL)
+		return NULL;
+	pItem->szMessageBody = szBody;
+	lstrcpy(pItem->szSMTPServer, v->szSMTPServer);
+	lstrcpy(pItem->szEmailAddress, v->szEmailDestination);
+	lstrcpy(pItem->szEmailAddressName, v->szEmailDestinationName);
+	lstrcpy(pItem->szEmailFrom, v->szEmailFrom);
+	lstrcpy(pItem->szEmailFromName, v->szEmailFromName);
+	pItem->fAuthenticate = v->fSMTPNeedsAuthentication;
+	lstrcpyn(pItem->szUsername, v->szSMTPUsername, sizeof(pItem->szUsername));
+	lstrcpyn(pItem->szPassword, v->szSMTPPassword, sizeof(pItem->szPassword));
+	return pItem;
+}
+
+void SendEmail(PEVENTEMAILITEM pItem)
+{
+	DWORD dwThreadID;
+	HANDLE hThread;
+
+	if (pItem == NULL)
+		return;
+	hThread = CreateThread(NULL, 0, EmailThread, (LPVOID)pItem, CREATE_SUSPENDED, &dwThreadID);
+	if (hThread == NULL)
+	{
+		if (pItem->szMessageBody != NULL)
+			LocalFree(pItem->szMessageBody);
+		LocalFree(pItem);
+		return;
+	}
+	SetThreadPriority(hThread, THREAD_PRIORITY_BELOW_NORMAL);
+	ResumeThread(hThread);
+	CloseHandle(hThread);
+}
+
+static void EmailTest(HWND hDlg)
+{
+	char szMonitorPrefix[128], szArchivePrefix[128];
+	char * szBody = LocalAlloc(LPTR, 1024);
+	PEVENTEMAILITEM pItem = szBody != NULL ? NewEmail(szBody) : NULL;
+
+	if (pItem == NULL)
+		return;
+	GetDlgItemText(hDlg, IDC_EMAIL_MONITOR_PREFIX, szMonitorPrefix, sizeof(szMonitorPrefix));
+	GetDlgItemText(hDlg, IDC_EMAIL_ARCHIVE_PREFIX, szArchivePrefix, sizeof(szArchivePrefix));
+	wsprintf(szBody, "Subject: Test\r\n\r\nTest email from TSReader CE\r\nMonitor Prefix: %s\r\nArchiver Prefix: %s\r\n", szMonitorPrefix, szArchivePrefix);
+
+	// What the dialog shows, which isn't saved yet
+	GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL, pItem->szEmailAddress, sizeof(pItem->szEmailAddress));
+	GetDlgItemText(hDlg, IDC_EMAIL_DESTINATION_NAME, pItem->szEmailAddressName, sizeof(pItem->szEmailAddressName));
+	GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_SERVER, pItem->szSMTPServer, sizeof(pItem->szSMTPServer));
+	GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL_FROM, pItem->szEmailFrom, sizeof(pItem->szEmailFrom));
+	GetDlgItemText(hDlg, IDC_EMAIL_FROM_NAME, pItem->szEmailFromName, sizeof(pItem->szEmailFromName));
+	pItem->fAuthenticate = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE);
+	GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_USERNAME, pItem->szUsername, sizeof(pItem->szUsername));
+	GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_PASSWORD, pItem->szPassword, sizeof(pItem->szPassword));
+	pItem->hWndTrace = GetDlgItem(hDlg, IDC_MONITOR_LIST);
+	SendMessage(pItem->hWndTrace, LB_RESETCONTENT, 0, 0);
+	SendEmail(pItem);
+}
+
+BOOL CALLBACK EmailSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	BOOL fAuthenticate;
+
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		SendDlgItemMessage(hDlg, IDC_EMAIL_MONITOR_PREFIX, EM_LIMITTEXT, sizeof(v->szStreamMonitorMailSubjectPrefix) - 1, 0);
+		SendDlgItemMessage(hDlg, IDC_EMAIL_ARCHIVE_PREFIX, EM_LIMITTEXT, sizeof(v->szArchiveMailSubjectPrefix) - 1, 0);
+		SetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL, v->szEmailDestination);
+		SetDlgItemText(hDlg, IDC_EMAIL_DESTINATION_NAME, v->szEmailDestinationName);
+		SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_SERVER, v->szSMTPServer);
+		SetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL_FROM, v->szEmailFrom);
+		SetDlgItemText(hDlg, IDC_EMAIL_FROM_NAME, v->szEmailFromName);
+		SetDlgItemText(hDlg, IDC_EMAIL_MONITOR_PREFIX, v->szStreamMonitorMailSubjectPrefix);
+		SetDlgItemText(hDlg, IDC_EMAIL_ARCHIVE_PREFIX, v->szArchiveMailSubjectPrefix);
+		CheckDlgButton(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE, v->fSMTPNeedsAuthentication);
+		SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_USERNAME, v->szSMTPUsername);
+		SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_PASSWORD, v->szSMTPPassword);
+		EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_USERNAME), v->fSMTPNeedsAuthentication);
+		EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_PASSWORD), v->fSMTPNeedsAuthentication);
+		SetFocus(GetDlgItem(hDlg, IDOK));
+		break;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDOK:
+			GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL, v->szEmailDestination, sizeof(v->szEmailDestination));
+			GetDlgItemText(hDlg, IDC_EMAIL_DESTINATION_NAME, v->szEmailDestinationName, sizeof(v->szEmailDestinationName));
+			GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_SERVER, v->szSMTPServer, sizeof(v->szSMTPServer));
+			GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL_FROM, v->szEmailFrom, sizeof(v->szEmailFrom));
+			GetDlgItemText(hDlg, IDC_EMAIL_FROM_NAME, v->szEmailFromName, sizeof(v->szEmailFromName));
+			GetDlgItemText(hDlg, IDC_EMAIL_MONITOR_PREFIX, v->szStreamMonitorMailSubjectPrefix, sizeof(v->szStreamMonitorMailSubjectPrefix));
+			GetDlgItemText(hDlg, IDC_EMAIL_ARCHIVE_PREFIX, v->szArchiveMailSubjectPrefix, sizeof(v->szArchiveMailSubjectPrefix));
+			v->fSMTPNeedsAuthentication = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE);
+			GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_USERNAME, v->szSMTPUsername, sizeof(v->szSMTPUsername));
+			GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_PASSWORD, v->szSMTPPassword, sizeof(v->szSMTPPassword));
+			EndDialog(hDlg, TRUE);
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, FALSE);
+			break;
+		case IDC_EMAIL_TEST:
+			EmailTest(hDlg);
+			break;
+		case IDC_ARCHIVE_SMTP_AUTHENTICATE:
+			fAuthenticate = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE);
+			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_USERNAME), fAuthenticate);
+			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_PASSWORD), fAuthenticate);
+			break;
+		}
+		break;
+	case WM_CLOSE:
+		EndDialog(hDlg, FALSE);
+		break;
+	}
+
+	return FALSE;
 }
 
 #endif PRO

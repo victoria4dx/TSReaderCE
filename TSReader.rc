@@ -26,7 +26,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 // Dialog
 //
 
-IDD_SI_PARSER DIALOG DISCARDABLE  0, 0, 608, 398
+IDD_SI_PARSER DIALOG DISCARDABLE  0, 0, 608, 399
 STYLE WS_CHILD
 FONT 8, "MS Sans Serif"
 BEGIN
@@ -36,18 +36,18 @@ BEGIN
                     WS_GROUP,317,142,52,8
     CONTROL         "Sort by PID",IDC_SORT_PID,"Button",BS_AUTORADIOBUTTON,
                     371,142,48,8
-    SCROLLBAR       IDC_PIDS_SCROLL,412,150,8,138,SBS_VERT
+    SCROLLBAR       IDC_PIDS_SCROLL,412,150,8,142,SBS_VERT
     CONTROL         "Tree1",IDC_SI_TREE,"SysTreeView32",TVS_HASBUTTONS | 
                     TVS_HASLINES | TVS_LINESATROOT | WS_BORDER | WS_TABSTOP,
-                    0,0,161,300
-    GROUPBOX        "MPEG-2 Statistics",IDC_STATISTICS_FRAME,166,300,256,97
-    GROUPBOX        "Active PIDs",IDC_PIDS_BORDER,164,137,257,153,BS_FLAT
+                    0,0,161,295
+    GROUPBOX        "MPEG-2 Statistics",IDC_STATISTICS_FRAME,166,296,256,101
+    GROUPBOX        "Active PIDs",IDC_PIDS_BORDER,164,137,257,157,BS_FLAT
     GROUPBOX        "Video Decode",IDC_VIDEO_FRAME,424,0,179,397
     SCROLLBAR       IDC_SCROLL_THUMBNAILS,596,5,8,391,SBS_VERT
     CONTROL         "Disabled",IDC_PID_CHART_DISABLE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,209,142,40,8
     PUSHBUTTON      "",IDC_LITE_WARNING,377,276,28,9,NOT WS_VISIBLE
-    GROUPBOX        "General Information",IDC_SOURCE_BOX,1,300,161,97
+    GROUPBOX        "General Information",IDC_SOURCE_BOX,1,296,161,101
     EDITTEXT        IDC_SI_TEXT,162,0,258,137,ES_MULTILINE | WS_VSCROLL
 END
 
@@ -125,7 +125,9 @@ BEGIN
     CONTROL         "Include CA data",IDC_INCLUDE_CA,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,77,271,134,8
     CONTROL         "Program",IDC_RECORD_PS,"Button",BS_AUTORADIOBUTTON | 
-                    WS_DISABLED,127,245,47,9
+                    WS_DISABLED,125,245,41,9
+    CONTROL         "ALP Transport (lossless compression)",IDC_RECORD_ALP,
+                    "Button",BS_AUTORADIOBUTTON | WS_DISABLED,167,245,131,9
     DEFPUSHBUTTON   "Start",IDOK,195,289,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,249,289,50,14
     LTEXT           "IDC_RECORD_FILENAME_SAMPLE",IDC_RECORD_FILENAME_SAMPLE,
@@ -176,7 +178,7 @@ BEGIN
     DEFPUSHBUTTON   "OK",IDOK,159,156,50,14
     ICON            IDD_DVB_LOGO,IDC_STATIC,8,6,20,20
     LTEXT           "IDC_VERSION",IDC_VERSION,43,2,164,9
-    LTEXT           "Copyright ï¿½ 2003-2007 COOLSTF.com Inc.",IDC_STATIC,43,
+    LTEXT           "Copyright © 2003-2007 COOLSTF.com Inc.",IDC_STATIC,43,
                     23,164,8
     LTEXT           "IDC_CURRENT_SOURCE",IDC_CURRENT_SOURCE,48,84,159,9
     RTEXT           "Source",IDC_CURRENT_SOURCE_CAPTION,8,84,35,8
@@ -279,26 +281,33 @@ BEGIN
                     IDC_STATIC,1,216,211,8
 END
 
-IDD_THUMBNAIL_REFRESH_RATE DIALOG DISCARDABLE  0, 0, 220, 119
+IDD_THUMBNAIL_REFRESH_RATE DIALOG DISCARDABLE  0, 0, 220, 156
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Thumbnail Refresh Rate / Maximum Pictures"
 FONT 8, "MS Sans Serif"
 BEGIN
     EDITTEXT        IDC_REFRESH_RATE,105,8,29,12,ES_AUTOHSCROLL | ES_NUMBER
-    EDITTEXT        IDC_MAXIMUM_MPEG_PICTURES,105,51,29,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_MAXIMUM_DCII_PICTURES,105,66,29,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_MAXIMUM_H264_PICTURES,105,80,29,12,ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,111,99,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,165,99,50,14
-    RTEXT           "Refresh every",IDC_STATIC,7,9,81,9
-    LTEXT           "seconds",IDC_STATIC,139,10,26,8
-    CTEXT           "Set to zero seconds to disable non-startup ES stream parsing",
+    EDITTEXT        IDC_MAXIMUM_MPEG_PICTURES,105,75,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_DCII_PICTURES,105,90,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_H264_PICTURES,105,104,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_H265_PICTURES,105,119,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON   "OK",IDOK,111,137,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,165,137,50,14
+    RTEXT           "Refresh every",IDC_STATIC,12,10,81,8
+    LTEXT           "seconds",IDC_STATIC,139,10,29,8
+    CTEXT           "Set to zero seconds for just one thumbnail view when starting",
                     IDC_STATIC,6,25,210,8
-    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,6,42,208,1
-    RTEXT           "Maximum MPEG pictures",IDC_STATIC,7,52,81,10
-    RTEXT           "Maximum DCII pictures",IDC_STATIC,6,67,81,10
+    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,6,39,208,1
+    LTEXT           "These are the maximum pictures TSReader needs to decode to create a complete picture from a stream. If too low, the thumbnail will contain artifacts and too big means a longer wait for a picture.",
+                    IDC_STATIC,4,46,211,26
+    RTEXT           "Maximum MPEG-2 pictures",IDC_STATIC,7,77,86,8
+    RTEXT           "Maximum DCII pictures",IDC_STATIC,6,91,86,10
     RTEXT           "Maximum H264 pictures",
-                    IDC_MAXIMUM_H264_PICTURES_CAPTION,6,81,81,10
+                    IDC_MAXIMUM_H264_PICTURES_CAPTION,6,105,86,10
+    RTEXT           "Maximum H265 pictures",
+                    IDC_MAXIMUM_H265_PICTURES_CAPTION,6,120,86,10
+    LTEXT           "Set value to zero in order to disable decoding for the stream type",
+                    IDC_STATIC,143,81,72,34
 END
 
 IDD_SOURCE DIALOG DISCARDABLE  0, 0, 368, 255
@@ -318,8 +327,11 @@ BEGIN
                     IDC_COMMAND_LINE_PARAMETERS,7,220,355,22
     CTEXT           "The source can be changed using the File menu in or by launching this application with the Ctrl key held down.",
                     IDC_SOURCE_CAPTION,0,246,367,9
-    RTEXT           "Device Number",IDC_STATIC,9,195,56,8
-    EDITTEXT        IDC_SOURCE_DEVICE_NUMBER,73,193,28,12,ES_AUTOHSCROLL
+    RTEXT           "Device Number",IDC_STATIC,7,195,50,8
+    EDITTEXT        IDC_SOURCE_DEVICE_NUMBER,60,194,21,12,ES_AUTOHSCROLL
+    LTEXT           "for multiple devices of the same type",IDC_STATIC,83,195,
+                    115,8
+    PUSHBUTTON      "...",IDC_SOURCE_DEVICES,202,193,12,14
 END
 
 IDD_MANUAL_CHANNELS DIALOG DISCARDABLE  0, 0, 228, 109
@@ -396,36 +408,155 @@ BEGIN
                     IDC_STATIC,8,31,112,25
 END
 
-IDD_VLC_SETTINGS DIALOG DISCARDABLE  0, 0, 362, 146
-STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "VLC Settings"
+IDD_VLC_SETTINGS DIALOG DISCARDABLE  0, 0, 369, 307
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Playback Settings"
 FONT 8, "MS Sans Serif"
 BEGIN
-    EDITTEXT        IDC_VLC_EXE_LOCATION,98,7,213,13,ES_AUTOHSCROLL
-    PUSHBUTTON      "...",IDC_VLC_BROWSE,313,7,13,13
-    CONTROL         "Enabled",IDC_VLC_CONTROL_ENABLE,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,98,23,68,9
-    EDITTEXT        IDC_VLC_PORT,98,36,24,12,ES_AUTOHSCROLL | ES_NUMBER
-    CONTROL         "Enabled",IDC_VLC_CONTROL_SEND_LENGTH,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,98,52,68,9
-    PUSHBUTTON      "-",IDC_VLC_CONFIG_DOWN,8,92,15,12
-    PUSHBUTTON      "+",IDC_VLC_CONFIG_UP,26,92,15,12
-    EDITTEXT        IDC_VLC_CONFIG_DESCRIPTION,98,92,258,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_VLC_CONFIG_COMMAND,98,106,258,12,ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,252,124,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,307,124,50,14
-    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,9,72,320,1
-    RTEXT           "VLC Executable",IDC_STATIC,13,8,77,8
-    RTEXT           "TSReader controls VLC",IDC_STATIC,13,23,77,8
-    RTEXT           "Data on TCP port",IDC_STATIC,13,38,77,8
-    LTEXT           "VLC Configurations",IDC_STATIC,13,78,61,10
-    CTEXT           "IDC_VLC_CONFIG_NUMBER",IDC_VLC_CONFIG_NUMBER,9,108,31,8
-    RTEXT           "Description",IDC_STATIC,52,93,38,8
-    RTEXT           "Command",IDC_STATIC,52,107,38,8
-    LTEXT           "<IP> in the command is replaced with the internal HTTP server address, i.e. http://127.0.0.1:1234. This is required.",
-                    IDC_STATIC,12,124,215,16
-    RTEXT           "Send data length",IDC_STATIC,13,52,77,8
-    PUSHBUTTON      "Default",IDC_VLC_SETTINGS_DEFAULT,331,7,28,13
+    CONTROL         "Enabled",IDC_VLC_CONTROL_ENABLE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,98,14,68,9
+    EDITTEXT        IDC_VLC_PORT,98,25,24,12,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Enabled",IDC_VLC_CONTROL_SEND_LENGTH,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,98,39,68,9
+    EDITTEXT        IDC_VLC_EXE_LOCATION,98,66,213,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_VLC_BROWSE,313,66,13,13
+    PUSHBUTTON      "Default",IDC_VLC_SETTINGS_DEFAULT,331,66,28,13
+    EDITTEXT        IDC_VLC_MOSAIC_LOCATION,98,79,213,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_VLC_MOSAIC_BROWSE,313,79,13,13
+    PUSHBUTTON      "Default",IDC_VLC_MOSAIC_DEFAULT,331,79,28,13
+    PUSHBUTTON      "-",IDC_VLC_CONFIG_DOWN,8,117,15,12
+    PUSHBUTTON      "+",IDC_VLC_CONFIG_UP,26,117,15,12
+    EDITTEXT        IDC_VLC_CONFIG_DESCRIPTION,98,117,258,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_VLC_CONFIG_COMMAND,98,131,258,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_POTPLAYER_LOCATION,98,183,213,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_POTPLAYER_BROWSE,313,183,13,13
+    PUSHBUTTON      "Default",IDC_POTPLAYER_DEFAULT,331,183,28,13
+    EDITTEXT        IDC_FFPLAY_LOCATION,98,214,213,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_FFPLAY_BROWSE,313,214,13,13
+    PUSHBUTTON      "Default",IDC_FFPLAY_DEFAULT,331,214,28,13
+    CONTROL         "VLC",IDC_PLAYBACK_DEFAULT_VLC,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,241,250,72,8
+    CONTROL         "PotPlayer",IDC_PLAYBACK_DEFAULT_POTPLAYER,"Button",BS_AUTORADIOBUTTON,241,260,72,8
+    CONTROL         "FFPlay",IDC_PLAYBACK_DEFAULT_FFPLAY,"Button",BS_AUTORADIOBUTTON,241,271,72,8
+    DEFPUSHBUTTON   "OK",IDOK,257,288,50,14,WS_GROUP
+    PUSHBUTTON      "Cancel",IDCANCEL,313,288,50,14
+    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,11,97,346,1
+    RTEXT           "VLC Executable",IDC_STATIC,13,67,77,8
+    RTEXT           "TSReader controls player",IDC_STATIC,8,14,83,8
+    RTEXT           "Data on TCP port",IDC_STATIC,13,26,77,8
+    LTEXT           "VLC Configurations",IDC_STATIC,13,103,61,10
+    CTEXT           "IDC_VLC_CONFIG_NUMBER",IDC_VLC_CONFIG_NUMBER,9,133,31,8
+    RTEXT           "Description",IDC_STATIC,52,118,38,8
+    RTEXT           "Command",IDC_STATIC,52,132,38,8
+    LTEXT           "<IP> in the command is replaced with the internal HTTP server address, i.e. http://127.0.0.1:1234. This is required.",IDC_STATIC,12,149,215,16
+    RTEXT           "Send data length",IDC_STATIC,13,39,77,8
+    RTEXT           "VLC Mosaic Executable",IDC_STATIC,13,80,77,8
+    GROUPBOX        "VLC Settings",IDC_STATIC,3,56,361,113
+    GROUPBOX        "PotPlayer Settings",IDC_STATIC,3,172,361,31
+    RTEXT           "PotPlayer Executable",IDC_STATIC,13,184,77,8
+    GROUPBOX        "FFPlay Settings",IDC_STATIC,3,204,361,31
+    RTEXT           "FFPlay Executable",IDC_STATIC,13,216,77,8
+    GROUPBOX        "Default Playback Application",IDC_STATIC,3,241,361,42
+    LTEXT           "Select the application to use when a thumbnail is double-clicked",IDC_STATIC,12,251,215,9
+    GROUPBOX        "General Settings",IDC_STATIC,3,4,361,48
+END
+
+IDD_PARSER_OPTIONS DIALOG DISCARDABLE  0, 0, 169, 166
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Parser Options"
+FONT 8, "MS Sans Serif"
+BEGIN
+    CONTROL         "Don't sort PAT",IDC_PARSER_DONT_SORT_PAT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,10,130,8
+    CONTROL         "Keep past EIT data",IDC_PARSER_KEEP_PAST_EIT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,22,130,8
+    CONTROL         "Ignore Table CRC Errors",IDC_PARSER_IGNORE_CRC,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,34,130,8
+    CONTROL         "Ignore DCII PMT ch. 80",IDC_PARSER_IGNORE_DCII_80,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,46,130,8
+    CONTROL         "Ignore DVB EIT and SDT",IDC_PARSER_IGNORE_EIT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,58,130,8
+    CONTROL         "Ignore PMT version changes",IDC_PARSER_IGNORE_PMT_VERSION,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,70,130,8
+    CONTROL         "Ignore PMTs above ch. 65500",IDC_PARSER_IGNORE_65500,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,82,130,8
+    CONTROL         "Plain CA descriptor decoding",IDC_PARSER_PLAIN_CA,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,94,130,8
+    CONTROL         "SDT only for current mux",IDC_PARSER_SDT_CURRENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,106,130,8
+    CONTROL         "Stream Type 0x80 always DCII Video",IDC_PARSER_0X80_DCII,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,118,130,8
+    DEFPUSHBUTTON   "OK",IDOK,49,142,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,106,142,50,14
+END
+
+IDD_FIND_STRING DIALOG DISCARDABLE  0, 0, 266, 73
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Find String in Tables"
+FONT 8, "MS Sans Serif"
+BEGIN
+    EDITTEXT        IDC_FIND_STRING,52,8,142,12,ES_AUTOHSCROLL
+    CONTROL         "Match case",IDC_FIND_MATCH_CASE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,26,28,71,8
+    CONTROL         "Search NIT",IDC_FIND_NIT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,118,28,75,8
+    CONTROL         "Search SDT/VCT",IDC_FIND_SDT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,118,37,75,8
+    CONTROL         "Search EIT/ETT",IDC_FIND_EIT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,118,47,75,8
+    CONTROL         "Search BAT",IDC_FIND_BAT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,118,56,74,10
+    DEFPUSHBUTTON   "Find",IDOK,207,6,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,207,23,50,14
+    LTEXT           "Find what",IDC_STATIC,7,9,33,8
+END
+
+IDD_EPG_TIME_SOURCE DIALOG DISCARDABLE  0, 0, 216, 89
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "EPG Grid Time Source"
+FONT 8, "MS Sans Serif"
+BEGIN
+    CONTROL         "PC Time",IDC_EPG_TIME_PC,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,107,26,53,8
+    CONTROL         "DVB TDT/ATSC STT",IDC_EPG_TIME_TDT,"Button",BS_AUTORADIOBUTTON,107,36,89,8
+    CONTROL         "DVB TOT",IDC_EPG_TIME_TOT,"Button",BS_AUTORADIOBUTTON,107,48,53,8
+    DEFPUSHBUTTON   "OK",IDOK,104,69,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,160,69,50,14
+    LTEXT           "",IDC_EPG_TIME_ACTIVE,109,10,93,10,SS_SUNKEN
+    RTEXT           "Currently active time source",IDC_STATIC,11,10,91,8
+    RTEXT           "Preferred time source",IDC_STATIC,11,25,91,9
+END
+
+IDD_RECORDING_ERROR DIALOG DISCARDABLE  0, 0, 186, 92
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Recording Error"
+FONT 8, "MS Sans Serif"
+BEGIN
+    DEFPUSHBUTTON   "OK",IDOK,72,55,50,14
+    LTEXT           "The recording was stopped: unable to write to the output file. Windows returned this error:",IDC_STATIC,45,6,137,18
+    ICON            IDI_INFO,IDC_STATIC,9,9,20,20
+    LTEXT           "",IDC_RECORDING_ERROR_TEXT,46,29,131,20
+    CONTROL         "Don't show this again",IDC_DONT_SHOW_AGAIN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,51,75,90,9
+END
+
+IDD_LIVE_MOSAIC DIALOG DISCARDABLE  0, 0, 231, 116
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Live Mosaic"
+FONT 8, "MS Sans Serif"
+BEGIN
+    DEFPUSHBUTTON   "OK",IDOK,171,7,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,171,24,50,14
+    ICON            IDI_INFO,IDC_STATIC,5,5,20,20
+    LTEXT           "This function will reconfigure TSReader's UDP forwarder to send all clear video programs to the loopback network and then launch VLC with the right configuration to turn these streams into a mosaic.",IDC_STATIC,36,7,123,48
+    LTEXT           "When you are done with this function, you need to manually close VLC and then shutdown TSReader's UDP forwarder.",IDC_STATIC,36,59,123,32
+    CONTROL         "Don't tell me this again",IDC_DONT_SHOW_AGAIN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,36,100,149,9
+END
+
+IDD_THUMBNAIL_THREADS DIALOG DISCARDABLE  0, 0, 236, 98
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Thumbnail Thread Information"
+FONT 8, "MS Sans Serif"
+BEGIN
+    DEFPUSHBUTTON   "Yes",IDOK,66,77,50,14
+    PUSHBUTTON      "No",IDCANCEL,122,77,50,14
+    ICON            IDI_INFO,IDC_STATIC,7,8,20,20
+    LTEXT           "The number of threads responsible for processing elementary streams (and therefore thumbnails) is set to a value below what is recommended.",IDC_STATIC,36,5,189,26
+    LTEXT           "Would you like this to be corrected automatically? This will speed up thumbnail generation.",IDC_STATIC,36,36,189,17
+    LTEXT           "This message will only appear once per profile.",IDC_STATIC,36,58,176,10
+END
+
+IDD_ADMIN_WARNING DIALOG DISCARDABLE  0, 0, 285, 108
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Source Module Administrator Warning"
+FONT 8, "MS Sans Serif"
+BEGIN
+    DEFPUSHBUTTON   "OK",IDOK,104,69,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,160,69,50,14
+    CONTROL         "Don't tell me this again",IDC_DONT_SHOW_AGAIN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,103,91,104,9
+    ICON            IDI_INFO,IDC_STATIC,15,10,20,20
+    LTEXT           "In some cases, the selected source module may fail should TSReader not be running in Administrator mode. Currently TSReader is not running in Administrator mode.",IDC_STATIC,51,7,224,25
+    LTEXT           "If you see unexpected error messages, run TSReader again by right clicking the icon and choosing ""Run as Administrator..."". Doing this once is usually sufficient to fix the problem.",IDC_STATIC,51,38,224,26
 END
 
 IDD_VLC_WARNING DIALOG DISCARDABLE  0, 0, 238, 135
@@ -573,7 +704,19 @@ BEGIN
                     WS_TABSTOP,4,5,169,9
 END
 
-IDD_CONTROL_SERVER DIALOG DISCARDABLE  0, 0, 141, 71
+IDD_CONTROL_SERVER_FAILED DIALOG DISCARDABLE  0, 0, 200, 79
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Control Server failed to start"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "The Control Server is enabled but it failed to start. This is almost always due to either firewall software or another program using the Control Server port.",
+                    IDC_STATIC,7,7,186,28
+    CONTROL         "Don't show this again",IDC_CS_DONT_SHOW,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,41,100,10
+    DEFPUSHBUTTON   "OK",IDOK,75,58,50,14
+END
+
+IDD_CONTROL_SERVER DIALOG DISCARDABLE  0, 0, 159, 89
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Control Server Settings"
 FONT 8, "MS Sans Serif"
@@ -582,24 +725,152 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_TABSTOP,71,9,69,8
     EDITTEXT        IDC_CONTROL_SERVER_PORT,71,24,29,12,ES_AUTOHSCROLL | 
                     ES_NUMBER
-    DEFPUSHBUTTON   "OK",IDOK,21,47,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,77,47,50,14
+    EDITTEXT        IDC_CONTROL_SERVER_PASSWORD,71,41,81,12,ES_PASSWORD | 
+                    ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,26,68,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,82,68,50,14
     RTEXT           "Server Port",IDC_STATIC,10,25,51,8
+    RTEXT           "Optional password",IDC_STATIC,2,43,63,8
     RTEXT           "Server Function",IDC_STATIC,10,9,51,8
 END
 
-IDD_PID_LIST DIALOG DISCARDABLE  0, 0, 295, 236
+IDD_PID_LIST DIALOG DISCARDABLE  0, 0, 341, 266
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "PID List"
 FONT 8, "MS Sans Serif"
 BEGIN
-    DEFPUSHBUTTON   "OK",IDOK,242,219,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,162,219,14,14,NOT WS_VISIBLE
-    LISTBOX         IDC_PID_LISTBOX,3,3,289,212,LBS_NOINTEGRALHEIGHT | 
+    DEFPUSHBUTTON   "OK",IDOK,283,245,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,184,245,14,14,NOT WS_VISIBLE
+    LISTBOX         IDC_PID_LISTBOX,3,3,333,230,LBS_NOINTEGRALHEIGHT | 
                     WS_VSCROLL | WS_TABSTOP
     LTEXT           "PIDs are listed in the same order as the PID chart",
-                    IDC_STATIC,2,222,159,8
-    PUSHBUTTON      "Copy to Clipboard",IDC_PID_LIST_COPY,178,219,61,14
+                    IDC_PID_LIST_NOTE,7,251,159,8
+    PUSHBUTTON      "Copy to Clipboard",IDC_PID_LIST_COPY,219,245,61,14
+    LTEXT           "Double-click to toggle continuity counting on a PID",
+                    IDC_PID_LIST_CC_NOTE,7,239,165,8
+END
+
+IDD_XMLTV_HOOK DIALOG DISCARDABLE  0, 0, 279, 46
+STYLE DS_3DLOOK | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
+FONT 8, "MS Sans Serif"
+BEGIN
+    CONTROL         "Remap channels from",IDC_XMLTV_REMAP,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,5,2,82,10
+    EDITTEXT        IDC_XMLTV_REMAP_FILE,90,1,182,12,ES_AUTOHSCROLL
+    CONTROL         "Script format",IDC_XMLTV_SCRIPT,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,5,17,60,10
+    CONTROL         "Time in UTC",IDC_XMLTV_UTC,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,5,31,60,10
+    LTEXT           "Export Format:",IDC_STATIC,90,18,50,8
+    CONTROL         "ISO-8859-1",IDC_XMLTV_ISO,"Button",BS_AUTORADIOBUTTON | 
+                    WS_GROUP | WS_TABSTOP,144,17,54,10
+    CONTROL         "UTF-8",IDC_XMLTV_UTF8,"Button",BS_AUTORADIOBUTTON,204,
+                    17,40,10
+    LTEXT           "Data Order:",IDC_STATIC,90,32,50,8
+    CONTROL         "Mixed",IDC_XMLTV_MIXED,"Button",BS_AUTORADIOBUTTON | 
+                    WS_GROUP | WS_TABSTOP,144,31,40,10
+    CONTROL         "Channels First",IDC_XMLTV_CHANNELS_FIRST,"Button",
+                    BS_AUTORADIOBUTTON,204,31,64,10
+END
+
+IDD_LOG_TIME_HOOK DIALOG DISCARDABLE  0, 0, 279, 16
+STYLE DS_3DLOOK | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Date/Time",IDC_STATIC,5,3,40,8
+    CONTROL         "UTC",IDC_LOG_TIME_UTC,"Button",BS_AUTORADIOBUTTON | 
+                    WS_GROUP | WS_TABSTOP,56,2,40,10
+    CONTROL         "Local",IDC_LOG_TIME_LOCAL,"Button",BS_AUTORADIOBUTTON,
+                    100,2,40,10
+END
+
+IDD_TSBITCOUNTER DIALOG DISCARDABLE  0, 0, 240, 84
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TSBitCounter Options"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Folder for TSBitCounter data:",IDC_STATIC,7,7,140,8
+    EDITTEXT        IDC_TSBC_FOLDER,7,18,208,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_TSBC_BROWSE,218,18,15,12
+    LTEXT           "TSBitCounter logging period",IDC_STATIC,7,39,92,8
+    EDITTEXT        IDC_TSBC_RATE,102,37,30,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "second(s)",IDC_STATIC,136,39,40,8
+    CONTROL         "Log averages",IDC_TSBC_AVERAGES,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,54,80,10
+    DEFPUSHBUTTON   "OK",IDOK,129,63,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,183,63,50,14
+END
+
+IDD_PID_GRAPHIC DIALOG DISCARDABLE  0, 0, 360, 222
+STYLE WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU | 
+    WS_THICKFRAME
+CAPTION "PID Graphic"
+FONT 8, "MS Sans Serif"
+BEGIN
+    PUSHBUTTON      "Cancel",IDCANCEL,0,0,1,1,NOT WS_VISIBLE
+END
+
+IDD_T2MI_SELECT DIALOG DISCARDABLE  0, 0, 186, 90
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Select DVB T2-MI Stream"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Select stream to view",IDC_STATIC,5,5,120,8
+    LISTBOX         IDC_T2MI_LIST,5,17,176,48,LBS_NOINTEGRALHEIGHT | 
+                    LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK",IDOK,77,71,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,131,71,50,14
+END
+
+IDD_T2MI_MANUAL DIALOG DISCARDABLE  0, 0, 180, 105
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "DVB T2-MI Manual PID"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Unable to determine the DVB T2-MI PID automatically.",
+                    IDC_STATIC,5,7,170,16
+    LTEXT           "PID carrying T2-MI data",IDC_STATIC,5,33,82,8
+    EDITTEXT        IDC_T2MI_PID,90,31,40,13,ES_AUTOHSCROLL
+    LTEXT           "(hex)",IDC_T2MI_HEX,134,33,40,8
+    LTEXT           "PLP number",IDC_STATIC,5,53,82,8
+    EDITTEXT        IDC_T2MI_PLP,90,51,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON   "OK",IDOK,71,85,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,125,85,50,14
+END
+
+IDD_VIDEO_USER_DATA DIALOG DISCARDABLE  0, 0, 365, 183
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Video Stream User Data"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "",IDC_USER_DATA_CAPTION,2,1,255,8
+    LTEXT           "(Data is shown in reception order - not display order)",
+                    IDC_STATIC,2,10,177,8
+    DEFPUSHBUTTON   "Stop",IDOK,314,2,50,14
+    EDITTEXT        IDC_USER_DATA,1,19,362,163,ES_MULTILINE | ES_AUTOVSCROLL | 
+                    ES_AUTOHSCROLL | ES_READONLY | WS_VSCROLL
+END
+
+IDD_NIELSEN DIALOG DISCARDABLE  0, 0, 438, 86
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Nielsen Decoder"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Sampling",IDC_STATIC,6,4,32,8
+    CONTROL         "",IDC_NIELSEN_PROGRESS,"msctls_progress32",WS_BORDER,41,4,85,9
+    LTEXT           "Decoding",IDC_NIELSEN_DECODING,133,4,32,8,NOT WS_VISIBLE
+    DEFPUSHBUTTON   "Stop",IDOK,384,1,50,14
+END
+
+IDD_SCTE104_MONITOR DIALOG DISCARDABLE  0, 0, 360, 220
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "SCTE-104 Monitor"
+FONT 8, "MS Sans Serif"
+BEGIN
+    EDITTEXT        IDC_SCTE104_TEXT,3,3,354,194,ES_MULTILINE | ES_READONLY | 
+                    WS_VSCROLL | WS_HSCROLL
+    PUSHBUTTON      "Clear",IDC_SCTE104_CLEAR,253,202,50,14
+    DEFPUSHBUTTON   "OK",IDOK,307,202,50,14
 END
 
 IDD_IP_SETTINGS DIALOG DISCARDABLE  0, 0, 240, 95
@@ -640,7 +911,7 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_TABSTOP,32,45,85,9
 END
 
-IDD_EPG_GRID_SETTINGS DIALOG DISCARDABLE  0, 0, 277, 303
+IDD_EPG_GRID_SETTINGS DIALOG DISCARDABLE  0, 0, 277, 312
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "EPG Grid Settings"
 FONT 8, "MS Sans Serif"
@@ -681,8 +952,10 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_TABSTOP,83,258,126,8
     CONTROL         "Wake system to run recording",IDC_EPG_SCHEDULE_WAKE,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,83,267,126,8
-    DEFPUSHBUTTON   "OK",IDOK,170,284,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,224,284,50,14
+    CONTROL         "TSReader runs in quiet mode",IDC_EPG_SCHEDULE_QUIET,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,83,276,126,8
+    DEFPUSHBUTTON   "OK",IDOK,170,293,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,224,293,50,14
     LTEXT           "Width of EPG events",IDC_STATIC,11,13,68,8
     LTEXT           "Height of EPG events",IDC_STATIC,12,30,69,8
     LTEXT           "Narrow",IDC_STATIC,91,13,23,8
@@ -690,7 +963,7 @@ BEGIN
     LTEXT           "Short",IDC_STATIC,92,29,19,8
     LTEXT           "Tall",IDC_STATIC,248,31,16,8
     GROUPBOX        "Display Settings",IDC_STATIC,4,3,269,162
-    GROUPBOX        "Scheduler Settings",IDC_STATIC,3,168,270,112
+    GROUPBOX        "Scheduler Settings",IDC_STATIC,3,168,270,121
     RTEXT           "Username",IDC_STATIC,9,182,68,8
     RTEXT           "Password",IDC_STATIC,9,195,68,8
     RTEXT           "Record Folder",IDC_STATIC,9,208,68,8
@@ -765,29 +1038,39 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_ARCHIVE_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 324, 325
+IDD_ARCHIVE_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 325, 394
 #else
-IDD_ARCHIVE_SETUP DIALOG DISCARDABLE  0, 0, 324, 325
+IDD_ARCHIVE_SETUP DIALOG DISCARDABLE  0, 0, 325, 394
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Record All Programs"
 FONT 8, "MS Sans Serif"
 BEGIN
     CONTROL         "List3",IDC_ARCHIVE_CHANNEL_LIST,"SysListView32",
-                    LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | 
+                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | 
                     WS_BORDER | WS_TABSTOP,10,10,301,148
     CONTROL         "Enabled",IDC_ARCHIVE_CHANNEL_ENABLED,"Button",
                     BS_AUTOCHECKBOX | WS_DISABLED | WS_TABSTOP,11,164,42,8
+    CONTROL         "Audio files",IDC_ARCHIVE_CHANNEL_AUDIO,"Button",
+                    BS_AUTOCHECKBOX | WS_DISABLED | WS_TABSTOP,11,175,47,8
+    CONTROL         "Don't delete/move",IDC_ARCHIVE_CHANNEL_NO_DELETE,"Button",
+                    BS_AUTOCHECKBOX | WS_DISABLED | WS_TABSTOP,11,187,75,8
     EDITTEXT        IDC_ARCHIVE_CHANNEL_OUTPUT_NAME,111,162,50,12,
                     ES_AUTOHSCROLL | WS_DISABLED
     EDITTEXT        IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION,227,162,84,12,
                     ES_AUTOHSCROLL | WS_DISABLED
     CONTROL         "Local EPG",IDC_ARCHIVE_CHANNEL_CURRENTEPG,"Button",
-                    BS_AUTORADIOBUTTON | WS_DISABLED | WS_GROUP,110,181,48,9
+                    BS_AUTORADIOBUTTON | WS_DISABLED | WS_GROUP | WS_TABSTOP,107,177,46,9
     CONTROL         "EPG Server",IDC_ARCHIVE_CHANNEL_REMOTE_EPG,"Button",
-                    BS_AUTORADIOBUTTON | WS_DISABLED,164,181,50,9
-    CONTROL         "30 Mins.",IDC_ARCHIVE_CHANNEL_HALFHOUR,"Button",
-                    BS_AUTORADIOBUTTON | WS_DISABLED,223,181,40,9
+                    BS_AUTORADIOBUTTON | WS_DISABLED,154,177,49,9
+    CONTROL         "30 Mins",IDC_ARCHIVE_CHANNEL_HALFHOUR,"Button",
+                    BS_AUTORADIOBUTTON | WS_DISABLED,204,177,37,9
+    CONTROL         "60 Mins",IDC_ARCHIVE_CHANNEL_HOUR,"Button",
+                    BS_AUTORADIOBUTTON | WS_DISABLED,242,177,37,9
+    CONTROL         "10 Secs",IDC_ARCHIVE_CHANNEL_10SEC,"Button",
+                    BS_AUTORADIOBUTTON | WS_DISABLED,279,177,38,9
+    LTEXT           "Server",IDC_ARCHIVE_EPG_SERVER_LABEL,134,194,23,8,
+                    WS_DISABLED | WS_GROUP
     EDITTEXT        IDC_ARCHIVE_CHANNEL_EPG_SERVER,166,192,145,12,
                     ES_AUTOHSCROLL | WS_DISABLED
     PUSHBUTTON      "Default Names",IDC_ARCHIVE_CHANNELS_DEFAULT_NAME,9,197,
@@ -797,34 +1080,72 @@ BEGIN
                     ES_NUMBER
     CONTROL         "When storage < ",IDC_ARCHIVE_AUTO_DELETE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,15,249,65,8
-    EDITTEXT        IDC_ARCHIVE_AUTO_DELETE_GB,84,248,26,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_AUTO_DELETE_GB,84,248,26,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
     CONTROL         "Delete files",IDC_ARCHIVE_AUTO_DELETE_DELETE,"Button",
-                    BS_AUTORADIOBUTTON | WS_GROUP,128,250,47,8
+                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,128,250,47,8
     CONTROL         "Move files to",IDC_ARCHIVE_AUTO_DELETE_MOVE,"Button",
-                    BS_AUTORADIOBUTTON,177,250,52,8
+                    BS_AUTORADIOBUTTON,177,250,53,8
     EDITTEXT        IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION,234,248,72,12,
-                    ES_AUTOHSCROLL
-    EDITTEXT        IDC_ARCHIVE_WARNING_GB,65,263,22,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_ARCHIVE_ERROR_GB,156,263,22,12,ES_AUTOHSCROLL
-    PUSHBUTTON      "Alarm Sound...",IDC_ARCHIVE_SELECT_ALARM_SOUND,256,283,
-                    53,14
+                    ES_AUTOHSCROLL | WS_GROUP
+    EDITTEXT        IDC_ARCHIVE_WARNING_GB,64,263,22,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
+    EDITTEXT        IDC_ARCHIVE_ERROR_GB,154,263,22,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
+    EDITTEXT        IDC_ARCHIVE_MAX_RATE,234,263,27,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
     CONTROL         "Automatic restart if crashed",IDC_ARCHIVE_RESTART,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,286,102,8
-    PUSHBUTTON      "Save Settings",IDC_SAVE_SETTINGS,158,306,50,14
-    DEFPUSHBUTTON   "Start",IDOK,213,306,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,269,306,50,14
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,281,102,8
+    CONTROL         "Ensure PCRs begin each file",IDC_ARCHIVE_ENSURE_PCR,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,156,281,108,8
+    CONTROL         "Shutdown TSR after archiving",IDC_ARCHIVE_SHUTDOWN,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,292,111,8
+    CONTROL         "Don't process closed captions",IDC_ARCHIVE_NO_CAPTIONS,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,156,292,110,8
+    PUSHBUTTON      "Alarm...",IDC_ARCHIVE_SELECT_ALARM_SOUND,274,284,35,14
+    CONTROL         "Filter PIDs in hardware",IDC_ARCHIVE_FILTER_PIDS,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,15,304,88,8
+    CONTROL         "Limit emails per hour to",IDC_ARCHIVE_EMAIL_LIMIT,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,156,304,91,8
+    EDITTEXT        IDC_ARCHIVE_EMAIL_LIMIT_COUNT,251,302,25,12,
+                    ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Non-overlapped I/O",IDC_ARCHIVE_NON_OVERLAPPED,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,15,316,110,8
+    CONTROL         "Warning at EPG < hours",IDC_ARCHIVE_EPG_WARNING,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,156,316,92,8
+    EDITTEXT        IDC_ARCHIVE_EPG_WARNING_HOURS,251,315,25,12,
+                    ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Low-rate UI updates",IDC_ARCHIVE_LOW_RATE_UI,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,15,328,110,8
+    CONTROL         "Don't save thumbnails",IDC_ARCHIVE_NO_THUMBNAILS,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,156,328,90,8
+    EDITTEXT        IDC_ARCHIVE_SOURCE,45,338,107,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_LOCATION,189,338,107,12,ES_AUTOHSCROLL
+    CONTROL         "Log Archive Status to folder",IDC_ARCHIVE_LOG,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,15,354,105,8
+    EDITTEXT        IDC_ARCHIVE_LOG_FOLDER,124,352,172,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "Consolidate",IDC_ARCHIVE_CONSOLIDATE,102,376,50,14
+    PUSHBUTTON      "Save Settings",IDC_SAVE_SETTINGS,157,376,50,14
+    DEFPUSHBUTTON   "Start",IDOK,213,376,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,269,376,50,14
+    CTEXT           "Unclean shutdown - use Consolidate",IDC_ARCHIVE_UNCLEAN,
+                    10,375,83,16,NOT WS_VISIBLE
     GROUPBOX        "Channel Settings",IDC_STATIC,4,0,316,216
     RTEXT           "Output Location",IDC_STATIC,165,164,55,8
     LTEXT           "Channel Name",IDC_STATIC,58,164,48,8
-    GROUPBOX        "Global Settings",IDC_STATIC,4,218,316,84
+    GROUPBOX        "Global Settings",IDC_STATIC,4,218,316,152
     RTEXT           "Blocking Factor",IDC_STATIC,12,230,52,8
     LTEXT           "IDC_ARCHIVE_SETUP_MEMORY",IDC_ARCHIVE_SETUP_MEMORY,98,
                     230,131,8
-    LTEXT           "Program Splits",IDC_STATIC,58,181,50,8
+    LTEXT           "Program Splits",IDC_STATIC,60,177,46,8
     LTEXT           "GB:",IDC_STATIC,113,250,11,8
     LTEXT           "Warning when",IDC_STATIC,13,265,47,8
-    LTEXT           "GB free, error when",IDC_STATIC,90,265,66,8
-    LTEXT           "GB free",IDC_STATIC,182,265,37,8
+    LTEXT           "GB free, error when",IDC_STATIC,88,265,64,8
+    LTEXT           "GB free",IDC_STATIC,179,265,26,8
+    LTEXT           "Limit",IDC_STATIC,217,265,16,8
+    LTEXT           "Mbps",IDC_STATIC,264,265,19,8
+    LTEXT           "Source",IDC_STATIC,15,340,28,8
+    LTEXT           "Location",IDC_STATIC,156,340,31,8
     CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,13,243,295,1
     CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,13,278,295,1
 END
@@ -832,22 +1153,28 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_ARCHIVE_RUN$(PRO) DIALOGEX 0, 0, 271, 268
+IDD_ARCHIVE_RUN$(PRO) DIALOGEX 0, 0, 426, 297
 #else
-IDD_ARCHIVE_RUN DIALOGEX 0, 0, 271, 268
+IDD_ARCHIVE_RUN DIALOGEX 0, 0, 426, 297
 #endif
-STYLE WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
-EXSTYLE WS_EX_TOOLWINDOW
+STYLE WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU | 
+    WS_THICKFRAME
+EXSTYLE WS_EX_APPWINDOW
 CAPTION "Archive Status"
 FONT 8, "MS Sans Serif", 0, 0, 0x1
 BEGIN
-    PUSHBUTTON      "Force New",IDC_ARCHIVE_RUN_FORCE_NEW,2,1,52,12
+    PUSHBUTTON      "Reset Counts",IDC_ARCHIVE_RUN_RESET_COUNTS,2,1,52,12
     PUSHBUTTON      "Reset MinMax",IDC_ARCHIVE_RUN_RESET_MIN_MAX,56,1,52,12
-    CONTROL         "Silent",IDC_ARCHIVE_SILENT,"Button",BS_AUTOCHECKBOX | 
-                    WS_TABSTOP,111,3,31,8
-    PUSHBUTTON      "Debug",IDC_ARCHIVE_RUN_DEBUG,249,0,19,12
+    CONTROL         "Hide main window",IDC_ARCHIVE_HIDE_MAIN,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,111,3,73,8
     CONTROL         "Show Local Times",IDC_ARCHIVE_LOCAL_TIME,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,147,3,70,8
+                    BS_AUTOCHECKBOX | WS_TABSTOP,185,3,72,8
+    CONTROL         "Silent",IDC_ARCHIVE_SILENT,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,259,3,33,8
+    CONTROL         "Disable Copy/Del.",IDC_ARCHIVE_DISABLE_COPY,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,295,3,73,8
+    PUSHBUTTON      "Force New",IDC_ARCHIVE_RUN_FORCE_NEW,371,1,52,12
+    PUSHBUTTON      "Debug",IDC_ARCHIVE_RUN_DEBUG,371,14,19,12
 END
 #endif
 
@@ -1287,6 +1614,9 @@ BEGIN
     EDITTEXT        IDC_CONTROL_SERVER_PORT,67,39,29,12,ES_AUTOHSCROLL | 
                     ES_NUMBER
     RTEXT           "Server on TCP Port",IDC_STATIC,0,40,62,8
+    EDITTEXT        IDC_CONTROL_SERVER_PASSWORD,67,56,81,12,ES_PASSWORD | 
+                    ES_AUTOHSCROLL
+    RTEXT           "Optional password",IDC_STATIC,0,58,62,8
 END
 #endif
 
@@ -1345,13 +1675,42 @@ BEGIN
     LTEXT           "Source Module Selection",IDC_TITLE,0,0,321,14
     CONTROL         "List1",IDC_SOURCE_LIST,"SysListView32",LVS_REPORT | 
                     LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | 
-                    WS_TABSTOP,0,18,304,161
-    LTEXT           "Currently selected:",IDC_STATIC,0,196,62,8
+                    WS_TABSTOP,0,18,304,136
+    EDITTEXT        IDC_SOURCE_DEVICE_NUMBER,74,158,27,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_SOURCE_PROFILE_COMMAND_LINE,74,193,229,12,
+                    ES_AUTOHSCROLL
+    RTEXT           "Device Number",IDC_SOURCE_DEVICE_NUMBER_CAPTION,0,159,
+                    63,8
+    RTEXT           "Current Source",IDC_STATIC,0,172,63,8
     LTEXT           "IDC_SOURCE_SELECTED_SOURCE",IDC_SOURCE_SELECTED_SOURCE,
-                    64,196,238,8
-    LTEXT           "Device Number",IDC_SOURCE_DEVICE_NUMBER_CAPTION,0,184,
-                    53,8
-    EDITTEXT        IDC_SOURCE_DEVICE_NUMBER,64,183,27,12,ES_AUTOHSCROLL
+                    74,172,229,8
+    RTEXT           "Source Parameters",IDC_STATIC,0,183,63,8
+    LTEXT           "",IDC_SOURCE_SELECTED_COMMAND_LINE,74,183,229,8,
+                    SS_NOPREFIX
+    RTEXT           "Command-line",IDC_SOURCE_PROFILE_COMMAND_LINE_CAPTION,0,
+                    194,63,8
+END
+
+IDD_CHARSET_OPTIONS DIALOG DISCARDABLE  0, 0, 235, 164
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Character Set Options"
+FONT 8, "MS Sans Serif"
+BEGIN
+    CONTROL         "Ignore ARIB characters",IDC_CHARSET_IGNORE_ARIB,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,17,11,93,8
+    LTEXT           "Enable this option when looking at ISDB-Tb streams. The character set format appears to be hardcoded in this standard and impossible for TSReader to get right.",
+                    IDC_STATIC,30,22,205,25
+    CONTROL         "Force character set:",IDC_CHARSET_FORCE,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,17,50,96,10
+    COMBOBOX        IDC_CHARSET_LIST,37,64,179,140,CBS_DROPDOWNLIST | 
+                    WS_VSCROLL | WS_TABSTOP
+    LTEXT           "This option forces the DVB character set to the one selected and ignores switches to other character sets. Like the above option, some systems have no indication of the character set so you might see gibberish if this is not set correctly.",
+                    IDC_STATIC,30,82,201,33
+    CONTROL         "Force ASCII in details window",
+                    IDC_CHARSET_ASCII_DETAILS,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,17,119,126,8
+    DEFPUSHBUTTON   "OK",IDOK,123,142,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,176,142,50,14
 END
 
 IDD_PLUGIN_SETTINGS DIALOG DISCARDABLE  0, 0, 186, 50
@@ -1370,9 +1729,9 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_FORWARDER_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 327, 317
+IDD_FORWARDER_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 327, 330
 #else
-IDD_FORWARDER_SETUP DIALOG DISCARDABLE  0, 0, 327, 317
+IDD_FORWARDER_SETUP DIALOG DISCARDABLE  0, 0, 327, 330
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Forward to UDP"
@@ -1389,31 +1748,42 @@ BEGIN
                     IDC_FORWARDER_INCLUDE_CA,"Button",BS_AUTOCHECKBOX | 
                     WS_TABSTOP,11,176,141,8
     CONTROL         "Enabled",IDC_FORWARDER_MUX_ENABLED,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,11,208,42,8
-    EDITTEXT        IDC_FORWARDER_MUX_DESTINATION,143,206,115,12,
+                    BS_AUTOCHECKBOX | WS_TABSTOP,11,203,42,8
+    EDITTEXT        IDC_FORWARDER_MUX_DESTINATION,143,201,150,12,
                     ES_AUTOHSCROLL
+    CONTROL         "UDP",IDC_FORWARDER_ENCAPSULATION_UDP,"Button",
+                    BS_AUTORADIOBUTTON | WS_GROUP,59,217,29,8
+    CONTROL         "RTP",IDC_FORWARDER_ENCAPSULATION_RTP,"Button",
+                    BS_AUTORADIOBUTTON,100,217,28,8
+    CONTROL         "RTP + SMPTE 2022-4",IDC_FORWARDER_ENCAPSULATION_2022,
+                    "Button",BS_AUTORADIOBUTTON,136,217,85,8
     CONTROL         "Drop NULLs",IDC_FORWARDER_MUX_NO_NULLS,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,264,208,52,9
-    COMBOBOX        IDC_INTERFACE_ADDRESS,147,236,86,100,CBS_DROPDOWNLIST | 
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP,59,229,52,9
+    CONTROL         "Drop PID list PIDs",IDC_FORWARDER_MUX_DROP_PIDS,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,121,229,71,9
+    CONTROL         "Replace PID list with NULLs",IDC_FORWARDER_MUX_NULL_PIDS,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,198,229,103,9
+    COMBOBOX        IDC_INTERFACE_ADDRESS,147,252,151,100,CBS_DROPDOWNLIST | 
                     WS_VSCROLL | WS_TABSTOP
     CONTROL         "Enabled",IDC_FORWARDER_SAP_ENABLED,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,147,251,40,8
-    EDITTEXT        IDC_FORWARDER_SAP_GROUP,147,261,81,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_FORWARDER_MULTICAST_TTL,147,275,24,12,ES_AUTOHSCROLL | 
+                    BS_AUTOCHECKBOX | WS_TABSTOP,147,267,40,8
+    EDITTEXT        IDC_FORWARDER_SAP_GROUP,147,277,81,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_FORWARDER_MULTICAST_TTL,147,291,24,12,ES_AUTOHSCROLL | 
                     ES_NUMBER
-    DEFPUSHBUTTON   "Start",IDOK,210,298,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,266,298,50,14
+    DEFPUSHBUTTON   "Start",IDOK,216,311,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,269,311,50,14
     GROUPBOX        "Channel Forwarding",IDC_STATIC,4,0,316,190
     RTEXT           "Destination Address:Port",IDC_STATIC,57,163,79,8
-    GROUPBOX        "Output Interface",IDC_STATIC,4,227,316,68
-    RTEXT           "Select Network Interface",IDC_STATIC,35,238,102,8
-    RTEXT           "SAP Announcments",IDC_STATIC,35,250,102,9
-    RTEXT           "SAP Group Name",IDC_STATIC,35,263,102,9
-    GROUPBOX        "Mux forwarding",IDC_STATIC,4,195,316,30
-    RTEXT           "Destination Address:Port",IDC_STATIC,57,208,79,8
+    GROUPBOX        "Output Interface",IDC_STATIC,4,243,316,64
+    RTEXT           "Select Network Interface",IDC_STATIC,35,254,102,8
+    RTEXT           "SAP Announcments",IDC_STATIC,35,266,102,9
+    RTEXT           "SAP Group Name",IDC_STATIC,35,279,102,9
+    GROUPBOX        "Mux forwarding",IDC_STATIC,4,191,316,51
+    RTEXT           "Destination Address:Port",IDC_STATIC,57,203,79,8
     LTEXT           "For multiple addresses comma seperate addr:port",
-                    IDC_STATIC,5,300,196,8
-    RTEXT           "Multicast IP Time to Live",IDC_STATIC,35,276,102,9
+                    IDC_STATIC,3,313,196,8
+    RTEXT           "Multicast IP Time to Live",IDC_STATIC,35,292,102,9
+    LTEXT           "Encapsulation",IDC_STATIC,11,217,46,8
 END
 #endif
 
@@ -1599,9 +1969,9 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_STREAM_MONITOR$(PRO) DIALOG DISCARDABLE  0, 0, 356, 335
+IDD_STREAM_MONITOR$(PRO) DIALOG DISCARDABLE  0, 0, 450, 302
 #else
-IDD_STREAM_MONITOR DIALOG DISCARDABLE  0, 0, 356, 335
+IDD_STREAM_MONITOR DIALOG DISCARDABLE  0, 0, 450, 302
 #endif
 STYLE DS_MODALFRAME | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Stream Monitor"
@@ -1610,89 +1980,169 @@ BEGIN
     PUSHBUTTON      "Start",IDOK,251,0,40,14,NOT WS_VISIBLE | WS_DISABLED | 
                     NOT WS_TABSTOP
     DEFPUSHBUTTON   "Close",IDCANCEL,3,1,50,14
-    PUSHBUTTON      "Debug",IDC_DEBUG,60,0,48,13
-    PUSHBUTTON      "Settings...",IDC_STREAM_MONITOR_SETTINGS,304,1,50,14
+    PUSHBUTTON      "Copy",IDC_STREAM_MONITOR_COPY,56,1,50,14
+    PUSHBUTTON      "Debug",IDC_DEBUG,139,2,48,13
+    PUSHBUTTON      "Settings...",IDC_STREAM_MONITOR_SETTINGS,395,1,50,14
     PUSHBUTTON      "Save...",IDC_STREAM_MONITOR_SAVE,191,0,50,14,NOT 
                     WS_VISIBLE | WS_DISABLED | NOT WS_TABSTOP
     CONTROL         "List1",IDC_MONITOR_LIST,"SysListView32",LVS_REPORT | 
-                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP,4,18,348,92
-    GROUPBOX        "Priority 1",IDC_STATIC,4,111,348,65
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_1,9,123,20,20,SS_NOTIFY | 
+                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP,4,18,441,92
+    GROUPBOX        "Priority 1",IDC_STATIC,26,111,392,57
+    GROUPBOX        "Priority 2",IDC_STATIC,26,168,392,54
+    GROUPBOX        "Priority 3",IDC_STATIC,26,222,392,75
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_1,36,123,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_2,92,123,20,20,SS_NOTIFY | 
+    LTEXT           "1.1 TS sync loss",IDC_MONITOR_1_1_CAPTION,62,123,
+                    66,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_2,133,123,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "1.1 TS sync loss",IDC_MONITOR_1_1_CAPTION,35,123,49,18
-    LTEXT           "1.2 Sync byte error",IDC_MONITOR_1_2_CAPTION,117,123,49,
-                    18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_3,177,123,20,20,SS_NOTIFY | 
+    LTEXT           "1.2 Sync byte error",IDC_MONITOR_1_2_CAPTION,158,123,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_3,237,123,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "1.3 PAT error",IDC_MONITOR_1_3_CAPTION,203,123,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_4,262,123,20,20,SS_NOTIFY | 
+    LTEXT           "1.3 PAT error",IDC_MONITOR_1_3_CAPTION,263,123,
+                    51,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_4,321,123,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "1.4 Continuity count error",IDC_MONITOR_1_4_CAPTION,288,
-                    123,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_5,9,148,20,20,SS_NOTIFY | 
+    LTEXT           "1.4 Continuity count error",IDC_MONITOR_1_4_CAPTION,347,123,
+                    63,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_5,36,144,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "1.5 PMT error",IDC_MONITOR_1_5_CAPTION,35,148,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_6,92,148,20,20,SS_NOTIFY | 
+    LTEXT           "1.5 PMT error",IDC_MONITOR_1_5_CAPTION,62,145,
+                    66,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_1_6,133,144,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "1.6 PID error",IDC_MONITOR_1_6_CAPTION,117,148,49,18
-    GROUPBOX        "Priority 2",IDC_STATIC,4,181,348,65
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_1,9,193,20,20,SS_NOTIFY | 
+    LTEXT           "1.6 PID error",IDC_MONITOR_1_6_CAPTION,158,145,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_PID_RATE,237,144,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.1 Transport error",IDC_MONITOR_2_1_CAPTION,35,193,49,
-                    18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_2,92,193,20,20,SS_NOTIFY | 
+    LTEXT           "PID rate error",IDC_MONITOR_PID_RATE_CAPTION,263,145,
+                    45,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_1,36,177,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.2 CRC error",IDC_MONITOR_2_2_CAPTION,117,193,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_3,177,193,20,20,SS_NOTIFY | 
+    LTEXT           "2.1 Transport error",IDC_MONITOR_2_1_CAPTION,62,177,
+                    66,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_2,133,177,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.3 PCR error",IDC_MONITOR_2_3_CAPTION,203,193,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_4,262,193,20,20,SS_NOTIFY | 
+    LTEXT           "2.2 CRC error",IDC_MONITOR_2_2_CAPTION,158,177,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_3,237,177,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.4 PCR accuracy error",IDC_MONITOR_2_4_CAPTION,288,193,
-                    49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_5,9,217,20,20,SS_NOTIFY | 
+    LTEXT           "2.3 PCR error",IDC_MONITOR_2_3_CAPTION,263,177,
+                    51,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_4,321,177,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.5 PTS error",IDC_MONITOR_2_5_CAPTION,35,217,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_6,92,217,20,20,SS_NOTIFY | 
+    LTEXT           "2.4 PCR accuracy error",IDC_MONITOR_2_4_CAPTION,347,177,
+                    63,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_5,36,198,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "2.6 CAT error",IDC_MONITOR_2_6_CAPTION,117,217,49,18
-    GROUPBOX        "Priority 3",IDC_STATIC,4,249,348,85
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_1,9,259,20,20,SS_NOTIFY | 
+    LTEXT           "2.5 PTS error",IDC_MONITOR_2_5_CAPTION,62,198,
+                    65,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_2_6,133,198,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.1 NIT error",IDC_MONITOR_3_1_CAPTION,35,259,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_2,92,261,20,20,SS_NOTIFY | 
+    LTEXT           "2.6 CAT error",IDC_MONITOR_2_6_CAPTION,158,198,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_1,36,232,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.2 SI repetition error",IDC_MONITOR_3_2_CAPTION,117,
-                    259,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_3,177,259,20,20,SS_NOTIFY | 
+    LTEXT           "3.1 NIT error",IDC_MONITOR_3_1_CAPTION,62,232,
+                    68,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_2,133,232,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.3 Buffer error",IDC_MONITOR_3_3_CAPTION,203,259,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_4,262,259,20,20,SS_NOTIFY | 
+    LTEXT           "3.2 SI repetition error",IDC_MONITOR_3_2_CAPTION,158,232,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_3,237,232,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.4 Un- referenced PID",IDC_MONITOR_3_4_CAPTION,288,259,
-                    49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_5,9,284,20,20,SS_NOTIFY | 
+    LTEXT           "3.3 Buffer error",IDC_MONITOR_3_3_CAPTION,263,232,
+                    48,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_4,321,232,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.5 SDT error",IDC_MONITOR_3_5_CAPTION,35,284,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_6,92,284,20,20,SS_NOTIFY | 
+    LTEXT           "3.4 Unreferenced PID",IDC_MONITOR_3_4_CAPTION,347,232,
+                    63,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_5,36,253,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.6 EIT error",IDC_MONITOR_3_6_CAPTION,117,284,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_7,177,284,20,20,SS_NOTIFY | 
+    LTEXT           "3.5 SDT error",IDC_MONITOR_3_5_CAPTION,62,254,
+                    66,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_6,133,253,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.7 RST error",IDC_MONITOR_3_7_CAPTION,203,284,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_8,262,284,20,20,SS_NOTIFY | 
+    LTEXT           "3.6 EIT error",IDC_MONITOR_3_6_CAPTION,158,254,
+                    72,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_7,237,253,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.8 TDT error",IDC_MONITOR_3_8_CAPTION,288,284,49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_9,9,308,20,20,SS_NOTIFY | 
+    LTEXT           "3.7 RST error",IDC_MONITOR_3_7_CAPTION,263,254,
+                    47,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_8,321,253,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.9 Empty buffer error",IDC_MONITOR_3_9_CAPTION,35,308,
-                    49,18
-    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_10,92,308,20,20,SS_NOTIFY | 
+    LTEXT           "3.8 TDT error",IDC_MONITOR_3_8_CAPTION,347,254,
+                    63,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_9,36,274,20,20,SS_NOTIFY | 
                     SS_SUNKEN
-    LTEXT           "3.10 Data delay error",IDC_MONITOR_3_10_CAPTION,117,308,
-                    49,18
+    LTEXT           "3.9 Empty buffer error",IDC_MONITOR_3_9_CAPTION,62,274,
+                    67,18
+    ICON            IDI_MONITOR_GREY,IDC_MONITOR_3_10,133,274,20,20,SS_NOTIFY | 
+                    SS_SUNKEN
+    LTEXT           "3.10 Data delay error",IDC_MONITOR_3_10_CAPTION,158,274,
+                    72,18
+END
+#endif
+
+#if defined(PRO)
+IDD_PID_MINIMUM_RATE DIALOG DISCARDABLE  0, 0, 176, 60
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Edit PID Minimum Rate"
+FONT 8, "MS Sans Serif"
+BEGIN
+    EDITTEXT        IDC_PID_MINIMUM_RATE,67,19,52,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
+    DEFPUSHBUTTON   "OK",IDOK,67,39,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,121,39,50,14
+    RTEXT           "Minimum Rate",IDC_STATIC,7,20,55,8
+    LTEXT           "bps",IDC_STATIC,122,21,25,9
+    LTEXT           "",IDC_PID_MINIMUM_TEXT,4,4,171,8
+END
+
+IDD_ARCHIVE_CONFIRM_DELETE DIALOG DISCARDABLE  0, 0, 186, 82
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Confirm Deletion"
+FONT 8, "MS Sans Serif"
+BEGIN
+    ICON            IDI_INFO,IDC_STATIC,3,2,20,20
+    CTEXT           "Are you sure you want to delete",IDC_STATIC,32,9,136,8
+    CTEXT           "",IDC_ARCHIVE_CONFIRM_DELETE_FILENAME,3,25,180,8,
+                    SS_NOPREFIX
+    DEFPUSHBUTTON   "No",IDCANCEL,102,40,50,14
+    PUSHBUTTON      "Yes",IDOK,43,40,50,14
+    CONTROL         "Don't ask me this again",
+                    IDC_ARCHIVE_CONFIRM_DELETE_DONT_ASK,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,47,63,99,10
+END
+
+IDD_ARCHIVE_TERMINATE DIALOG DISCARDABLE  0, 0, 176, 78
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Archive Warning"
+FONT 8, "MS Sans Serif"
+BEGIN
+    ICON            IDI_INFO,IDC_STATIC,7,6,20,20
+    LTEXT           "This will terminate archiving. Are you sure you want to stop?",
+                    IDC_STATIC,36,6,130,20
+    PUSHBUTTON      "OK",IDOK,42,36,50,14
+    DEFPUSHBUTTON   "Cancel",IDCANCEL,96,36,50,14
+    CONTROL         "Don't ask me this again",IDC_ARCHIVE_TERMINATE_DONT_ASK,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,46,58,96,8
+END
+
+IDD_SINGLE_CHANNEL_ARCHIVE DIALOG DISCARDABLE  0, 0, 186, 84
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Archive Single Channel Setup"
+FONT 8, "MS Sans Serif"
+BEGIN
+    EDITTEXT        IDC_SINGLE_CHANNEL_VIRTUAL,109,8,46,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_SINGLE_CHANNEL_PROGRAM,109,23,46,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_SINGLE_CHANNEL_NAME,109,36,46,12,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,49,64,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,103,64,50,14
+    RTEXT           "Virtual Channel Number",IDC_STATIC,3,9,99,8
+    RTEXT           "MPEG Program Number",IDC_STATIC,3,24,99,8
+    RTEXT           "Channel Name",IDC_STATIC,3,38,99,8
 END
 #endif
 
@@ -1825,6 +2275,9 @@ BEGIN
     CONTROL         "Split files use UTC versus local time",
                     IDC_ADVANCED_RECORD_UTC,"Button",BS_AUTOCHECKBOX | 
                     WS_TABSTOP,5,19,145,8
+    CONTROL         "Split files on continuity error",
+                    IDC_ADVANCED_RECORD_SPLIT_CC,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,5,32,136,8
     DEFPUSHBUTTON   "OK",IDOK,148,48,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,201,48,50,14
     LTEXT           "GB or less free",IDC_STATIC,190,6,48,8
@@ -1855,60 +2308,92 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_EMAIL_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 228, 149
+IDD_EMAIL_SETUP$(PRO) DIALOG DISCARDABLE  0, 0, 354, 311
 #else
-IDD_EMAIL_SETUP DIALOG DISCARDABLE  0, 0, 228, 149
+IDD_EMAIL_SETUP DIALOG DISCARDABLE  0, 0, 354, 311
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Email Setup"
+CAPTION "Email Settings"
 FONT 8, "MS Sans Serif"
 BEGIN
-    EDITTEXT        IDC_ARCHIVE_EMAIL,87,3,129,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_ARCHIVE_EMAIL_FROM,87,16,129,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_ARCHIVE_SMTP_SERVER,87,38,129,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_EMAIL,112,40,129,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EMAIL_DESTINATION_NAME,246,40,103,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_EMAIL_FROM,112,53,129,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EMAIL_FROM_NAME,246,53,103,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_SMTP_SERVER,112,75,129,12,ES_AUTOHSCROLL
     CONTROL         "SMTP server requires authentication",
                     IDC_ARCHIVE_SMTP_AUTHENTICATE,"Button",BS_AUTOCHECKBOX | 
-                    WS_TABSTOP,87,53,136,8
-    EDITTEXT        IDC_ARCHIVE_SMTP_USERNAME,87,63,129,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_ARCHIVE_SMTP_PASSWORD,87,76,129,12,ES_PASSWORD | 
+                    WS_TABSTOP,112,90,128,8
+    EDITTEXT        IDC_ARCHIVE_SMTP_USERNAME,112,100,129,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_ARCHIVE_SMTP_PASSWORD,112,113,129,12,ES_PASSWORD | 
                     ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,119,131,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,173,131,50,14
-    RTEXT           "Email to send warnings",IDC_STATIC,4,4,75,8
-    RTEXT           "SMTP Server",IDC_STATIC,4,40,75,8
-    RTEXT           "Email ""from"" address",IDC_STATIC,4,18,75,8
-    ICON            IDI_INFO,IDC_STATIC,13,101,21,20
-    LTEXT           "If configured, this email information is used to send warning and error messages from the Record All Programs and Stream Monitor functions",
-                    IDC_STATIC,44,99,168,27
-    RTEXT           "SMTP Username",IDC_STATIC,4,66,75,8
-    RTEXT           "SMTP Password",IDC_STATIC,4,78,75,8
+    EDITTEXT        IDC_EMAIL_MONITOR_PREFIX,112,130,129,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EMAIL_ARCHIVE_PREFIX,112,146,129,12,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,187,166,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,241,166,50,14
+    PUSHBUTTON      "Test",IDC_EMAIL_TEST,297,166,50,14
+    RTEXT           "Email/Name to send warnings",IDC_STATIC,5,41,99,8
+    RTEXT           "SMTP Server",IDC_STATIC,5,77,99,8
+    RTEXT           "Email/Name ""from"" address",IDC_STATIC,5,55,99,8
+    ICON            IDI_INFO,IDC_STATIC,2,7,20,20
+    LTEXT           "If configured, this email information is used to send warning and error messages from the Record All Programs and Stream Monitor functions. A port other than 25 can be entered as server:port",
+                    IDC_STATIC,33,5,314,27
+    RTEXT           "SMTP Username",IDC_STATIC,5,103,99,8
+    RTEXT           "SMTP Password",IDC_STATIC,5,115,99,8
+    RTEXT           "Stream monitor subject prefix",IDC_STATIC,5,132,99,8
+    RTEXT           "Archiver subject prefix",IDC_STATIC,5,147,99,8
+    GROUPBOX        "Debug Trace",IDC_STATIC,2,188,349,118
+    LISTBOX         IDC_MONITOR_LIST,5,198,342,105,LBS_NOINTEGRALHEIGHT | 
+                    WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
 END
 #endif
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_STREAM_MONITOR_SETTINGS$(PRO) DIALOG DISCARDABLE  0, 0, 186, 92
+IDD_STREAM_MONITOR_SETTINGS$(PRO) DIALOG DISCARDABLE  0, 0, 240, 289
 #else
-IDD_STREAM_MONITOR_SETTINGS DIALOG DISCARDABLE  0, 0, 186, 92
+IDD_STREAM_MONITOR_SETTINGS DIALOG DISCARDABLE  0, 0, 240, 289
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Stream Monitor Settings"
 FONT 8, "MS Sans Serif"
 BEGIN
-    EDITTEXT        IDC_STREAM_MONITOR_ALARM_TIMEOUT,76,5,29,12,
+    EDITTEXT        IDC_STREAM_MONITOR_ALARM_TIMEOUT,89,10,29,12,
                     ES_AUTOHSCROLL
     CONTROL         "Mux rate PCR",IDC_STREAM_MONITOR_ALARM_CLOCK_PCR,"Button",
-                    BS_AUTORADIOBUTTON | WS_GROUP,76,23,57,9
+                    BS_AUTORADIOBUTTON | WS_GROUP,89,26,57,9
     CONTROL         "PC counter",IDC_STREAM_MONITOR_ALARM_CLOCK_SYSTEM,
-                    "Button",BS_AUTORADIOBUTTON | WS_TABSTOP,76,33,60,9
+                    "Button",BS_AUTORADIOBUTTON | WS_TABSTOP,151,26,60,9
     CONTROL         "Enabled",IDC_STREAM_MONITOR_ALARM_EMAIL_ENABLED,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,76,46,96,8
-    DEFPUSHBUTTON   "OK",IDOK,74,71,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,129,71,50,14
-    RTEXT           "Alarm Timeout",IDC_STATIC,0,7,70,8
-    LTEXT           "seconds",IDC_STATIC,108,7,47,8
-    RTEXT           "Clock Reference",IDC_STATIC,0,23,70,8
-    RTEXT           "Email Alarms",IDC_STATIC,0,46,70,8
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP,89,38,40,8
+    CONTROL         "Limited to",IDC_STREAM_MONITOR_EMAIL_LIMITED,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,89,49,43,8
+    EDITTEXT        IDC_STREAM_MONITOR_EMAIL_COUNT,136,48,20,12,ES_AUTOHSCROLL
+    CONTROL         "Yes",IDC_STREAM_MONITOR_MODAL,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,89,61,40,8
+    CONTROL         "Enabled",IDC_STREAM_MONITOR_LOG_TUNER,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,89,72,40,8
+    EDITTEXT        IDC_STREAM_MONITOR_LOG_FILE,89,83,136,12,ES_AUTOHSCROLL
+    CONTROL         "List1",IDC_MONITOR_LIST,"SysListView32",LVS_REPORT | 
+                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | 
+                    WS_TABSTOP,9,136,218,117
+    DEFPUSHBUTTON   "OK",IDOK,129,270,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,183,270,50,14
+    LTEXT           "emails per minute",IDC_STATIC,159,49,55,8
+    RTEXT           "Alarm Timeout",IDC_STATIC,7,12,70,8
+    LTEXT           "seconds",IDC_STATIC,121,12,30,8
+    RTEXT           "Clock Reference",IDC_STATIC,7,26,70,8
+    RTEXT           "Email Alarms",IDC_STATIC,7,38,70,8
+    RTEXT           "Email limit",IDC_STATIC,7,49,70,8
+    RTEXT           "Monitor window modal",IDC_STATIC,7,61,72,8
+    RTEXT           "Log tuner information",IDC_STATIC,7,72,72,8
+    RTEXT           "Log filename",IDC_STATIC,7,84,72,8
+    LTEXT           "If blank, errors will be logged to StreamMonitor-yyyymmdd.txt in the current folder",
+                    IDC_STATIC,89,97,137,25
+    GROUPBOX        "General Settings",IDC_STATIC,3,0,232,123
+    GROUPBOX        "PID Rate Monitor Settings",IDC_STATIC,3,126,231,139
+    LTEXT           "Double-click to edit the minimum rate",IDC_STATIC,9,255,
+                    118,8
 END
 #endif
 
@@ -1992,36 +2477,43 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_THUMBNAIL_REFRESH_RATE_PRO$(PRO) DIALOG DISCARDABLE  0, 0, 220, 167
+IDD_THUMBNAIL_REFRESH_RATE_PRO$(PRO) DIALOG DISCARDABLE  0, 0, 220, 207
 #else
-IDD_THUMBNAIL_REFRESH_RATE_PRO DIALOG DISCARDABLE  0, 0, 220, 167
+IDD_THUMBNAIL_REFRESH_RATE_PRO DIALOG DISCARDABLE  0, 0, 220, 207
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Thumbnail Refresh Rate / Maximum Pictures"
 FONT 8, "MS Sans Serif"
 BEGIN
-    EDITTEXT        IDC_REFRESH_RATE,105,3,29,12,ES_AUTOHSCROLL | ES_NUMBER
-    EDITTEXT        IDC_MAXIMUM_MPEG_PICTURES,105,41,29,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_MAXIMUM_DCII_PICTURES,105,56,29,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_MAXIMUM_H264_PICTURES,105,70,29,12,ES_AUTOHSCROLL
-    EDITTEXT        IDC_MAXIMUM_THUMBNAIL_THREADS,105,96,29,12,
-                    ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,111,148,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,165,148,50,14
-    RTEXT           "Refresh every",IDC_STATIC,7,4,81,9
-    LTEXT           "seconds",IDC_STATIC,139,5,26,8
-    CTEXT           "Set to zero seconds to disable non-startup ES stream parsing",
+    EDITTEXT        IDC_REFRESH_RATE,105,4,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_MPEG_PICTURES,105,67,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_DCII_PICTURES,105,82,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_H264_PICTURES,105,96,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_H265_PICTURES,105,111,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    EDITTEXT        IDC_MAXIMUM_THUMBNAIL_THREADS,105,136,29,12,
+                    ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON   "OK",IDOK,111,188,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,165,188,50,14
+    RTEXT           "Refresh every",IDC_STATIC,12,6,81,8
+    LTEXT           "seconds",IDC_STATIC,139,6,29,8
+    CTEXT           "Set to zero seconds for just one thumbnail view when starting",
                     IDC_STATIC,6,20,210,8
     CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,6,34,208,1
-    RTEXT           "Maximum MPEG pictures",IDC_STATIC,7,42,81,10
-    RTEXT           "Maximum DCII pictures",IDC_STATIC,6,57,81,10
-    RTEXT           "Maximum threads",IDC_MAXIMUM_THUMBNAIL_THREADS_CAPTION,
-                    6,97,81,10
+    LTEXT           "These are the maximum pictures TSReader needs to decode to create a complete picture from a stream. If too low, the thumbnail will contain artifacts and too big means a longer wait for a picture.",
+                    IDC_STATIC,4,38,211,26
+    RTEXT           "Maximum MPEG-2 pictures",IDC_STATIC,7,69,86,8
+    RTEXT           "Maximum DCII pictures",IDC_STATIC,6,83,86,10
     RTEXT           "Maximum H264 pictures",
-                    IDC_MAXIMUM_H264_PICTURES_CAPTION,6,71,81,10
-    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,6,91,208,1
+                    IDC_MAXIMUM_H264_PICTURES_CAPTION,6,97,86,10
+    RTEXT           "Maximum H265 pictures",
+                    IDC_MAXIMUM_H265_PICTURES_CAPTION,6,112,86,10
+    LTEXT           "Set value to zero in order to disable decoding for the stream type",
+                    IDC_STATIC,143,73,72,34
+    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,6,131,208,1
+    RTEXT           "Maximum threads",IDC_MAXIMUM_THUMBNAIL_THREADS_CAPTION,
+                    6,138,86,8
     CTEXT           "This value sets the number of ES that can be parsed by TSReader simultaneously. If you see Continuity Errors or the Input Buffer display red during thumbnail generation, lower this value as the number of threads are probably overloading the CPU.",
-                    IDC_STATIC,6,111,210,33
+                    IDC_STATIC,4,151,211,34
 END
 #endif
 
@@ -2047,17 +2539,20 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_ARCHIVE_WAIT_EPG$(PRO) DIALOGEX 0, 0, 183, 46
+IDD_ARCHIVE_WAIT_EPG$(PRO) DIALOGEX 0, 0, 183, 94
 #else
-IDD_ARCHIVE_WAIT_EPG DIALOGEX 0, 0, 183, 46
+IDD_ARCHIVE_WAIT_EPG DIALOGEX 0, 0, 183, 94
 #endif
-STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_TOOLWINDOW
 CAPTION "Waiting for EPG data"
 FONT 8, "MS Sans Serif", 0, 0, 0x1
 BEGIN
     LTEXT           "One or more channels need local EPG data and this currently isn't available. Please wait while the EPG data trickles in...",
-                    IDC_STATIC,13,8,157,24
+                    IDC_STATIC,13,8,157,26
+    LTEXT           "If EPG data doesn't arrive within 60 seconds or Cancel is clicked, the channels without EPG will be switched to 30 minute recordings.",
+                    IDC_STATIC,13,38,157,27
+    PUSHBUTTON      "Cancel",IDCANCEL,66,74,50,14
 END
 #endif
 
@@ -2190,40 +2685,66 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_FORWARD_SETTINGS$(PRO) DIALOG DISCARDABLE  0, 0, 209, 95
+IDD_FORWARD_SETTINGS$(PRO) DIALOG DISCARDABLE  0, 0, 252, 274
 #else
-IDD_FORWARD_SETTINGS DIALOG DISCARDABLE  0, 0, 209, 95
+IDD_FORWARD_SETTINGS DIALOG DISCARDABLE  0, 0, 252, 274
 #endif
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Forwarder Module Settings"
 FONT 8, "MS Sans Serif"
 BEGIN
     CONTROL         "188 byte",IDC_FWD_188,"Button",BS_AUTORADIOBUTTON | 
-                    WS_GROUP,88,6,41,8
+                    WS_GROUP,104,16,41,8
     CONTROL         "188 byte + 16 byte zero",IDC_FWD_188_16,"Button",
-                    BS_AUTORADIOBUTTON,88,16,89,8
+                    BS_AUTORADIOBUTTON,104,26,89,8
     CONTROL         "204 byte DVB-S Reed-Solomon",IDC_FWD_204,"Button",
-                    BS_AUTORADIOBUTTON,88,25,115,8
+                    BS_AUTORADIOBUTTON,104,36,112,8
     CONTROL         "Enabled",IDC_FWD_SYNC_INVERT,"Button",BS_AUTOCHECKBOX | 
-                    WS_TABSTOP,88,39,72,8
+                    WS_GROUP | WS_TABSTOP,104,49,72,8
     CONTROL         "Enabled",IDC_FWD_SYNC_RANDOMIZER,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,88,50,72,8
+                    BS_AUTOCHECKBOX | WS_TABSTOP,104,60,72,8
     CONTROL         "Enabled",IDC_FWD_SYNC_INTERLEAVER,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,88,60,72,8
-    DEFPUSHBUTTON   "OK",IDOK,100,76,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,153,76,50,14
-    RTEXT           "Packet Length",IDC_STATIC,3,6,76,8
-    RTEXT           "DVB Sync Inversion",IDC_STATIC,3,38,76,8
-    RTEXT           "DVB-S Randomiser",IDC_STATIC,3,49,76,8
-    RTEXT           "DVB-S Interleaver",IDC_STATIC,3,60,76,8
+                    BS_AUTOCHECKBOX | WS_TABSTOP,104,70,72,8
+    LISTBOX         IDC_FWD_PID_LIST,35,113,47,61,LBS_NOINTEGRALHEIGHT | 
+                    WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Add",IDC_FWD_PID_ADD,96,117,28,15
+    PUSHBUTTON      "Del",IDC_FWD_PID_DELETE,96,133,28,15
+    EDITTEXT        IDC_FWD_PID,175,126,36,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "Clear",IDC_FWD_PID_CLEAR,96,157,28,15
+    PUSHBUTTON      "Load...",IDC_FWD_PID_LOAD,130,157,28,15
+    PUSHBUTTON      "Save...",IDC_FWD_PID_SAVE,164,157,28,15
+    CONTROL         "Inverse selection (PIDs not listed replaced)",
+                    IDC_FWD_PID_INVERSE,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,89,176,152,8
+    CONTROL         "Enabled",IDC_FWD_STUFFING,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,35,235,45,9
+    EDITTEXT        IDC_FWD_STUFFING_RATE,147,233,52,12,ES_AUTOHSCROLL | 
+                    ES_NUMBER
+    DEFPUSHBUTTON   "OK",IDOK,142,255,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,196,255,50,14
+    RTEXT           "Output Packet Length",IDC_STATIC,21,14,76,8
+    RTEXT           "DVB Sync Inversion",IDC_STATIC,21,48,76,8
+    RTEXT           "DVB-S Randomiser",IDC_STATIC,21,59,76,8
+    RTEXT           "DVB-S Interleaver",IDC_STATIC,21,69,76,8
+    GROUPBOX        "Transport Stream Format",IDC_STATIC,3,1,244,85
+    GROUPBOX        "PID Removal",IDC_STATIC,3,89,244,99
+    LTEXT           "The following PIDs are replaced with NULL packets before forwarding",
+                    IDC_STATIC,10,99,227,9
+    LTEXT           "Filter PID",IDC_STATIC,133,128,32,8
+    GROUPBOX        "NULL Packet Stuffing",IDC_STATIC,4,193,244,57
+    LTEXT           "Inserts NULL packets into the output stream to set the output mux rate. This is useful when TSReader is processing a variable rate MPEG-2 transport stream.",
+                    IDC_STATIC,10,203,226,25
+    LTEXT           "Stream stuffed to",IDC_STATIC,89,235,54,8
+    LTEXT           "bps",IDC_STATIC,204,235,20,8
+    GROUPBOX        "",IDC_STATIC,89,109,138,43
 END
 #endif
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_CC_MASK_STREAMS$(PRO) DIALOG DISCARDABLE  0, 0, 141, 130
+IDD_CC_MASK_STREAMS$(PRO) DIALOG DISCARDABLE  0, 0, 145, 180
 #else
-IDD_CC_MASK_STREAMS DIALOG DISCARDABLE  0, 0, 141, 130
+IDD_CC_MASK_STREAMS DIALOG DISCARDABLE  0, 0, 145, 180
 #endif
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Mask CC Streams"
@@ -2241,8 +2762,15 @@ BEGIN
                     WS_TABSTOP,8,78,136,8
     CONTROL         "System 321/33f",IDC_CC_MASK_6,"Button",BS_AUTOCHECKBOX | 
                     WS_TABSTOP,8,88,135,8
-    DEFPUSHBUTTON   "OK",IDOK,21,106,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,75,106,50,14
+    CONTROL         "SCTE-21",IDC_CC_MASK_7,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,8,97,135,8
+    CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,7,112,129,1
+    LTEXT           "Some caption formats allow XDS on the odd field - if you want XDS decoding from either field, enable this option.",
+                    IDC_STATIC,5,116,136,26
+    CONTROL         "XDS decoded from both fields",IDC_CC_XDS_BOTH_FIELDS,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,144,122,9
+    DEFPUSHBUTTON   "OK",IDOK,36,159,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,90,159,50,14
     LTEXT           "If the user data contains multiple caption streams, use the checkboxes below to mask out the streams you do not want to process",
                     IDC_STATIC,5,2,130,33
 END
@@ -2250,22 +2778,49 @@ END
 
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
-IDD_CC_DUMP_STREAMS_HOOK$(PRO) DIALOG DISCARDABLE  0, 0, 279, 73
+IDD_CC_DUMP_STREAMS_HOOK$(PRO) DIALOG DISCARDABLE  0, 0, 279, 170
 #else
-IDD_CC_DUMP_STREAMS_HOOK DIALOG DISCARDABLE  0, 0, 279, 73
+IDD_CC_DUMP_STREAMS_HOOK DIALOG DISCARDABLE  0, 0, 279, 170
 #endif
 STYLE WS_CHILD | WS_CLIPSIBLINGS
 FONT 8, "MS Sans Serif"
 BEGIN
+    GROUPBOX        "Dump Options",IDC_STATIC,5,6,128,62
     CONTROL         "Raw User Data",IDC_CC_DUMP_RAW_USER,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,16,18,64,8
     CONTROL         "Dump EIA-608 Data",IDC_CC_DUMP_EIA_608,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,16,29,88,8
-    CONTROL         "Dump EIA-708 Data",IDC_CC_DUMP_EIA_708,"Button",
+    CONTROL         "Dump CEA-708 Data",IDC_CC_DUMP_CEA_708,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,16,40,88,8
+    CONTROL         "Dump PTS/DTS",IDC_CC_DUMP_PTS_DTS,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,16,51,88,8
+    GROUPBOX        "Raw Log Options",IDC_STATIC,145,6,128,62
+    CONTROL         "All user data",IDC_CC_RAW_USER,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,154,18,88,8
+    CONTROL         "EIA-608 odd field",IDC_CC_RAW_608_ODD,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,154,29,88,8
+    CONTROL         "EIA-608 even field",IDC_CC_RAW_608_EVEN,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,154,40,88,8
+    CONTROL         "CEA-708",IDC_CC_RAW_708,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,154,51,88,8
+    GROUPBOX        "EIA-608 Text Files",IDC_STATIC,5,71,128,62
+    CONTROL         "CC1",IDC_CC_TEXT_CC1,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,16,83,40,8
+    CONTROL         "CC2",IDC_CC_TEXT_CC2,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,16,92,40,8
+    CONTROL         "CC3",IDC_CC_TEXT_CC3,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,16,102,40,8
+    CONTROL         "CC4",IDC_CC_TEXT_CC4,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,16,112,40,8
+    GROUPBOX        "CEA-708 Text Files",IDC_STATIC,145,71,128,62
+    CONTROL         "Enabled",IDC_CC_TEXT_708,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,155,82,50,8
+    CONTROL         "ASCII",IDC_CC_TEXT_708_ASCII,"Button",
+                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,157,94,50,8
+    CONTROL         "UTF8",IDC_CC_TEXT_708_UTF8,"Button",
+                    BS_AUTORADIOBUTTON,157,103,50,8
     LTEXT           "WARNING - no options selected - nothing will be logged",
-                    IDC_CC_DUMP_WARNING,4,55,178,8
-    LTEXT           "Dump Options",IDC_STATIC,3,2,54,8
+                    IDC_CC_DUMP_WARNING,51,154,178,8,WS_GROUP
 END
 #endif
 
@@ -2373,6 +2928,7 @@ IDI_SI_PMT              ICON    DISCARDABLE     "si_pmt.ico"
 IDI_SI_SDT              ICON    DISCARDABLE     "si_sdt.ico"
 IDI_SI_USER_ES          ICON    DISCARDABLE     "si_user.ico"
 IDI_SI_AUDIO_ES         ICON    DISCARDABLE     "si_audio_es.ico"
+IDI_SI_SCTE35           ICON    DISCARDABLE     "si_scte35.ico"
 IDI_SI_BASE             ICON    DISCARDABLE     "si_base.ico"
 IDI_SI_BASE2            ICON    DISCARDABLE     "si_base2.ico"
 IDI_SI_IP               ICON    DISCARDABLE     "si_ip.ico"
@@ -2691,9 +3247,9 @@ BEGIN
     IDD_CONTROL_SERVER, DIALOG
     BEGIN
         LEFTMARGIN, 7
-        RIGHTMARGIN, 134
+        RIGHTMARGIN, 152
         TOPMARGIN, 7
-        BOTTOMMARGIN, 64
+        BOTTOMMARGIN, 82
     END
 
     IDD_PID_LIST, DIALOG
@@ -3060,8 +3616,8 @@ VS_VERSION_INFO$(STANDARD_ICON) VERSIONINFO
 #else
 VS_VERSION_INFO VERSIONINFO
 #endif
- FILEVERSION 2,8,53,6
- PRODUCTVERSION 2,8,53,6
+ FILEVERSION 2,8,58,0
+ PRODUCTVERSION 2,8,58,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -3078,15 +3634,15 @@ BEGIN
         BEGIN
             VALUE "Comments", "\0"
             VALUE "CompanyName", "COOLSTF.com Inc.\0"
-            VALUE "FileDescription", "TSReader\0"
-            VALUE "FileVersion", "2.8.53h-memorial\0"
+            VALUE "FileDescription", "TSReader CE\0"
+            VALUE "FileVersion", "2.8.58\0"
             VALUE "InternalName", "TSReader\0"
-            VALUE "LegalCopyright", "Copyright ï¿½ 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
+            VALUE "LegalCopyright", "Copyright © 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
             VALUE "LegalTrademarks", "\0"
             VALUE "OriginalFilename", "TSReader.exe\0"
             VALUE "PrivateBuild", "\0"
-            VALUE "ProductName", "TSReaderPro\0"
-            VALUE "ProductVersion", "2.8.53h-memorial\0"
+            VALUE "ProductName", "TSReader CE\0"
+            VALUE "ProductVersion", "2.8.58\0"
             VALUE "SpecialBuild", "\0"
         END
     END
@@ -3103,8 +3659,8 @@ VS_VERSION_INFO$(ATSC_ICON) VERSIONINFO
 #else
 VS_VERSION_INFO VERSIONINFO
 #endif
- FILEVERSION 2,8,53,6
- PRODUCTVERSION 2,8,53,6
+ FILEVERSION 2,8,58,0
+ PRODUCTVERSION 2,8,58,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -3122,14 +3678,14 @@ BEGIN
             VALUE "Comments", "\0"
             VALUE "CompanyName", "COOLSTF.com Inc.\0"
             VALUE "FileDescription", "DTVSentinel\0"
-            VALUE "FileVersion", "2.8.53h-memorial\0"
+            VALUE "FileVersion", "2.8.58\0"
             VALUE "InternalName", "TSReader\0"
-            VALUE "LegalCopyright", "Copyright ï¿½ 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
+            VALUE "LegalCopyright", "Copyright © 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
             VALUE "LegalTrademarks", "\0"
             VALUE "OriginalFilename", "DTVSentinel.exe\0"
             VALUE "PrivateBuild", "\0"
             VALUE "ProductName", "COOLSTF.com DTVSentinel\0"
-            VALUE "ProductVersion", "2.8.53h-memorial\0"
+            VALUE "ProductVersion", "2.8.58\0"
             VALUE "SpecialBuild", "\0"
         END
     END
@@ -3161,6 +3717,8 @@ BEGIN
         MENUITEM "DiSEqC Positioner...",        ID_FILE_DISEQCPOSITIONER
         MENUITEM SEPARATOR
         MENUITEM "Restart Source...\tAlt+R",    ID_FILE_RESTART_SOURCE
+        MENUITEM "Next Mux...\tAlt++",          ID_FILE_NEXT_MUX
+        MENUITEM "Previous Mux...\tAlt+-",      ID_FILE_PREVIOUS_MUX
         MENUITEM "Select Source...",            ID_FILE_SELECTSOURCE
         MENUITEM "Stop Source",                 ID_FILE_STOPSOURCE
         MENUITEM SEPARATOR
@@ -3168,12 +3726,16 @@ BEGIN
                                                 ID_FILE_DEFINEMANUALCHANNELS
         MENUITEM "Load manual channels...",     ID_FILE_LOADMANUALCHANNELS
         MENUITEM "Load PID list...",            ID_FILE_LOADPIDLIST
+        MENUITEM "Run Control Server script...\tCtrl+S", 
+                                                ID_FILE_RUNCONTROLSERVERSCRIPT
         MENUITEM "Save manual channels...",     ID_FILE_SAVEMANUALCHANNELS
         MENUITEM SEPARATOR
         POPUP "Import Satellite Lists"
         BEGIN
             MENUITEM "Import CSV...",               ID_FILE_IMPORTSATELLITELISTS_IMPORTCSV
 
+            MENUITEM "Import SatcoDX ""All Transponders"" CSV", 
+                                                    ID_FILE_IMPORT_SATCODX
             MENUITEM "Import SDX...",               ID_FILE_IMPORTSATELLITELISTS_IMPORTSDX
 
         END
@@ -3187,10 +3749,15 @@ BEGIN
         MENUITEM "GPS/Signal Export...",        ID_EXPORT_GPSSIGNALEXPORT
         MENUITEM "HTML Export...\tCtrl+H",      IDC_SI_PARSER_EXPORT
         MENUITEM "HTML Export via NIT...",      IDC_SI_PARSER_EXPORT_NIT
+        MENUITEM "Log continuity/TEI...",       ID_EXPORT_LOGCCTEI
+        MENUITEM "Log SCTE 35...",              ID_EXPORT_LOGSCTE35
+        MENUITEM "Log TSBitCounter data",       ID_EXPORT_LOGTSBITCOUNTER
+        MENUITEM "Log Video/Audio timing...",   ID_EXPORT_LOGTIMING
         MENUITEM "XML Export...",               IDC_SI_PARSER_EXPORT_EIT
         MENUITEM "XMLTV Export...",             ID_EXPORT_XMLTVEXPORT
         MENUITEM SEPARATOR
         MENUITEM "Save All EPG data...",        ID_EXPORT_SAVEEPGDATA
+        MENUITEM "Save graph as PNG...",        ID_EXPORT_SAVEGRAPHASPNG
         MENUITEM "Save thumbnails...",          ID_EXPORT_SAVETHUMBNAILS
         MENUITEM "Save all thumbnails...",      ID_EXPORT_SAVEALLTHUMBNAILS
     END
@@ -3214,6 +3781,8 @@ BEGIN
 
             MENUITEM "Mux usage line...",           ID_VIEW_MUXUSAGELINECHART
 
+            MENUITEM "Mux last second line...",     ID_VIEW_CHART_MUXLASTSECOND
+
             MENUITEM SEPARATOR
             MENUITEM "Program usage stacked bar...", 
                                                     ID_VIEW_CHART_PROGRAMUSAGESTACKEDBARCHART
@@ -3229,6 +3798,10 @@ BEGIN
                 MENUITEM "Real-time Charting",          ID_SETTINGS_REALTIMECHARTING
 
                 MENUITEM "Refresh Rate...",             ID_VIEW_CHART_SETTINGS_REFRESHRATE
+
+                MENUITEM "Non-modal Charts",            ID_VIEW_CHART_SETTINGS_NONMODALCHARTS
+
+                MENUITEM "Program Usage Video First",   ID_VIEW_CHART_SETTINGS_PROGRAMUSAGEVIDEOFIRST
 
                 MENUITEM "Save Chart Data...",          ID_VIEW_CHART_SETTINGS_SAVECHARTDATA
 
@@ -3283,21 +3856,35 @@ BEGIN
             MENUITEM SEPARATOR
             MENUITEM "Video composition...",        ID_VIEW_CHART_VIDEOCOMPOSITIONCHART
 
+            MENUITEM "Video/audio timing...",       ID_VIEW_CHART_VIDEOAUDIOTIMING
+
         END
         MENUITEM "Descriptor Usage...",         ID_VIEW_DESCRIPTORUSAGE
         MENUITEM "EPG Grid...\tAlt+E",          ID_VIEW_SHOWEPGGRID
         MENUITEM "MDI Index...",                ID_VIEW_MDIINDEX
+        MENUITEM "Missing PIDs...",             ID_VIEW_MISSINGPIDS
+        MENUITEM "Nielsen Codes...",            ID_VIEW_NIELSENCODES
+        MENUITEM "PID Graphic...",              ID_VIEW_PIDGRAPHIC
         MENUITEM "PID List...\tAlt+P",          ID_HELP_SHOWPIDLIST
-        POPUP "PMT Tree"
+        MENUITEM SEPARATOR
+        MENUITEM "Find...\tCtrl+F",             ID_FILE_FIND
+        MENUITEM "Find next\tF3",               ID_FILE_FIND_NEXT
+        MENUITEM SEPARATOR
+        MENUITEM "Live Mosaic...\tCtrl+M",      ID_VIEW_LIVEMOSAIC
+        POPUP "PMT && CAT Trees"
         BEGIN
-            MENUITEM "Expand all PMTs\tAlt+X",      ID_VIEW_PMTTREE_EXPANDALLPMTS
+            MENUITEM "Expand all\tAlt+X",           ID_VIEW_PMTTREE_EXPANDALLPMTS
 
-            MENUITEM "Collapse all PMTs\tAlt+C",    ID_VIEW_PMTTREE_CONTRACTALLPMTS
+            MENUITEM "Collapse all\tAlt+C",         ID_VIEW_PMTTREE_CONTRACTALLPMTS
 
         END
+        MENUITEM "Refresh Thumbnails Now\tF5",  ID_SETTINGS_THUMBNAILTHREAD_REFRESHNOW
+        MENUITEM "SCTE-104 Messages...",        ID_VIEW_SCTE104MESSAGES
         MENUITEM "Stream Monitor...\tAlt+S",    ID_VIEW_STREAMMONITOR
         MENUITEM "Table List...\tAlt+L",        ID_VIEW_TABLELIST
-        MENUITEM "Video Mosaic...\tCtrl+M",     ID_VIEW_VIDEOMOSAIC
+        MENUITEM "User Data...",                ID_VIEW_USERDATA
+        MENUITEM "Video Mosaic...",             ID_VIEW_VIDEOMOSAIC
+        MENUITEM "Video Start Codes...",        ID_VIEW_VIDEOSTARTCODES
     END
     POPUP "Record"
     BEGIN
@@ -3315,6 +3902,8 @@ BEGIN
     END
     POPUP "Playback"
     BEGIN
+        MENUITEM "FFPlay",                      ID_PLAYBACK_FFPLAY
+        MENUITEM "PotPlayer",                   ID_PLAYBACK_POTPLAYER
         POPUP "Roku HD1000"
         BEGIN
             MENUITEM "Play...",                     ID_PLAYBACK_ROKUHD1000
@@ -3352,9 +3941,9 @@ BEGIN
             MENUITEM "VLC14",                       ID_PLAYBACK_VLC_14
             MENUITEM "VLC15",                       ID_PLAYBACK_VLC_15
             MENUITEM "VLC16",                       ID_PLAYBACK_VLC_16
-            MENUITEM SEPARATOR
-            MENUITEM "Settings...\tAlt+V",          ID_SETTINGS_VLC
         END
+        MENUITEM SEPARATOR
+        MENUITEM "Settings...\tAlt+V",          ID_SETTINGS_VLC
     END
     POPUP "Forward"
     BEGIN
@@ -3431,6 +4020,7 @@ BEGIN
             MENUITEM "Full-size saved thumbnails",  ID_SETTINGS_THUMBNAILTHREAD_FULLSIZESAVEDTHUMBNAILS
 
             MENUITEM "Hide thumbnail icons",        ID_SETTINGS_THUMBNAILTHREAD_HIDETHUMBNAILICONS
+            MENUITEM "Show ES PID on thumbnail",    ID_VIEW_THUMBNAIL_ESPID
 
             MENUITEM "Refresh rate/Maximum pictures...", 
                                                     ID_SETTINGS_THUMBNAILTHREADPRIORITY_REFRESHRATE
@@ -3454,11 +4044,13 @@ BEGIN
 
         END
         MENUITEM SEPARATOR
+        MENUITEM "Allow PC to sleep",           ID_SETTINGS_ALLOWPCSLEEP
         MENUITEM "Auto restart...",             ID_SETTINGS_AUTORESTART
-        MENUITEM "Auto Expand PMTs",            ID_SETTINGS_AUTOEXPANDPMTS
+        MENUITEM "Auto Expand PMTs && CATs",    ID_SETTINGS_AUTOEXPANDPMTS
         MENUITEM "Auto Expand IPs",             ID_SETTINGS_AUTOEXPANDIPS
         MENUITEM "Buffer Sizes...",             ID_SETTINGS_BUFFERSIZES
         MENUITEM "CA Settings...",              ID_SETTINGS_PLUGINSETTINGS
+        MENUITEM "Character Set Options...",    ID_SETTINGS_CHARSETOPTIONS
         MENUITEM "Control Server Settings...",  ID_SETTINGS_CONTROLSERVERSETTINGS
 
         MENUITEM "Count Continuity Errors",     ID_SETTINGS_COUNTCONTINUITYERRORS
@@ -3474,6 +4066,7 @@ BEGIN
 
         END
         MENUITEM "Decimal PIDs",                ID_SETTINGS_DECIMALPIDS
+        MENUITEM "Discard TEI packets",         ID_SETTINGS_DISCARDTEIPACKETS
         MENUITEM "EIT Language...",             ID_SETTINGS_EITLANGUAGE
         MENUITEM "EIT Server...",               ID_SETTINGS_EITSERVER
         MENUITEM "Email Settings...",           ID_SETTINGS_EMAILSETTINGS
@@ -3482,22 +4075,19 @@ BEGIN
 
         MENUITEM "Keep special XML characters", ID_SETTINGS_KEEPSPECIALXMLCHARACTERS
 
-        MENUITEM "Keep past EIT data",          ID_SETTINGS_KEEPPASTEITDATA
-        MENUITEM "Ignore Table CRC Errors",     ID_SETTINGS_IGNORETABLECRCERRORS
-
-        MENUITEM "Ignore DCII PMT ch. 80",      ID_SETTINGS_IGNOREDCIIPMTCH80
-
-        MENUITEM "Ignore DVB EIT and SDT",      ID_SETTINGS_IGNOREEIT
-        MENUITEM "Ignore PMTs above ch. 65500", ID_SETTINGS_IGNOREPMTSABOVECH65500
-
         MENUITEM "IP/DVB Settings...",          ID_SETTINGS_IPDVBSETTINGS
-        MENUITEM "Plain CA descriptor decoding", 
-                                                ID_SETTINGS_PLAINCADESCRIPTORDECODING
-
-        MENUITEM "SDT only for current mux",    ID_SETTINGS_SDTONLYFORCURRENTMUX
-
+        MENUITEM "Parser Options...",           ID_SETTINGS_PARSEROPTIONS
+        MENUITEM "Scale CC/TEI counters",       ID_SETTINGS_SCALECCTEICOUNTERS
+        MENUITEM "TSBitCounter Settings...",    ID_SETTINGS_TSBITCOUNTER
+        MENUITEM "Select all audio streams",    ID_SETTINGS_SELECTALLAUDIOSTREAMS
         MENUITEM "Serial Receiver Control...",  ID_SETTINGS_SERIALRECEVIERCONTROL
 
+        POPUP "Special TS Modes"
+        BEGIN
+            MENUITEM "QPSK-R Mode",                 ID_SETTINGS_QPSKRMODE
+            MENUITEM "T2-MI Mode",                  ID_SETTINGS_T2MIMODE
+        END
+        MENUITEM "Show memorial at startup",    ID_SETTINGS_SHOWMEMORIAL
         MENUITEM "Show non-video PCR icons",    ID_SETTINGS_SHOWNONVIDEOPCRICONS
 
         MENUITEM "Split Record Filenames...",   ID_SETTINGS_SPLITRECORDFILENAMES
@@ -3790,6 +4380,7 @@ BEGIN
             MENUITEM "Full-size saved thumbnails",  ID_SETTINGS_THUMBNAILTHREAD_FULLSIZESAVEDTHUMBNAILS
 
             MENUITEM "Hide thumbnail icons",        ID_SETTINGS_THUMBNAILTHREAD_HIDETHUMBNAILICONS
+            MENUITEM "Show ES PID on thumbnail",    ID_VIEW_THUMBNAIL_ESPID
 
             MENUITEM "Refresh rate/Maximum pictures...", 
                                                     ID_SETTINGS_THUMBNAILTHREADPRIORITY_REFRESHRATE
@@ -3839,6 +4430,7 @@ BEGIN
 
         MENUITEM "Ignore PMTs above ch. 65500", ID_SETTINGS_IGNOREPMTSABOVECH65500
 
+        MENUITEM "Show memorial at startup",    ID_SETTINGS_SHOWMEMORIAL
         MENUITEM "Show non-video PCR icons",    ID_SETTINGS_SHOWNONVIDEOPCRICONS
 
         MENUITEM "Split Record Filenames...",   ID_SETTINGS_SPLITRECORDFILENAMES
@@ -3876,6 +4468,9 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Create Desktop Shortcut",     ID_FILE_CREATEDESKTOPSHORTCUT
 
+        MENUITEM SEPARATOR
+        MENUITEM "Import Profiles...",          ID_FILE_IMPORT_PROFILES
+        MENUITEM "Export Profiles...",          ID_FILE_EXPORT_PROFILES
         MENUITEM SEPARATOR
         MENUITEM "Exit",                        ID_FILE_EXIT
     END
@@ -3930,6 +4525,8 @@ BEGIN
         MENUITEM "Create Desktop Shortcut",     ID_FILE_CREATEDESKTOPSHORTCUT
 
         MENUITEM "Launch Profile",              ID_FILE_LAUNCHPROFILE
+        MENUITEM "Launch Profile without Command Line", 
+                                                ID_FILE_LAUNCHPROFILE_NO_COMMAND_LINE
         MENUITEM SEPARATOR
         MENUITEM "Copy",                        IDC_EDIT_COPY
         MENUITEM "Delete",                      ID_FILE_DELETE
@@ -4027,12 +4624,42 @@ BEGIN
     END
 END
 
+IDR_CUE_POPUP MENU DISCARDABLE 
+BEGIN
+    POPUP "IDR_CUE_POPUP"
+    BEGIN
+        MENUITEM "Ignore NULL CUE Messages",    ID_IDRCUEPOPUP_IGNORENULLCUEMESSAGES
+    END
+END
+
 IDR_ES_POPUP MENU DISCARDABLE 
 BEGIN
     POPUP "IDR_ES_POPUP"
     BEGIN
         MENUITEM "Remove ES Blacklist",         ID_IDRESPOPUP_REMOVEESBLACKLIST
 
+        MENUITEM "Nielsen Codes from this ES...", ID_IDRESPOPUP_NIELSENCODES
+    END
+END
+
+IDR_ENABLE_DECODER_POPUP MENU DISCARDABLE 
+BEGIN
+    POPUP "IDR_ENABLE_DECODER_POPUP"
+    BEGIN
+        MENUITEM "Enable Decoder",              ID_THUMBNAIL_ENABLEDECODER
+    END
+END
+
+IDR_REFRESH_DECODER_POPUP MENU DISCARDABLE 
+BEGIN
+    POPUP "IDR_REFRESH_DECODER_POPUP"
+    BEGIN
+        MENUITEM "Set thumbnail refresh rate...", ID_THUMBNAIL_REFRESHRATE
+        MENUITEM "Refresh thumbnails now\tF5",  ID_THUMBNAIL_REFRESHNOW
+        MENUITEM SEPARATOR
+        MENUITEM "Small thumbnails",            ID_THUMBNAIL_SMALL
+        MENUITEM "Normal thumbnails",           ID_THUMBNAIL_NORMAL
+        MENUITEM "Large thumbnails",            ID_THUMBNAIL_LARGE
     END
 END
 
@@ -4058,10 +4685,12 @@ IDB_ATSC_RC             BITMAP  DISCARDABLE     "atsc_rc.bmp"
 IDB_AUD_MPEG            BITMAP  DISCARDABLE     "aud_mpeg.bmp"
 IDB_AUD_AC3             BITMAP  DISCARDABLE     "aud_ac3.bmp"
 IDB_ASPECT_AFD          BITMAP  DISCARDABLE     "aspect_a.bmp"
+IDB_VBI_CUE             BITMAP  DISCARDABLE     "vbi_cue.bmp"
 IDB_PROFILE_TOOLBAR     BITMAP  DISCARDABLE     "profile_.bmp"
 IDB_VID_MPEG2           BITMAP  DISCARDABLE     "vid_mp2.bmp"
 IDB_VID_MPEG4           BITMAP  DISCARDABLE     "vid_mpg4.bmp"
 IDB_VID_H264            BITMAP  DISCARDABLE     "vid_h264.bmp"
+IDB_VID_H265            BITMAP  DISCARDABLE     "vid_h265.bmp"
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
 IDB_VID_VC1$(PRO)       BITMAP  DISCARDABLE     "vid_vc1.bmp"
@@ -4070,6 +4699,7 @@ IDB_VID_VC1             BITMAP  DISCARDABLE     "vid_vc1.bmp"
 #endif
 #endif
 IDB_BVID_H264           BITMAP  DISCARDABLE     "bvid_h26.bmp"
+IDB_BVID_H265           BITMAP  DISCARDABLE     "bvid_h265.bmp"
 IDB_BVID_MPEG2          BITMAP  DISCARDABLE     "bvid_mp2.bmp"
 IDB_BVID_MPEG4          BITMAP  DISCARDABLE     "bvid_mp4.bmp"
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
@@ -4115,24 +4745,32 @@ BEGIN
     "D",            ID_RECORD_RECORDPROGRAMTODVHS, VIRTKEY, CONTROL, 
                                                     NOINVERT
     "E",            ID_VIEW_SHOWEPGGRID,    VIRTKEY, ALT, NOINVERT
+    "F",            ID_FILE_FIND,           VIRTKEY, CONTROL, NOINVERT
     "H",            IDC_SI_PARSER_EXPORT,   VIRTKEY, CONTROL, NOINVERT
     "I",            IDC_SI_PARSER_IP_DVB_MODE, VIRTKEY, ALT, NOINVERT
     "L",            ID_VIEW_TABLELIST,      VIRTKEY, ALT, NOINVERT
-    "M",            ID_VIEW_VIDEOMOSAIC,    VIRTKEY, CONTROL, NOINVERT
+    "M",            ID_VIEW_LIVEMOSAIC,     VIRTKEY, CONTROL, NOINVERT
     "M",            ID_FILE_DEFINEMANUALCHANNELS, VIRTKEY, ALT, NOINVERT
+    "N",            ID_PLAYBACK_VLC_1,      VIRTKEY, CONTROL, NOINVERT
+    "N",            ID_PLAYBACK_VLC_2,      VIRTKEY, SHIFT, CONTROL, NOINVERT
     "P",            IDC_SI_PARSER_RECORD_PID, VIRTKEY, CONTROL, NOINVERT
     "P",            ID_HELP_SHOWPIDLIST,    VIRTKEY, ALT, NOINVERT
     "R",            IDC_SI_PARSER_RECORD,   VIRTKEY, CONTROL, NOINVERT
     "R",            ID_FILE_RESTART_SOURCE, VIRTKEY, ALT, NOINVERT
+    "S",            ID_FILE_RUNCONTROLSERVERSCRIPT, VIRTKEY, CONTROL, 
+                                                    NOINVERT
     "S",            ID_VIEW_STREAMMONITOR,  VIRTKEY, ALT, NOINVERT
     "T",            ID_RECORD_RECORDTABLES, VIRTKEY, CONTROL, NOINVERT
     "V",            ID_RECORD_RECORDALLPROGRAMS, VIRTKEY, CONTROL, NOINVERT
     "V",            ID_SETTINGS_VLC,        VIRTKEY, ALT, NOINVERT
+    VK_ADD,         ID_FILE_NEXT_MUX,       VIRTKEY, ALT, NOINVERT
     VK_ESCAPE,      ID_FILE_EXIT,           VIRTKEY, NOINVERT
     VK_F1,          IDC_SUPPORT,            VIRTKEY, NOINVERT
+    VK_F3,          ID_FILE_FIND_NEXT,      VIRTKEY, NOINVERT
     VK_F5,          ID_SETTINGS_THUMBNAILTHREAD_REFRESHNOW, VIRTKEY, 
                                                     NOINVERT
     VK_F6,          ID_HELP_RESETALL,       VIRTKEY, NOINVERT
+    VK_SUBTRACT,    ID_FILE_PREVIOUS_MUX,   VIRTKEY, ALT, NOINVERT
     "X",            ID_VIEW_PMTTREE_EXPANDALLPMTS, VIRTKEY, ALT, NOINVERT
 END
 #endif

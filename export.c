@@ -4,14 +4,33 @@
 #include <math.h>
 
 #include "TSReader.h"
+#include "scte35.h"
+#include "es_parse.h"
 #include "bcdmux.h"
 #include "util.h"
 #include "formatter.h"
 #include "resource.h"
+#include "epg_257.h"
+#include "charset_257.h"
+#include "switches_257.h"
+#include "network_257.h"
+double GetBlackPercentage(int nPMTIndex, int nES);
 
 extern PVARIABLES v;
 extern char gszAppName[];
 extern TSIDASSIGNMENTS tsid[];
+
+// The version number of a table that wasn't received is not known
+static char * VersionText(int nVersion)
+{
+	static char szText[16];
+
+	if (nVersion == -1)
+		return "n/a";
+	wsprintf(szText, "%u", nVersion);
+	return szText;
+}
+
 extern int nLayer1Rates[];
 extern int nLayer2Rates[];
 extern int nLayer3Rates[];
@@ -20,6 +39,28 @@ extern int (* GetSyncLossCount) (BOOL fReset);
 extern int (* GetRetuneCount) (BOOL fReset);
 
 #ifndef LITE
+#ifndef LITE
+static void WriteXMLRateAspectAndAFD(HANDLE hXMLFile, int nPMTIndex, int nESIndex, float fFrameRate, int aspect_ratio_idc)
+{
+	char szFrameRate[32] = {"Not defined"};
+
+	if (fFrameRate > 0.0f)
+		sprintf(szFrameRate, "%.3f", fFrameRate);
+	wsprintf(v->szSIFormatBuffer, "   <FRAME-RATE>%s</FRAME-RATE>", szFrameRate);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	wsprintf(v->szSIFormatBuffer, "   <ASPECT-RATIO>%s</ASPECT-RATIO>", GetVideoAspectRatioIDC(aspect_ratio_idc));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	sprintf(v->szSIFormatBuffer, "   <BLACK-PERCENTAGE>%.3f</BLACK-PERCENTAGE>", GetBlackPercentage(nPMTIndex, nESIndex));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	if (v->pat.pmt[nPMTIndex].es[nESIndex].nTeletextServices & VBI_SERVICE_AFD)
+	{
+		char szAFDFormat[128] = {0};
+
+		GetAFDFormat(v->pat.pmt[nPMTIndex].es[nESIndex].dwAFDData, szAFDFormat);
+		EscapeReplaceXML(szAFDFormat);
+		wsprintf(v->szSIFormatBuffer, "   <AFD-DECODE>%s</AFD-DECODE>", szAFDFormat);
+		WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	}
+}
+#endif
+
 void WriteAudioSampleXMLData(HANDLE hXMLFile, int nPMTIndex, int nESIndex)
 {
 	if (v->pat.pmt[nPMTIndex].es[nESIndex].as.nChannels)
@@ -115,6 +156,7 @@ void XMLExport__WriteESParserData(HANDLE hXMLFile, int nPMTIndex, int nESIndex)
 				wsprintf(v->szSIFormatBuffer, "   <FRAME-RATE>%s</FRAME-RATE>", szFrameRate);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				GetMPEG2ChromaFormat(pMPEG->chroma_format, szChromaFormat);
 				wsprintf(v->szSIFormatBuffer, "   <CHROMA-FORMAT>%s</CHROMA-FORMAT>", szChromaFormat);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				sprintf(v->szSIFormatBuffer, "   <BLACK-PERCENTAGE>%.3f</BLACK-PERCENTAGE>", GetBlackPercentage(nPMTIndex, nESIndex));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 
 				// See about AFD
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].nTeletextServices & VBI_SERVICE_AFD)
@@ -122,18 +164,37 @@ void XMLExport__WriteESParserData(HANDLE hXMLFile, int nPMTIndex, int nESIndex)
 					char szAFDFormat[128] = {0};
 
 					GetAFDFormat(v->pat.pmt[nPMTIndex].es[nESIndex].dwAFDData, szAFDFormat);
-					wsprintf(v->szSIFormatBuffer, "   <AFD>%s</AFD>", szAFDFormat);
-					EscapeReplaceXML(v->szSIFormatBuffer);
+					EscapeReplaceXML(szAFDFormat);
+					wsprintf(v->szSIFormatBuffer, "   <AFD-DECODE>%s</AFD-DECODE>", szAFDFormat);
 					WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				}
 			}
 			break;
 #ifndef LITE
 		case PARSE_ES_TYPE_MPEG2_AAC_AUDIO:
-			//todo
-			break;
 		case PARSE_ES_TYPE_MPEG4_AAC_AUDIO:
-			//todo
+			{
+				PPARSEDAACAUDIO pAAC = (PPARSEDAACAUDIO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
+
+				if (pAAC->stream_header != AAC_STREAM_HEADER_LATM)
+				{
+					wsprintf(v->szSIFormatBuffer, "   <ADTS-TYPE>%s</ADTS-TYPE>", (pAAC->stream_header == AAC_STREAM_HEADER_ADTS_MPEG2) ? "MPEG-2" : "MPEG-4");	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				}
+				wsprintf(v->szSIFormatBuffer, "   <PROFILE>%s</PROFILE>", GetAACHeaderProfile(pAAC));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <SAMPLE-RATE>%d</SAMPLE-RATE>", pAAC->stream_samplerate);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <CHANNELS>%s</CHANNELS>", GetAACChannelConfiguration(pAAC->stream_channels));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				WriteAudioSampleXMLData(hXMLFile, nPMTIndex, nESIndex);
+			}
+			break;
+		case PARSE_ES_TYPE_EAC3_AUDIO:
+			{
+				PPARSEDEAC3AUDIO pEAC3 = (PPARSEDEAC3AUDIO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
+
+				wsprintf(v->szSIFormatBuffer, "   <CHANNELS>%d</CHANNELS>", pEAC3->channels);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <LFE-MODE>%s</LFE-MODE>", pEAC3->lfeon ? "TRUE" : "FALSE");	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <DIALOG-NORMALIZATION>-%d dB</DIALOG-NORMALIZATION>", pEAC3->dialnorm ? pEAC3->dialnorm : 31);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <SAMPLE-RATE>%d</SAMPLE-RATE>", pEAC3->samplerate);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+			}
 			break;
 #endif LITE
 		case PARSE_ES_TYPE_MPEG_AUDIO:
@@ -224,6 +285,20 @@ void XMLExport__WriteESParserData(HANDLE hXMLFile, int nPMTIndex, int nESIndex)
 				wsprintf(v->szSIFormatBuffer, "   <PROGRESSIVE>%s</PROGRESSIVE>", szProgressive);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <HORIZONTAL-RESOLUTION>%d</HORIZONTAL-RESOLUTION>", pH264->horizontal_size_value);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <VERTICAL-RESOLUTION>%d</VERTICAL-RESOLUTION>", pH264->vertical_size_value);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				WriteXMLRateAspectAndAFD(hXMLFile, nPMTIndex, nESIndex, pH264->frame_rate, pH264->aspect_ratio_idc);
+			}
+			break;
+		case PARSE_ES_TYPE_H265_VIDEO:
+			{
+				PPARSEDH265VIDEO pH265 = (PPARSEDH265VIDEO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
+
+				wsprintf(v->szSIFormatBuffer, "   <HORIZONTAL-RESOLUTION>%d</HORIZONTAL-RESOLUTION>", pH265->horizontal_size_value);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <VERTICAL-RESOLUTION>%d</VERTICAL-RESOLUTION>", pH265->vertical_size_value);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <INTERLACED>%s</INTERLACED>", (pH265->interlaced_progressive & 2) ? "TRUE" : "FALSE");	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <PROGRESSIVE>%s</PROGRESSIVE>", (pH265->interlaced_progressive & 1) ? "TRUE" : "FALSE");	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <LUMA-BIT-DEPTH>%d</LUMA-BIT-DEPTH>", pH265->bit_depth_luma_minus8 + 8);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <CHROMA-BIT-DEPTH>%d</CHROMA-BIT-DEPTH>", pH265->bit_depth_chroma_minus8 + 8);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				WriteXMLRateAspectAndAFD(hXMLFile, nPMTIndex, nESIndex, pH265->frame_rate, pH265->aspect_ratio_idc);
 			}
 			break;
 		case PARSE_ES_TYPE_MPEG4_VIDEO:
@@ -254,6 +329,209 @@ void XMLExport__WriteESParserData(HANDLE hXMLFile, int nPMTIndex, int nESIndex)
 	}
 }
 
+// Texts of the source modules, left out when empty
+static void XMLExport_Info(HANDLE hXMLFile, char * szTag, char * szText)
+{
+	char szEscaped[1024];
+	char szLine[1200];
+	BOOL fKeep = v->fKeepSpecialXMLCharacters;
+
+	lstrcpyn(szEscaped, szText, 128);
+	v->fKeepSpecialXMLCharacters = TRUE;		// the colons too
+	EscapeReplaceXML(szEscaped);
+	v->fKeepSpecialXMLCharacters = fKeep;
+	if (szEscaped[0] == '\0')
+		return;
+	sprintf(szLine, "  <%s>%s</%s>", szTag, szEscaped, szTag);
+	WriteHTMLLine(hXMLFile, szLine);
+}
+
+// Names from the stream or a table can have characters that XML uses itself
+static char * XMLExport_Text(char * szText)
+{
+	static char szOut[2048];
+	int nOut = 0;
+
+	for (; *szText && nOut < sizeof(szOut) - 8; szText++)
+	{
+		switch (*szText)
+		{
+		case '&':	nOut += wsprintf(&szOut[nOut], "&amp;");	break;
+		case '<':	nOut += wsprintf(&szOut[nOut], "&lt;");		break;
+		case '>':	nOut += wsprintf(&szOut[nOut], "&gt;");		break;
+		default:
+			if ((BYTE)*szText >= ' ')
+				szOut[nOut++] = *szText;
+			break;
+		}
+	}
+	szOut[nOut] = '\0';
+	return szOut;
+}
+
+static void XMLExport_Number(HANDLE hXMLFile, char * szIndent, char * szTag, int nValue)
+{
+	char szLine[256];
+
+	wsprintf(szLine, "%s<%s>%d</%s>", szIndent, szTag, nValue, szTag);
+	WriteHTMLLine(hXMLFile, szLine);
+}
+
+static void XMLExport_String(HANDLE hXMLFile, char * szIndent, char * szTag, char * szText)
+{
+	char szLine[2048 + 256];
+
+	sprintf(szLine, "%s<%s>%s</%s>", szIndent, szTag, XMLExport_Text(szText), szTag);
+	WriteHTMLLine(hXMLFile, szLine);
+}
+
+static void XMLExport_Descriptors(HANDLE hXMLFile, BYTE * pDescriptors, int nLength)
+{
+	int nOffset, i;
+
+	if (pDescriptors == NULL)
+		return;
+	for (nOffset = 0; nOffset + 2 <= nLength; nOffset += pDescriptors[nOffset + 1] + 2)
+	{
+		int nDescriptorLength = min(pDescriptors[nOffset + 1], nLength - nOffset - 2);
+		char szData[256 * 5 + 1] = {0};
+		char szLine[sizeof(szData) + 32];
+
+		WriteHTMLLine(hXMLFile, "   <DESCRIPTOR>");
+		wsprintf(szLine, "    <TAG>0x%02x</TAG>", pDescriptors[nOffset]);
+		WriteHTMLLine(hXMLFile, szLine);
+		XMLExport_Number(hXMLFile, "    ", "LENGTH", nDescriptorLength);
+		for (i = 0; i < nDescriptorLength; i++)
+			wsprintf(&szData[i * 5], i + 1 < nDescriptorLength ? "0x%02x " : "0x%02x", pDescriptors[nOffset + 2 + i]);
+		if (nDescriptorLength)
+		{
+			sprintf(szLine, "    <DATA>%s</DATA>", szData);
+			WriteHTMLLine(hXMLFile, szLine);
+		}
+		WriteHTMLLine(hXMLFile, "   </DESCRIPTOR>");
+	}
+}
+
+// Cable channels of ATSC
+static void XMLExport_CVCT(HANDLE hXMLFile)
+{
+	int i, j;
+
+	WriteHTMLLine(hXMLFile, " <CVCT>");
+	XMLExport_Number(hXMLFile, "  ", "CRC-ERRORS", (int)v->nSIParserCRCs[SI_PARSER_STATS_NIT]);
+	XMLExport_String(hXMLFile, "  ", "VERSION", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_NIT]));
+	for (i = 0; i < MAX_CVCT_ENTRIES && v->cvct[i].transport_stream_id != -1; i++)
+	{
+		WriteHTMLLine(hXMLFile, "  <CVCT-ITEM>");
+		XMLExport_Number(hXMLFile, "   ", "TRANSPORT-STREAM-ID", v->cvct[i].transport_stream_id);
+		XMLExport_String(hXMLFile, "   ", "VERSION", VersionText(v->cvct[i].version_number));
+		XMLExport_Number(hXMLFile, "   ", "NUMBER-CHANNELS", v->cvct[i].num_channels_in_section);
+		for (j = 0; j < v->cvct[i].num_channels_in_section && j < MAX_CVCT_CHANNEL_ENTRIES; j++)
+		{
+			PCVCTENTRY p = &v->cvct[i].CVCTEntry[j];
+			char szServiceType[64] = {0};
+
+			FormatATSCServiceType(szServiceType, p->service_type);
+			WriteHTMLLine(hXMLFile, "   <CVCT-PROGRAM>");
+			XMLExport_String(hXMLFile, "    ", "NAME", p->szShortName);
+			if ((p->major_channel_number & 0x3f0) == 0x3f0)
+				XMLExport_Number(hXMLFile, "    ", "ONE-PART-CHANNEL-NUMBER", ((p->major_channel_number & 0x0f) << 10) + p->minor_channel_number);
+			else
+			{
+				XMLExport_Number(hXMLFile, "    ", "MAJOR-CHANNEL-NUMBER", p->major_channel_number);
+				XMLExport_Number(hXMLFile, "    ", "MINOR-CHANNEL-NUMBER", p->minor_channel_number);
+			}
+			XMLExport_Number(hXMLFile, "    ", "PROGRAM-NUMBER", p->program_number);
+			XMLExport_Number(hXMLFile, "    ", "TSID", p->channel_TSID);
+			XMLExport_Number(hXMLFile, "    ", "CARRIER-FREQUENCY", p->carrier_frequency);
+			XMLExport_Number(hXMLFile, "    ", "MODULATION-MODE", p->modulation_mode);
+			XMLExport_Number(hXMLFile, "    ", "ETM-LOCATION", p->ETM_location);
+			XMLExport_Number(hXMLFile, "    ", "ACCESS_CONTROLLED", p->access_controlled);
+			XMLExport_Number(hXMLFile, "    ", "HIDDEN", p->hidden);
+			XMLExport_Number(hXMLFile, "    ", "PATH-SELECT", p->path_select);
+			XMLExport_Number(hXMLFile, "    ", "OUT-OF-BAND", p->out_of_band);
+			XMLExport_Number(hXMLFile, "    ", "HIDE-GUIDE", p->hide_guide);
+			XMLExport_String(hXMLFile, "    ", "SERVICE-TYPE", szServiceType);
+			XMLExport_Number(hXMLFile, "    ", "SERVICE-TYPE-RAW", p->service_type);
+			XMLExport_Number(hXMLFile, "    ", "SOURCE-ID", p->source_id);
+			XMLExport_Descriptors(hXMLFile, p->pDescriptors, p->descriptors_length);
+			WriteHTMLLine(hXMLFile, "   </CVCT-PROGRAM>");
+		}
+		XMLExport_Descriptors(hXMLFile, v->cvct[i].pAdditionalDescriptors, v->cvct[i].additional_descriptors_length);
+		WriteHTMLLine(hXMLFile, "  </CVCT-ITEM>");
+	}
+	WriteHTMLLine(hXMLFile, " </CVCT>");
+}
+
+// The other tables of ATSC: what is on which PID, and the regions with their ratings
+static void XMLExport_MGTAndRRT(HANDLE hXMLFile)
+{
+	int i, j, k;
+
+	WriteHTMLLine(hXMLFile, " <MGT>");
+	for (i = 0; i < MAX_MGT_ENTRIES && v->mgt[i].nTableType != -1; i++)
+	{
+		WriteHTMLLine(hXMLFile, "  <MGT-ENTRY>");
+		XMLExport_Number(hXMLFile, "   ", "TYPE", v->mgt[i].nTableType);
+		XMLExport_Number(hXMLFile, "   ", "PID", v->mgt[i].nTablePID);
+		XMLExport_Descriptors(hXMLFile, v->mgt[i].pDescriptors, v->mgt[i].nDescriptorsLength);
+		WriteHTMLLine(hXMLFile, "  </MGT-ENTRY>");
+	}
+	XMLExport_Descriptors(hXMLFile, v->pMGTDescriptors, v->nMGTDescriptorsLength);
+	WriteHTMLLine(hXMLFile, " </MGT>");
+
+	WriteHTMLLine(hXMLFile, " <RRT>");
+	for (i = 0; i < 256; i++)
+	{
+		if (v->prrt[i] == NULL)
+			continue;
+		WriteHTMLLine(hXMLFile, "  <RRT-REGION>");
+		XMLExport_Number(hXMLFile, "   ", "REGION_NUMBER", i);
+		XMLExport_String(hXMLFile, "   ", "REGION_NAME", v->prrt[i]->szRegionName);
+		XMLExport_Number(hXMLFile, "   ", "DIMENSION-COUNT", v->prrt[i]->nDimensionsDefined);
+		for (j = 0; j < v->prrt[i]->nDimensionsDefined && j < 256; j++)
+		{
+			PRRTDIMESION p = &v->prrt[i]->rrtdimension[j];
+
+			WriteHTMLLine(hXMLFile, "   <RRT-DIMENSION>");
+			XMLExport_Number(hXMLFile, "    ", "NUMBER", j + 1);
+			XMLExport_Number(hXMLFile, "    ", "RATINGS-DEFINED", p->nRatingsDefined);
+			XMLExport_String(hXMLFile, "    ", "DIMENSION-NAME", p->szRatingDimension);
+			for (k = 0; k < p->nRatingsDefined && k < 16; k++)
+			{
+				WriteHTMLLine(hXMLFile, "    <RRT-RATING>");
+				XMLExport_Number(hXMLFile, "     ", "NUMBER", k + 1);
+				XMLExport_String(hXMLFile, "     ", "RATING", p->rrtrating[k].szRating);
+				XMLExport_String(hXMLFile, "     ", "ABBREVIATED-RATING", p->rrtrating[k].szAbbreviatedRating);
+				WriteHTMLLine(hXMLFile, "    </RRT-RATING>");
+			}
+			WriteHTMLLine(hXMLFile, "   </RRT-DIMENSION>");
+		}
+		WriteHTMLLine(hXMLFile, "  </RRT-REGION>");
+	}
+	WriteHTMLLine(hXMLFile, " </RRT>");
+}
+
+// What a video stream is, and what else is in it
+static void XMLExport_VideoType(HANDLE hXMLFile, int nStreamType, int nServices)
+{
+	static struct { int nStreamType; char * szName; } type[] = {
+		{0x01, "MPEG-1"}, {0x02, "MPEG-2"}, {0x10, "MPEG-4"}, {0x1b, "H.264"}, {0x21, "JPEG 2000"},
+		{0x24, "H.265"}, {0x32, "H.266"}, {0x80, "DCII"}, {0xea, "VC1"}};
+	static struct { int nService; char * szName; } service[] = {
+		{VBI_SERVICE_USER, "USER"}, {VBI_SERVICE_422, "CHROMA422"}, {VBI_SERVICE_CC, "CC"}, {VBI_SERVICE_ITXT, "ITXT"},
+		{VBI_SERVICE_SUB, "SUB"}, {VBI_SERVICE_TXT, "TXT"}, {VBI_SERVICE_VPS, "VPS"}, {VBI_SERVICE_WSS, "WSS"},
+		{VBI_SERVICE_DTVCC, "DTVCC"}, {VBI_SERVICE_RC, "RC"}, {VBI_SERVICE_WSS_43, "WSS43"}, {VBI_SERVICE_WSS_149, "WSS149"},
+		{VBI_SERVICE_WSS_169, "WSS169"}, {VBI_SERVICE_AFD, "AFD"}};
+	int i;
+
+	for (i = 0; i < sizeof(type) / sizeof(type[0]); i++)
+		if (type[i].nStreamType == nStreamType)
+			XMLExport_String(hXMLFile, "   ", "VIDEO-TYPE", type[i].szName);
+	for (i = 0; i < sizeof(service) / sizeof(service[0]); i++)
+		XMLExport_Number(hXMLFile, "   ", service[i].szName, (nServices & service[i].nService) != 0);
+}
+
 void XMLExport(HWND hDlg, HANDLE hXMLFile)
 {
 	int i;
@@ -269,7 +547,8 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 	UpdateMainStatusText("XML Export");
 
 	// XML header
-	WriteHTMLLine(hXMLFile, "<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>");
+	SetXMLOutputUTF8(v->fXMLUTF8);
+	WriteHTMLLine(hXMLFile, v->fXMLUTF8 ? "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>" : "<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>");
 	WriteHTMLLine(hXMLFile, "<!-- Created by TSReader from COOLSTF.com -->");
 	WriteHTMLLine(hXMLFile, "<MPEG-TABLES>");
 	WriteHTMLLine(hXMLFile, " <TSREADER>");
@@ -284,6 +563,24 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 	WriteHTMLLine(hXMLFile, "  <EDITION>STANDARD</EDITION>");
  #endif PRO
 #endif LITE
+	{
+		static struct { int nPID; char * szName; } net[] = {{0x0010, "DVB"}, {0x0ffe, "DCII"}, {0x1ffb, "ATSC"}, {SCTE65_PID, "SCTE"}};
+		char * szNetwork = "Unknown";
+		char szInfo[256];
+
+		GetSourceInfoLine(8, szInfo);		// Run Time: 000:00:00 Record: 000:00:00
+		if (strncmp(szInfo, "Run Time: ", 10) == 0)
+			XMLExport_Info(hXMLFile, "RUN-TIME", &szInfo[10]);
+		XMLExport_Info(hXMLFile, "SOURCE-MODULE", v->szSourceModuleDescription);
+		GetSourceInfoLine(3, szInfo);
+		XMLExport_Info(hXMLFile, "SOURCE-MISC-INFO", szInfo);
+		for (i = 0; i < sizeof(net) / sizeof(net[0]); i++)
+			if (net[i].nPID == v->nNetworkPID)
+				szNetwork = net[i].szName;
+		if (v->nNetworkPID == 0x0010 && v->fISDB)
+			szNetwork = "ISDB";
+		XMLExport_Info(hXMLFile, "NETWORK-TYPE", szNetwork);
+	}
 	WriteHTMLLine(hXMLFile, " </TSREADER>");
 
 	// other stuff??
@@ -294,11 +591,25 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 	wsprintf(v->szSIFormatBuffer, "  <FREQUENCY>%d</FREQUENCY>", v->ss.nFrequency); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	wsprintf(v->szSIFormatBuffer, "  <SYMBOL-RATE>%d</SYMBOL-RATE>", v->ss.nSymbolRate); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	wsprintf(v->szSIFormatBuffer, "  <POLARITY>%d</POLARITY>", v->ss.nPolarity); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	{
+		char szInfo[256];
+		char * szColon;
+
+		GetSourceInfoLine(1, szInfo);
+		if ((szColon = strstr(szInfo, ": ")) != NULL)
+			XMLExport_Info(hXMLFile, "TUNER-STRING", szColon + 2);
+		GetSourceInfoLine(2, szInfo);
+		if ((szColon = strstr(szInfo, ": ")) != NULL)
+			XMLExport_Info(hXMLFile, "SIGNAL", szColon + 2);
+		GetSourceInfoLine(3, szInfo);
+		if ((szColon = strstr(szInfo, ": ")) != NULL)
+			XMLExport_Info(hXMLFile, "SIGNAL2", szColon + 2);
+	}
 	WriteHTMLLine(hXMLFile, " </TUNED-MULTIPLEX>");
 
 	// Export the PAT
 	WriteHTMLLine(hXMLFile, " <PAT>");
-	wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->pat.nVersionNumber); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->pat.nVersionNumber)); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_PAT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	wsprintf(v->szSIFormatBuffer, "  <TRANSPORT-STREAM-ID>%d</TRANSPORT-STREAM-ID>", v->pat.nTransportStreamID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
@@ -332,7 +643,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 	WriteHTMLLine(hXMLFile, " <PMTs>");
 	wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_PMT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	wsprintf(v->szSIFormatBuffer, "  <SDT-CRC-ERRORS>%d</SDT-CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_SDT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-	wsprintf(v->szSIFormatBuffer, "  <SDT-VERSION>%d</SDT-VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_SDT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	wsprintf(v->szSIFormatBuffer, "  <SDT-VERSION>%s</SDT-VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_SDT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 	{
 		if (v->pat.pmt[nPMTIndex].nPMTPID != 0)
@@ -343,28 +654,29 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 
 				WriteHTMLLine(hXMLFile, " <CHANNEL>");
 				wsprintf(v->szSIFormatBuffer, "   <SERVICE-NUMBER>%d</SERVICE-NUMBER>", v->pat.pmt[nPMTIndex].nProgramNumber); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-				wsprintf(v->szSIFormatBuffer, "   <VERSION>%d</VERSION>", v->pat.pmt[nPMTIndex].nVersionNumber); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <VERSION>%s</VERSION>", VersionText(v->pat.pmt[nPMTIndex].nVersionNumber)); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				if (nLCN != 0)
 				{
 					{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(v->szSIFormatBuffer, "   <LCN>%s</LCN>", szLCN); } 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);			
 				}
 				wsprintf(v->szSIFormatBuffer, "   <PMT-PID>%d</PMT-PID>", v->pat.pmt[nPMTIndex].nPMTPID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <PCR-PID>%d</PCR-PID>", v->pat.pmt[nPMTIndex].nPCRPID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				XMLExport_Number(hXMLFile, "   ", "EPG-PRESENT", v->pEvents[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL);
 
 				if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 				{
 					int nSDTDescriptors;
 					int j;
-					char szShortName[50];
-					char szLongName[200];
+					char szShortName[2048];		// & becomes &amp;
+					char szLongName[4096];
 
-					lstrcpy(szShortName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+					lstrcpy(szShortName, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 					EscapeReplaceXML(szShortName);
-					lstrcpy(szLongName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szLongName);
+					lstrcpy(szLongName, Text_LongName(v->pat.pmt[nPMTIndex].nProgramNumber));
 					EscapeReplaceXML(szLongName);
 
-					wsprintf(v->szSIFormatBuffer, "   <SHORT-NAME>%s</SHORT-NAME>", szShortName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-					wsprintf(v->szSIFormatBuffer, "   <LONG-NAME>%s</LONG-NAME>", szLongName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					sprintf(v->szSIFormatBuffer, "   <SHORT-NAME>%s</SHORT-NAME>", szShortName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					sprintf(v->szSIFormatBuffer, "   <LONG-NAME>%s</LONG-NAME>", szLongName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 					if (v->nNetworkPID == 0x0010)
 					{
 						wsprintf(v->szSIFormatBuffer, "   <RUNNING-STATUS>%d</RUNNING-STATUS>", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->nRunningStatus);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
@@ -442,21 +754,29 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 					case 0x02:		// MPEG-2 video
 					case 0x10:		// MPEG-4 video
 					case 0x1b:		// H264 video
+					case 0x21:		// JPEG 2000 video
+					case 0x24:		// H.265 video
+					case 0x32:		// H.266 video
 					case 0x80:		// Digicipher II video
 					case 0xea:		// VC1
 						WriteHTMLLine(hXMLFile, "   <STREAM-TYPE>VIDEO</STREAM-TYPE>");
+						XMLExport_VideoType(hXMLFile, v->pat.pmt[nPMTIndex].es[i].nStreamType, v->pat.pmt[nPMTIndex].es[i].nTeletextServices);
 						break;
 					case 0x03:		// MPEG-1 audio
 					case 0x04:		// MPEG-2 audio
 					case 0x81:		// AC-3 audio
 					case 0x83:		// LPCM
 					case 0x85:		// DTS
+					case 0x87:		// E-AC3
+					case 0x0f:		// AAC ADTS
+					case 0x11:		// AAC LATM
 					case 0x06:		// maybe AC3/PCM
 						if (v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x06)
 						{
 							if (   IsAC3AudioStream(nPMTIndex, i) == FALSE
 								&& IsPCMAudioStream(nPMTIndex, i) == FALSE
-								&& IsDTSAudioStream(nPMTIndex, i) == FALSE)
+								&& IsDTSAudioStream(nPMTIndex, i) == FALSE
+								&& IsEAC3OrAC4AudioStream(nPMTIndex, i) == FALSE)
 							{
 								WriteHTMLLine(hXMLFile, "   <STREAM-TYPE>TELETEXT</STREAM-TYPE>");
 								break;
@@ -482,23 +802,44 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 									szLanguage[2] = pDescriptorData[nCurrentIndex + 4];
 									szLanguage[3] = 0;
 
-									wsprintf(v->szSIFormatBuffer, "   <AUDIO-LANGUAGE>%s</AUDIO-LANGUAGE>", szLanguage); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-									break;
+									wsprintf(v->szSIFormatBuffer, "   <AUDIO-LANGUAGE>%s</AUDIO-LANGUAGE>", XMLExport_Text(szLanguage)); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+								}
+								else if (pDescriptorData[nCurrentIndex + 0] == 0x81 && v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x81
+										 && pDescriptorData[nCurrentIndex + 1] >= 3)
+								{
+									// AC-3 descriptor of ATSC
+									char szBitstreamMode[64] = {0};
+
+									GetAC3bsmod(pDescriptorData[nCurrentIndex + 4] >> 5, 0, szBitstreamMode);
+									XMLExport_String(hXMLFile, "   ", "DESCRIPTOR-BITSTREAM-MODE", szBitstreamMode);
 								}
 								nCurrentIndex += (BYTE)pDescriptorData[nCurrentIndex + 1]; // descriptor length
 								nCurrentIndex += 2;	// descriptor tag and length
 							} while (nCurrentIndex < nDescriptorsLength);
 						}
-						if (IsAC3AudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>AC3</AUDIO-TYPE>");
+						if (v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x0f)		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>MPEG AAC ADTS</AUDIO-TYPE>");
+						else if (v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x11)	WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>MPEG AAC LATM</AUDIO-TYPE>");
+						else if (IsAC3AudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>AC3</AUDIO-TYPE>");
 						else if (IsDTSAudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>DTS</AUDIO-TYPE>");
 						else if (IsPCMAudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>PCM</AUDIO-TYPE>");
+						else if (IsEAC3AudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>EAC3</AUDIO-TYPE>");
+						else if (IsAC4AudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>AC4</AUDIO-TYPE>");
 						else if (IsMPEGAudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>MPEG</AUDIO-TYPE>");
 						break;
+					case 0x86:		// SCTE-35, if it's registered as that
+						if (SCTE35_HasStream(nPMTIndex, v->pat.pmt[nPMTIndex].es[i].nESPID))
+						{
+							WriteHTMLLine(hXMLFile, "   <STREAM-TYPE>CUE</STREAM-TYPE>");
+							SCTE35_ExportXML(hXMLFile, nPMTIndex, v->pat.pmt[nPMTIndex].es[i].nESPID);
+							break;
+						}
+						// fall through
 					default:
 						wsprintf(v->szSIFormatBuffer, "   <STREAM-TYPE>%d</STREAM-TYPE>", v->pat.pmt[nPMTIndex].es[i].nStreamType); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 						break;
 					}
 					wsprintf(v->szSIFormatBuffer, "   <PID>%d</PID>", v->pat.pmt[nPMTIndex].es[i].nESPID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					Switches_ExportThumbnail(hXMLFile, nPMTIndex, i);
 
 					XMLExport__WriteESParserData(hXMLFile, nPMTIndex, i);
 
@@ -577,7 +918,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 
 		WriteHTMLLine(hXMLFile, " <CAT>");
 		wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_CAT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-		wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->cat.nVersionNumber); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->cat.nVersionNumber)); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 
 		for (i = 0; i < MAX_CAT_DESCRIPTORS; i++)
 		{
@@ -625,7 +966,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 	if (v->nNetworkPID == 0x0010)
 	{
 		WriteHTMLLine(hXMLFile, " <SDT>");
-		wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_SDT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_SDT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_SDT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		WriteHTMLLine(hXMLFile,       "  <SDT-PID>17</SDT-PID>");
 
@@ -637,17 +978,17 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 				{
 					int nSDTDescriptors;
 					int j;
-					char szShortName[50];
-					char szLongName[200];
+					char szShortName[2048];		// & becomes &amp;
+					char szLongName[4096];
 
-					lstrcpy(szShortName, v->pChannelData[i]->szShortName);
+					lstrcpy(szShortName, Text_ShortName(i));
 					EscapeReplaceXML(szShortName);
-					lstrcpy(szLongName, v->pChannelData[i]->szLongName);
+					lstrcpy(szLongName, Text_LongName(i));
 					EscapeReplaceXML(szLongName);
 
 					wsprintf(v->szSIFormatBuffer, "   <SERVICE-ID>%d</SERVICE-ID>", i);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-					wsprintf(v->szSIFormatBuffer, "   <SHORT-NAME>%s</SHORT-NAME>", szShortName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-					wsprintf(v->szSIFormatBuffer, "   <LONG-NAME>%s</LONG-NAME>", szLongName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					sprintf(v->szSIFormatBuffer, "   <SHORT-NAME>%s</SHORT-NAME>", szShortName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					sprintf(v->szSIFormatBuffer, "   <LONG-NAME>%s</LONG-NAME>", szLongName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 					wsprintf(v->szSIFormatBuffer, "   <RUNNING-STATUS>%d</RUNNING-STATUS>", v->pChannelData[i]->nRunningStatus);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 					wsprintf(v->szSIFormatBuffer, "   <EIT-SCHEDULE>%d</EIT-SCHEDULE>", v->pChannelData[i]->fEIT_schedule_flag);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 					wsprintf(v->szSIFormatBuffer, "   <EIT-PRESENT-FOLLOWING>%d</EIT-PRESENT-FOLLOWING>", v->pChannelData[i]->fEIT_present_following_flag);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
@@ -726,22 +1067,23 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 		if (nBATCount)
 		{
 			WriteHTMLLine(hXMLFile, " <BAT>");
-			wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_BAT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+			wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_BAT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 			//wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_BAT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 			WriteHTMLLine(hXMLFile, "  <BAT-PID>17</BAT-PID>");
 			for (i = 0; i < MAX_BAT_ENTRIES; i++)
 			{
 				int j;
-				char szBouquetName[128];
+				char szBouquetName[8192];
 
 				if (v->bat[i].bouquet_id == 0)
 					break;
 				WriteHTMLLine(hXMLFile, "  <BAT-ENTRY>");
 				GetBouquetName(i, szBouquetName);
+				EscapeReplaceXML(szBouquetName);
 
 				wsprintf(v->szSIFormatBuffer, "   <BOUQUET-ID>%d</BOUQUET-ID>", v->bat[i].bouquet_id);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-				wsprintf(v->szSIFormatBuffer, "   <VERSION>%d</VERSION>", v->bat[i].version_number);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-				wsprintf(v->szSIFormatBuffer, "   <NAME>%s</NAME>", szBouquetName);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <VERSION>%s</VERSION>", VersionText(v->bat[i].version_number));	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				sprintf(v->szSIFormatBuffer, "   <NAME>%s</NAME>", szBouquetName);	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				if (v->bat[i].bouquet_descriptors_length)
 				{
 					int nLength = v->bat[i].bouquet_descriptors_length;
@@ -857,7 +1199,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 
 		WriteHTMLLine(hXMLFile, " <NIT>");
 		wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_NIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-		wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_NIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_NIT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		WriteHTMLLine(hXMLFile, "  <NIT-PID>16</NIT-PID>");
 		for (nNITIndex = 0; nNITIndex < MAX_TS_ENTRIES; nNITIndex++)
 		{
@@ -873,7 +1215,13 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 				wsprintf(v->szSIFormatBuffer, "   <TRANSPORT-STREAM-ID>%d</TRANSPORT-STREAM-ID>", v->pNITData[nNITIndex]->nTransportStreamID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <ORIGINAL-NETWORK-ID>%d</ORIGINAL-NETWORK-ID>", v->pNITData[nNITIndex]->nOriginalNetworkID); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <THIS-NETWORK-INDICATOR>%d</THIS-NETWORK-INDICATOR>", v->pNITData[nNITIndex]->fThisTS); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-				wsprintf(v->szSIFormatBuffer, "   <NETWORK-NAME>%s</NETWORK-NAME>", v->pNITData[nNITIndex]->szNetworkName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				{
+					char szNetworkName[4096];
+
+					lstrcpy(szNetworkName, Text_UTF8(v->pNITData[nNITIndex]->szNetworkName, v->pNITData[nNITIndex]->nNetworkNameCharSet));
+					EscapeReplaceXML(szNetworkName);
+					sprintf(v->szSIFormatBuffer, "   <NETWORK-NAME>%s</NETWORK-NAME>", szNetworkName); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				}
 
 				if (v->pNITData[nNITIndex]->nNetworkDescriptorsLength)
 				{
@@ -1089,7 +1437,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 		
 		WriteHTMLLine(hXMLFile, " <TVCT>");
 		wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_NIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-		wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_NIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_NIT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		for (nServiceIndex = 0; nServiceIndex < MAX_EIT_CHANNEL_DATA; nServiceIndex++)
 		{
 			if (v->pChannelData[nServiceIndex] != NULL)
@@ -1098,11 +1446,12 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 				int nTSIDIndex;
 				int nDescriptorIndex;
 				char szModulationMode[48];
+				char szServiceType[64] = {0};
 
 				WriteHTMLLine(hXMLFile, "  <CHANNEL>");
-				for (nTSIDIndex = 0; tsid[nTSIDIndex].nNTSCTSID != 0; nTSIDIndex++)
+				for (nTSIDIndex = 0; tsid[nTSIDIndex].nTSID != 0; nTSIDIndex++)
 				{
-					if (tsid[nTSIDIndex].nNTSCTSID + 1 == v->pChannelData[nServiceIndex]->nTransportStreamID)
+					if (tsid[nTSIDIndex].nTSID == v->pChannelData[nServiceIndex]->nTransportStreamID)
 					{
 						nTSIDPtr = nTSIDIndex;
 						break;
@@ -1111,19 +1460,24 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 				FormatATSCModulationMode(szModulationMode, v->pChannelData[nServiceIndex]->nModulationMode);
 
 				wsprintf(v->szSIFormatBuffer, "   <PROGRAM>%d</PROGRAM>", v->pChannelData[nServiceIndex]->nChannelNumber); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-				wsprintf(v->szSIFormatBuffer, "   <NAME>%s</NAME>", v->pChannelData[nServiceIndex]->szShortName); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				wsprintf(v->szSIFormatBuffer, "   <NAME>%s</NAME>", XMLExport_Text(Text_ShortName(nServiceIndex))); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <TSID>%d</TSID>", v->pChannelData[nServiceIndex]->nTransportStreamID); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				if (nTSIDPtr != -1)
 				{
-					wsprintf(v->szSIFormatBuffer, "   <NTSC-CHANNEL>%d</NTSC-CHANNEL>", tsid[nTSIDIndex].nNTSCChannel); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-					wsprintf(v->szSIFormatBuffer, "   <ATSC-CHANNEL>%d</ATSC-CHANNEL>", tsid[nTSIDIndex].nATSCChannel); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-					wsprintf(v->szSIFormatBuffer, "   <LOCALE>%s</LOCALE>", tsid[nTSIDIndex].szLocale); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					wsprintf(v->szSIFormatBuffer, "   <VIRTUAL-CHANNEL>%d</VIRTUAL-CHANNEL>", tsid[nTSIDIndex].nVirtualChannel); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					wsprintf(v->szSIFormatBuffer, "   <RF-CHANNEL>%d</RF-CHANNEL>", tsid[nTSIDIndex].nRFChannel); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+					wsprintf(v->szSIFormatBuffer, "   <LOCALE>%s</LOCALE>", XMLExport_Text(tsid[nTSIDIndex].szStation)); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				}
 				wsprintf(v->szSIFormatBuffer, "   <MAJOR-CHANNEL>%d</MAJOR-CHANNEL>", v->pChannelData[nServiceIndex]->nMajorChannelNumber); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <MINOR-CHANNEL>%d</MINOR-CHANNEL>", v->pChannelData[nServiceIndex]->nMinorChannelNumber); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <SOURCE-ID>%d</SOURCE-ID>", v->pChannelData[nServiceIndex]->nSourceID); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <MODULATION>%s</MODULATION>", szModulationMode); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 				wsprintf(v->szSIFormatBuffer, "   <CARRIER-FREQUENCY>%d</CARRIER-FREQUENCY>", v->pChannelData[nServiceIndex]->nCarrierFrequency); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+				FormatATSCServiceType(szServiceType, v->pChannelData[nServiceIndex]->nServiceType);
+				XMLExport_String(hXMLFile, "   ", "SERVICE-TYPE", szServiceType);
+				XMLExport_Number(hXMLFile, "   ", "SERVICE-TYPE-RAW", v->pChannelData[nServiceIndex]->nServiceType);
+				XMLExport_Number(hXMLFile, "   ", "HIDDEN", v->pChannelData[nServiceIndex]->fHidden);
+				XMLExport_Number(hXMLFile, "   ", "HIDE-GUIDE", v->pChannelData[nServiceIndex]->fHideGuide);
 				for (nDescriptorIndex = 0; nDescriptorIndex < MAX_SDT_EXTRA_DESCRIPTORS; nDescriptorIndex++)
 				{
 					if (v->pChannelData[nServiceIndex]->pExtraDescriptors[nDescriptorIndex] != NULL)
@@ -1154,6 +1508,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 			}
 		}
 		WriteHTMLLine(hXMLFile, " </TVCT>");
+		XMLExport_CVCT(hXMLFile);
 	}
 
 	// Time tables
@@ -1213,7 +1568,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 			WriteHTMLLine(hXMLFile, " </TOT>");
 		}
 	}
-	else if (v->nNetworkPID == 0x1ffb)
+	else if (IS_PSIP_NETWORK(v->nNetworkPID))
 	{
 		if (v->dvbtdt.hTreeItem != NULL)
 		{
@@ -1230,10 +1585,15 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 		}
 	}
 	
+	if (v->nNetworkPID == 0x1ffb)
+		XMLExport_MGTAndRRT(hXMLFile);
+	if (v->nNetworkPID == SCTE65_PID)
+		Scte65_ExportXML(hXMLFile);
+
 	// Now the EIT data
 	WriteHTMLLine(hXMLFile, " <EIT>");
 	wsprintf(v->szSIFormatBuffer, "  <CRC-ERRORS>%d</CRC-ERRORS>", v->nSIParserCRCs[SI_PARSER_STATS_EIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-	wsprintf(v->szSIFormatBuffer, "  <VERSION>%d</VERSION>", v->nSIParserVersionNumbers[SI_PARSER_STATS_EIT]); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+	wsprintf(v->szSIFormatBuffer, "  <VERSION>%s</VERSION>", VersionText(v->nSIParserVersionNumbers[SI_PARSER_STATS_EIT])); 	WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	for (nServiceIndex = 0; nServiceIndex < MAX_EIT_CHANNEL_DATA; nServiceIndex++)
 	{
 		if (v->pEvents[nServiceIndex] != NULL)
@@ -1253,6 +1613,15 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 		sprintf(v->szSIFormatBuffer, "  <MUXRATE-BPS>%.0f</MUXRATE-BPS>", (v->dDisplayMuxRate / (double)v->nMuxRateCounter) * 8.0);
 		WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		LeaveCriticalSection(&v->ss.csPIDCounter);
+	}
+	{
+		__int64 lnBytes;
+
+		EnterCriticalSection(&v->ss.csPIDCounter);
+		lnBytes = v->lnPIDSecondCounter[59];
+		LeaveCriticalSection(&v->ss.csPIDCounter);
+		sprintf(v->szSIFormatBuffer, "  <BYTES-LAST-SECOND>%I64d</BYTES-LAST-SECOND>", lnBytes);
+		WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 	}
 
 	for (i = 0; i < 8192; i++)
@@ -1298,6 +1667,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 		if (dRate != 0.0)
 		{
 			sprintf(v->szSIFormatBuffer, "   <RATE-MbPS>%.4f</RATE-MbPS>", dRate); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+			sprintf(v->szSIFormatBuffer, "   <RATE-RAW>%.0f</RATE-RAW>", dRate * 1000.0 * 1000.0); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		}
 		GetPIDTooltipInfo(i, szPIDDescription);
 		szPIDDescriptionOutput = strstr(szPIDDescription, " ");
@@ -1305,10 +1675,11 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 			szPIDDescriptionOutput = szPIDDescription;	
 		else
 			szPIDDescriptionOutput++;
-		wsprintf(v->szSIFormatBuffer, "   <DESCRIPTION>%s</DESCRIPTION>", szPIDDescriptionOutput); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		wsprintf(v->szSIFormatBuffer, "   <DESCRIPTION>%s</DESCRIPTION>", XMLExport_Text(szPIDDescriptionOutput)); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		wsprintf(v->szSIFormatBuffer, "   <SCRAMBLED>%d</SCRAMBLED>", v->pc[i].fScrambled); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		wsprintf(v->szSIFormatBuffer, "   <CONTINUITY-ERRORS>%d</CONTINUITY-ERRORS>", v->pc[i].nPIDHasContinuityErrors); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		wsprintf(v->szSIFormatBuffer, "   <TEI-ERRORS>%d</TEI-ERRORS>", v->pc[i].nPIDTEICount); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
+		sprintf(v->szSIFormatBuffer, "   <PACKETS>%I64d</PACKETS>", v->pc[i].lnPackets); WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
 		if (lstrcmp(szPIDDescriptionOutput, "Unknown usage") == 0)
 			WriteHTMLLine(hXMLFile, "   <GHOST-PID>1</GHOST-PID>");
 		else			
@@ -1319,37 +1690,9 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 
 	// That's all folks
 	WriteHTMLLine(hXMLFile, "</MPEG-TABLES>");
+	SetXMLOutputUTF8(FALSE);
 	//UpdateMainStatusText("");
 }
-
-#ifndef LITE
-void XMLTVExport(HWND hDlg, HANDLE hXMLFile)
-{
-	int nServiceIndex;
-
-
-	// XML header
-	WriteHTMLLine(hXMLFile, "<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>");
-	WriteHTMLLine(hXMLFile, "<!-- Created by TSReader from COOLSTF.com -->");
-	WriteHTMLLine(hXMLFile, "<tv generator-info-name=\"TSReader\">");
-
-	for (nServiceIndex = 0; nServiceIndex < MAX_EIT_CHANNEL_DATA; nServiceIndex++)
-	{
-		if (v->pEvents[nServiceIndex] != NULL)
-		{
-			char szTemp[128];
-
-			wsprintf(szTemp, "XMLTV Export for ch. %d", nServiceIndex);
-			UpdateMainStatusText(szTemp);
-			FormatEITEntry(nServiceIndex, EIT_FORMAT_XMLTV, FALSE);
-			WriteHTMLLine(hXMLFile, v->szSIFormatBuffer);
-		}
-	}
-
-	WriteHTMLLine(hXMLFile, "</tv>");
-	//UpdateMainStatusText("");
-}
-#endif LITE
 
 void StartXMLExport(HWND hDlg, BOOL fXMLTVFormat)
 {
@@ -1389,7 +1732,7 @@ void StartXMLExport(HWND hDlg, BOOL fXMLTVFormat)
 		if (fXMLTVFormat == FALSE)
 			XMLExport(hDlg, hXMLFile);
 		else
-			XMLTVExport(hDlg, hXMLFile);
+			XMLTV_Export(hDlg, hXMLFile, FALSE);
 		CloseHandle(hXMLFile);
 		CursorNormal();
 	}
@@ -1428,7 +1771,11 @@ void WriteHTMLStatistics(HANDLE hHTMFile, int nTable, char * szTableName)
 void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 {
 	// Write the header
+	SetXMLOutputUTF8(v->fXMLUTF8);
 	WriteHTMLLine(hHTMFile, "<HTML>");
+	WriteHTMLLine(hHTMFile, "<HEAD>");
+	WriteHTMLLine(hHTMFile, v->fXMLUTF8 ? "<META http-equiv=\"Content-Type\" content=\"text/html;charset=UTF-8\">" : "<META http-equiv=\"Content-Type\" content=\"text/html;charset=ISO-8859-1\">");
+	WriteHTMLLine(hHTMFile, "</HEAD>");
 	wsprintf(v->szSIFormatBuffer, "<TITLE>SI Parsing by TSReader %s</TITLE>", GetTSRVersion(NULL));
 	WriteHTMLLine(hHTMFile, v->szSIFormatBuffer);
 	WriteHTMLLine(hHTMFile, "<BODY>");
@@ -1460,7 +1807,7 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 				{
 					int nLCN = GetLogicalChannelNumber(v->pat.pmt[nPMTIndex].nProgramNumber);
 					int nESIndex;
-					char szTemp[256];
+					char szTemp[1024];
 					char szLogicalChannelNumber[64] = {0};
 
 					// Program number and link to SDT possibly
@@ -1471,9 +1818,9 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 					if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 					{
 						if ((nExportSITables & 0x10) == 0x10)
-							wsprintf(szTemp, " <A HREF=\"#sdt_%d\">%s</A>", v->pat.pmt[nPMTIndex].nProgramNumber, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+							wsprintf(szTemp, " <A HREF=\"#sdt_%d\">%s</A>", v->pat.pmt[nPMTIndex].nProgramNumber, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 						else
-							wsprintf(szTemp, " %s", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+							wsprintf(szTemp, " %s", Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 						lstrcat(v->szSIFormatBuffer, szTemp);
 					}
 					lstrcat(v->szSIFormatBuffer, "\r\n");
@@ -1582,7 +1929,7 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 
 						if (v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData != NULL)
 						{
-							char szParseDecode[200] = {0};
+							char szParseDecode[1024] = {0};
 
 							switch(v->pat.pmt[nPMTIndex].es[nESIndex].nParseType)
 							{
@@ -1602,6 +1949,12 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 								break;
 							case PARSE_ES_TYPE_H264_VIDEO:
 								FormatH264VideoParse(nPMTIndex, nESIndex, szParseDecode);
+								break;
+							case PARSE_ES_TYPE_H265_VIDEO:
+								FormatH265VideoParse(nPMTIndex, nESIndex, szParseDecode);
+								break;
+							case PARSE_ES_TYPE_EAC3_AUDIO:
+								FormatEAC3Parse((PPARSEDEAC3AUDIO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData, szParseDecode);
 								break;
 							case PARSE_ES_TYPE_MPEG4_VIDEO:
 								FormatMPEG4VideoParse(nPMTIndex, nESIndex, szParseDecode);
@@ -1677,11 +2030,15 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 			}
 		}
 	}
+	if ((nExportSITables & 8) == 8 && v->nNetworkPID == SCTE65_PID)
+		Scte65_ExportHTML(hHTMFile);
 	if ((nExportSITables & 0x10) == 0x10)
 	{
 		int nServiceIndex;
 		BOOL fNeedLine = FALSE;
-		if (v->nNetworkPID != 0x1ffb)
+		if (v->nNetworkPID == SCTE65_PID)
+			;		// has none
+		else if (v->nNetworkPID != 0x1ffb)
 			WriteHTMLLine(hHTMFile, "<H3>Service Description Table</H3>");
 		else
 			WriteHTMLLine(hHTMFile, "<H3>Terrestrial Virtual Channel Table</H3>");
@@ -1714,7 +2071,8 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 		int nServiceIndex;
 		BOOL fNeedLine = FALSE;
 
-		WriteHTMLLine(hHTMFile, "<H3>Event Information Table</H3>");
+		if (v->nNetworkPID != SCTE65_PID)
+			WriteHTMLLine(hHTMFile, "<H3>Event Information Table</H3>");
 		
 		for (nServiceIndex = 0; nServiceIndex < MAX_EIT_CHANNEL_DATA; nServiceIndex++)
 		{
@@ -1897,7 +2255,8 @@ UINT FAR PASCAL ExportSIHookProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 		{
 			if (v->nNetworkPID != 0x0010)
 			{
-				ShowWindow(GetDlgItem(hDlg, IDC_EXPORT_SI_NIT), SW_HIDE);
+				if (v->nNetworkPID != SCTE65_PID)
+					ShowWindow(GetDlgItem(hDlg, IDC_EXPORT_SI_NIT), SW_HIDE);
 				//ShowWindow(GetDlgItem(hDlg, IDC_EXPORT_SI_SDT), SW_HIDE);
 				//ShowWindow(GetDlgItem(hDlg, IDC_EXPORT_SI_EIT), SW_HIDE);
 				ShowWindow(GetDlgItem(hDlg, IDC_EXPORT_SI_SDT_THIS_MUX), SW_HIDE);

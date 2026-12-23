@@ -1,8 +1,9 @@
 // splash.c - Memorial splash screen for TSReader
 // In memory of Rod Hewitt KG6TTD (G6TTD), 2025
 //
-// Shows a 5-second splash dialog at startup with Rod's photo, memorial text,
-// and a clickable PayPal donate link.
+// Shows a splash window at startup with Rod's photo, memorial text, and a
+// clickable PayPal donate link, until Continue is clicked. It can be turned off
+// with the check box in it, and off and on with Settings > Show memorial at startup.
 //
 // Uses stb_image (already in the project) to load the JPG and render it via GDI.
 
@@ -18,6 +19,11 @@
 #define SPLASH_HEIGHT        820
 #define PHOTO_HEIGHT         340
 #define ID_BTN_CONTINUE      0x8001
+#define ID_CHECK_HIDE        0x8002
+
+// One setting for all profiles: the splash is shown before a profile is known
+#define SPLASH_KEY           "Software\\TSReaderPro"
+#define SPLASH_VALUE         "HideMemorialSplash"
 
 #define PAYPAL_URL           "https://www.paypal.com/ncp/payment/DAHT2Y2HLAFMY"
 #define GITHUB_URL           "https://github.com/TSReader/TSReader"
@@ -35,6 +41,32 @@ static const char *g_szMemorial =
     "to continue the project.\r\n\r\n"
     "Please feel free to donate to help us maintain the website hosting etc "
     "\x97 it would be very much appreciated.";
+
+BOOL MemorialSplash_IsHidden(void)
+{
+    DWORD dwHidden = 0, dwSize = sizeof(dwHidden), dwType = 0;
+    HKEY hKey;
+
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, SPLASH_KEY, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    if (RegQueryValueExA(hKey, SPLASH_VALUE, NULL, &dwType, (BYTE *)&dwHidden, &dwSize) != ERROR_SUCCESS || dwType != REG_DWORD)
+        dwHidden = 0;
+    RegCloseKey(hKey);
+    return dwHidden != 0;
+}
+
+BOOL MemorialSplash_SetHidden(BOOL fHidden)
+{
+    DWORD dwHidden = fHidden ? 1 : 0;
+    HKEY hKey;
+    LONG lResult;
+
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, SPLASH_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    lResult = RegSetValueExA(hKey, SPLASH_VALUE, 0, REG_DWORD, (BYTE *)&dwHidden, sizeof(dwHidden));
+    RegCloseKey(hKey);
+    return lResult == ERROR_SUCCESS;
+}
 
 // Load image via CreateFile/ReadFile (works around stb_image fopen quirks in
 // paths with spaces/parens under UAC-elevated processes) and convert to
@@ -151,15 +183,24 @@ static LRESULT CALLBACK SplashWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             ((LPCREATESTRUCT)lp)->hInstance, NULL);
         // Use the system GUI font on the button
         SendMessage(hBtn, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        HWND hCheck = CreateWindowA("BUTTON", "Don't show this at startup",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+            (SPLASH_WIDTH - 160) / 2, btnY - 28, 160, 18, hWnd, (HMENU)(INT_PTR)ID_CHECK_HIDE,
+            ((LPCREATESTRUCT)lp)->hInstance, NULL);
+        SendMessage(hCheck, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         SetFocus(hBtn);
         return 0;
     }
 
     case WM_COMMAND:
-        if (LOWORD(wp) == ID_BTN_CONTINUE) {
+        // Enter and Esc come as IDOK and IDCANCEL
+        if (LOWORD(wp) == ID_BTN_CONTINUE || LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
             DestroyWindow(hWnd);
         }
         return 0;
+
+    case WM_CTLCOLORSTATIC:         // the check box is on white
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
 
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -259,14 +300,16 @@ static LRESULT CALLBACK SplashWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_DESTROY:
+        if (IsDlgButtonChecked(hWnd, ID_CHECK_HIDE) == BST_CHECKED)
+            MemorialSplash_SetHidden(TRUE);
         if (g_hSplashPhoto) { DeleteObject(g_hSplashPhoto); g_hSplashPhoto = NULL; }
         return 0;
     }
     return DefWindowProc(hWnd, msg, wp, lp);
 }
 
-// Show splash screen - blocks until closed (user click, key, or 5s timer)
-void ShowMemorialSplash(HINSTANCE hInstance)
+// Show splash screen - blocks until closed (Continue, Enter, Esc or the close button)
+void ShowMemorialSplash(HINSTANCE hInstance, const char *szTitle)
 {
     // Locate the photo relative to the exe directory - try PNG then JPG
     char szBase[MAX_PATH], szPath[MAX_PATH];
@@ -316,8 +359,8 @@ void ShowMemorialSplash(HINSTANCE hInstance)
 
     HWND hWnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
-        "TSReaderMemorialSplash", "TSReaderPro",
-        WS_POPUP | WS_BORDER | WS_CAPTION | WS_SYSMENU,
+        "TSReaderMemorialSplash", szTitle,
+        WS_POPUP | WS_BORDER | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         x, y, SPLASH_WIDTH, SPLASH_HEIGHT,
         NULL, NULL, hInstance, NULL);
 
@@ -329,8 +372,10 @@ void ShowMemorialSplash(HINSTANCE hInstance)
     // Local message loop until window destroyed
     MSG msg;
     while (IsWindow(hWnd) && GetMessage(&msg, NULL, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        if (!IsDialogMessage(hWnd, &msg)) {     // Tab, Enter and Esc
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
     }
 
     UnregisterClassA("TSReaderMemorialSplash", hInstance);

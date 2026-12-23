@@ -12,8 +12,8 @@
 
 #define VERSION_MAJOR 2
 #define VERSION_MINOR 8
-#define VERSION_EDIT 53
-#define VERSION_SUB_EDIT 'h'
+#define VERSION_EDIT 58
+#define VERSION_SUB_EDIT '\0'
 //#define BETA
 #ifdef BETA
 #define BETA_EXPIRE_MONTH 2
@@ -32,6 +32,7 @@
 #define SI_PARSER_CAT  0x50000000
 #define SI_PARSER_PMT  0x60000000
 #define SI_PARSER_ES   0x70000000
+#define SI_PARSER_ES_IS_PCR 0x0fff0000	// with SI_PARSER_ES: the PCR of a program
 #define SI_PARSER_BAT  0x80000000
 #define SI_PARSER_VCT  0x90000000
 #define SI_PARSER_MMT  0xa0000000
@@ -75,7 +76,7 @@ enum
 #define MAX_PAT_ENTRIES 255
 #define MAX_ESLIST_ENTRIES 255
 #define MAX_EIT_CHANNEL_DATA 65536
-#define MAX_TS_ENTRIES 1024
+#define MAX_TS_ENTRIES 8192
 #define MAX_SDT_EXTRA_DESCRIPTORS 64
 #define MAX_EIT_EXTRA_DESCRIPTORS 64
 #define MAX_NIT_EXTRA_DESCRIPTORS 64
@@ -103,7 +104,7 @@ enum
 #define MAX_CA_PIDS 32
 #define MAX_IGNORED_NETWORKS 16
 #define MAX_CHART_GOP_LENGTH 512
-#define MAX_SWITCH_PARAMETERS 20
+#define MAX_SWITCH_PARAMETERS 22			// 4 DiSEqC, 2 toneburst and 16 DiSEqC 1.1 inputs. The original has 20 and writes over the end
 
 enum SIGNAL_CHART_MODE
 {
@@ -290,6 +291,7 @@ enum PSI_BUFFERS
 	BUFFER_RECORD_TABLES15,
 	BUFFER_RECORD_TABLES16,
 	BUFFER_BIT,
+	BUFFER_SCTE65,
 	MAX_SECTION_BUFFERS 
 } SECTION_BUFFERS;
 
@@ -305,7 +307,9 @@ enum ES_PARSER_TYPES
 	PARSE_ES_TYPE_TELETEXT,
 	PARSE_ES_TYPE_MPEG2_AAC_AUDIO,
 	PARSE_ES_TYPE_MPEG4_AAC_AUDIO,
-	PARSE_ES_TYPE_AUDIO_TITLE
+	PARSE_ES_TYPE_AUDIO_TITLE,
+	PARSE_ES_TYPE_H265_VIDEO,
+	PARSE_ES_TYPE_EAC3_AUDIO
 };
 
 #define AUTO_RECORD_NONE 0
@@ -328,6 +332,7 @@ enum ES_PARSER_TYPES
 #define VBI_SERVICE_WSS_169 0x800
 #define VBI_SERVICE_RC      0x1000
 #define VBI_SERVICE_AFD     0x2000
+#define VBI_SERVICE_CUE     0x4000		// the program has SCTE-35 cue messages
 
 #define IP_SAVE_PAYLOAD 0
 #define IP_SAVE_PAYLOAD_IP 1
@@ -394,9 +399,15 @@ typedef struct _tagEventEmailItem
 	EVENTLIST el;
 	char * szMessageBody;
 	char szSMTPServer[MAX_PATH];
-	char szEmailAddress[MAX_PATH];
-	char szEmailFrom[MAX_PATH];
+	char szEmailAddress[MAX_PATH], szEmailAddressName[MAX_PATH];
+	char szEmailFrom[MAX_PATH], szEmailFromName[MAX_PATH];
+	char szSubjectPrefix[128];
+	BOOL fAuthenticate;
+	char szUsername[MAX_PATH], szPassword[MAX_PATH];
+	HWND hWndTrace;				// list box of the settings for a test message
 } EVENTEMAILITEM, *PEVENTEMAILITEM;
+PEVENTEMAILITEM NewEmail(char * szBody);
+void SendEmail(PEVENTEMAILITEM pItem);
 
 typedef struct _tagCVCTENTRY
 {
@@ -445,6 +456,8 @@ typedef struct _tagIPClicklParam
 	DWORD dwPtr;
 } IPCLICKLPARAM, *PIPCLICKLPARAM;
 
+#define MAX_UDP_PORTS 15			// of an IP address, for the details window
+
 typedef struct _tagIPEntry
 {
 	DWORD dwNext;				// gets cast!
@@ -460,6 +473,8 @@ typedef struct _tagIPEntry
 	int nSaveMode;
 	int nIPVersion;
 	BYTE bDestinationAddressIPv6[16];
+	int nUDPPorts;
+	WORD wUDPPort[MAX_UDP_PORTS];
 } IPENTRY, *PIPENTRY;
 
 typedef struct _tagIPMACEntry
@@ -490,6 +505,7 @@ typedef struct _tagEITEvent
 #define EIT_FLAG_LONG_EVENT 0x02
 #define EIT_FLAG_COMPRESSED_SHORT_EVENT 0x04
 #define EIT_FLAG_COMPRESSED_LONG_EVENT 0x08
+#define EIT_FLAG_MHW2_SUMMARY 0x10
 	int nFlags;
 	int nRunningStatus;
 	int nSource;
@@ -500,6 +516,8 @@ typedef struct _tagEITEvent
 	char szEventName[512];
 	char * szShortEventDescription;
 	char * szLongEventDescription;
+	int nCategory;				// Media Highway 2: theme + 1, 0 is none
+	int nNameCharSet, nShortCharSet, nLongCharSet;	// see charset_257.h
 } EITEVENT, *PEITEVENT;
 
 typedef struct _tagEITChannelData
@@ -524,6 +542,10 @@ typedef struct _tagEITChannelData
 	char szShortName[128];
 	char szLongName[256];
 	char szATSCChannelETT[256];
+	int nShortNameCharSet, nLongNameCharSet;		// see charset_257.h
+	int nServiceType;				// these three from the channel tables of ATSC
+	BOOL fHidden;
+	BOOL fHideGuide;
 } EITCHANNELDATA, *PEITCHANNELDATA;
 
 typedef struct _tagDVBTDT
@@ -582,6 +604,8 @@ typedef struct _tagNITEntry
 #define NIT_DVBS 1
 #define NIT_DVBT 2
 #define NIT_DVBC 3
+#define NIT_ISDBT 4		// the frequency is in MHz
+#define NIT_DVBT2 5		// has only a frequency, in the units of DVB-T
 	int nType;
 	int nNetworkID;
 	int nTransportStreamID;
@@ -597,6 +621,7 @@ typedef struct _tagNITEntry
 	NITDVBTENTRY dvbt;
 	NITDVBCENTRY dvbc;
 	char szNetworkName[128];	
+	int nNetworkNameCharSet;
 } NITENTRY, *PNITENTRY;
 
 typedef struct _tagParsedMPEGVideo
@@ -659,14 +684,53 @@ typedef struct _tagParsedAACAudio
 	int num_side_channels;
 	int num_back_channels;
 	int num_lfe_channels;
+	// from the ADTS/LATM header (es_parse.c); the fields above come from the audio decoder
+	// and are zero until it has run
+	int stream_header;
+	int stream_profile;
+	int stream_samplerate;
+	int stream_channels;
 } PARSEDAACAUDIO, *PPARSEDAACAUDIO;
+
+#define AAC_STREAM_HEADER_NONE 0
+#define AAC_STREAM_HEADER_ADTS_MPEG4 1
+#define AAC_STREAM_HEADER_ADTS_MPEG2 2
+#define AAC_STREAM_HEADER_LATM 3
+
+typedef struct _tagParsedEAC3Audio
+{
+	int channels;			// not counting the LFE channel
+	int samplerate;
+	int lfeon;
+	int dialnorm;
+} PARSEDEAC3AUDIO, *PPARSEDEAC3AUDIO;
 
 typedef struct _tagParsedH264Video
 {
 	int horizontal_size_value;
 	int vertical_size_value;
 	int interlaced;
+	float frame_rate;		// -1 when the stream doesn't say
+	int aspect_ratio_idc;	// -1 when the stream doesn't say
+	int sar_width, sar_height;
+	int profile_idc;
 } PARSEDH264VIDEO, *PPARSEDH264VIDEO;
+
+typedef struct _tagParsedH265Video
+{
+	int horizontal_size_value;
+	int vertical_size_value;
+	int interlaced_progressive;		// general_interlaced_source_flag << 1 | general_progressive_source_flag
+	int bit_depth_luma_minus8;
+	int bit_depth_chroma_minus8;
+	int chroma_format_idc;
+	float frame_rate;				// this and the ones below are -1 when the stream doesn't say
+	int aspect_ratio_idc;
+	int sar_width, sar_height;
+	int colour_primaries;
+	int transfer_characteristics;
+	int matrix_coefficients;
+} PARSEDH265VIDEO, *PPARSEDH265VIDEO;
 
 
 typedef struct _tagParsedVC1Video
@@ -1087,6 +1151,7 @@ enum MONITOR_LOCATIONS
 	MONITOR_ETR290_1_4,
 	MONITOR_ETR290_1_5,
 	MONITOR_ETR290_1_6,
+	MONITOR_PID_RATE,
 	MONITOR_ETR290_2_1,
 	MONITOR_ETR290_2_2,
 	MONITOR_ETR290_2_3,
@@ -1126,6 +1191,7 @@ typedef struct _tagStreamMonitorLog
 	int nAlarmCode;
 	int nAlarmSubcode;
 	SYSTEMTIME st;
+	char * szData;		// PIDs or rate, NULL if the alarm has none
 } STREAMMONITORLOG, *PSTREAMMONITORLOG;
 
 
@@ -1151,7 +1217,9 @@ typedef struct _tagESParserInfo
 // Forwarder definitions for Pro
 typedef struct _tagFwdFunctions
 {
-	BOOL (* Fwd_Init) (HWND hWnd, int nPacketLength, int nBitRate);
+	BOOL (* Fwd_Init) (HWND hWnd, int nPacketLength, int nBitRate, int nFlags);
+#define FORWARDER_INIT_STUFFING 1	// fill up to the bit rate with NULL packets
+#define FORWARDER_INIT_QUIET 2		// no dialogs
 	BOOL (* Fwd_DeInit) ();
 	BOOL (* Fwd_Data) (BYTE * pBuffer, int nLength);
 	BOOL (* Fwd_GetDescription) (char * szDeviceNameBuffer);
@@ -1169,7 +1237,7 @@ typedef struct _tagFwd
 	HANDLE hReadPipe[MAX_FWD_DLLS], hWritePipe[MAX_FWD_DLLS];
 	BOOL fTerminateThread[MAX_FWD_DLLS], fThreadTerminated[MAX_FWD_DLLS];
 	void * RShandle[MAX_FWD_DLLS];
-	BYTE bInterleaver[1122][MAX_FWD_DLLS];
+	BYTE bInterleaver[MAX_FWD_DLLS][1122];
 	int nSyncCounter[MAX_FWD_DLLS];
 	int nInterleaveRow[MAX_FWD_DLLS];
 	int nPBRSReg[MAX_FWD_DLLS];
@@ -1177,6 +1245,7 @@ typedef struct _tagFwd
 } FWD, *PFWD;
 
 #define ES_BUFFER_SIZE (65536 * 10)
+#define ES_PARSE_BUFFER_SIZE (2 * 1024 * 1024)	// one PES packet for the ES parsers: a UHD I picture is larger than ES_BUFFER_SIZE
 typedef struct _tagTSParserVariables
 {
 	BOOL fRecordBufferActive[MAX_RECORD_BUFFERS];
@@ -1187,10 +1256,10 @@ typedef struct _tagTSParserVariables
 	int nBufferID;
 	int nBufferOffset;
 	int nBufferNumber;
-	int nPESLength[REAL_MAX_ES_PARSERS], nCCPESLength, nVideoPESLength[REAL_MAX_CHARTS];
+	int nPESLength[REAL_MAX_ES_PARSERS], nCCPESLength, nVideoPESLength[REAL_MAX_CHARTS], nVideoDataPESLength;
 	int nPreviousBuffers;
 	int nPacketLength;
-	int nESFillPtr[REAL_MAX_ES_PARSERS], nCCESFillPtr, nVideoESFillPtr[REAL_MAX_CHARTS];
+	int nESFillPtr[REAL_MAX_ES_PARSERS], nCCESFillPtr, nVideoESFillPtr[REAL_MAX_CHARTS], nVideoDataESFillPtr;
 	int nActivityByteCounter;
 	int nIncomingBufferLength;
 	int nActualMaxRecordBuffers;
@@ -1203,10 +1272,12 @@ typedef struct _tagTSParserVariables
 
 	BYTE * pOutputRecordPackets[MAX_RECORD_BUFFERS];
 	BYTE * pIncomingBuffer;
-	BYTE * bESBuffer[REAL_MAX_ES_PARSERS], * bCCESBuffer, *bVideoESBuffer[REAL_MAX_CHARTS];
+	BYTE * bESBuffer[REAL_MAX_ES_PARSERS], * bCCESBuffer, *bVideoESBuffer[REAL_MAX_CHARTS], * bVideoDataESBuffer;
 	DWORD * pIncomingTimestamps;
 
 } TSPARSERVARIABLES, *PTSPARSERVARIABLES;
+
+#include "t2mi.h"
 
 typedef struct tag_Variables
 {
@@ -1275,6 +1346,8 @@ typedef struct tag_Variables
 #define STREAM_TO_DVHS 4
 #define STREAM_TO_VLC 5
 #define STREAM_TO_ROKU 6
+#define STREAM_TO_FFPLAY 7
+#define STREAM_TO_POTPLAYER 8
 	int nStreamTo;
 	int nMemoryUsageItems;
 	int nSatellites;
@@ -1305,6 +1378,7 @@ typedef struct tag_Variables
 	int nATSCEITPID[64], nATSCETTPID[64];
 	int nATSCCETTPID;
 	int nControlServerPort;
+	DWORD dwControlServerAddress;		// to listen on, 0 for all; only from the command line
 	int nMinimumPATs, nMaximumMPEGPictures, nMaximumDCIIPictures, nMaximumH264Pictures;
 	int nRecordProgram;
 	int nTransmittingCount;
@@ -1425,6 +1499,8 @@ typedef struct tag_Variables
 	int nSyncThread_PacketLength;
 	int nSyncThread_PipeBytes;
 	int nSyncThread_SyncLossCount;
+	volatile int nSyncThread_GoodPackets;	// packets without the transport error flag, see TuneSource()
+	volatile BOOL fSyncThread_Flush;		// start again with the first buffer, see StartIncomingTSDataThread()
 	int nCurrentlySelectedMux;
 	int nInitialMuxIndex, nInitialSatelliteIndex;
 	int nPIDUsageStackedAreaChartIndex;
@@ -1560,6 +1636,77 @@ typedef struct tag_Variables
 	BOOL fWaitForCAThumbnail;
 	BOOL fShowScrambledChannels;
 	BOOL fControlServerEnabled;
+	BOOL fMediaHighway2;
+	BOOL fXMLUTF8;
+	BOOL fXMLTVExportUTC, fXMLTVExportScript, fXMLTVRemap, fXMLTVChannelsFirst;
+	BOOL fXMLTVNoSignalInfo;	// for one export of the control server
+	int nXMLTVTimeOffset;		// minutes, the same
+	char szXMLTVRemapFile[MAX_PATH];
+	char szXMLTVCreator[MAX_PATH];
+	char szXMLTVGenerator[MAX_PATH];
+	// interface and playback of 2.8.57 (ui_257.c)
+	BOOL fDontSortPAT, fIgnorePMTVersionChanges;
+	char szSearchString[256];
+	int nSearchFlags;
+	int nFindTable, nFindIndex;		// where Find next goes on
+	int nMuxStep;					// 1 or -1: the tune dialog takes the next or previous mux
+	BOOL fDontWarnAboutSatcoDXImport;
+	BOOL fAdminModeWarning;			// TRUE: not anymore
+	BOOL fDontWarnAboutRecordingErrors;
+	DWORD dwRecordingError;
+	BOOL fThumbnailThreadWarningShown;
+	BOOL fAllowPCSleep;
+	int nEPGTimeSource;
+	int nPlaybackDefaultApp;
+	BOOL fLiveMosaicInfo;			// TRUE: not anymore
+	char szPotPlayerExeLocation[MAX_PATH];
+	char szFFPlayExeLocation[MAX_PATH];
+	char szVLCExeMosaicLocation[MAX_PATH];
+	HANDLE hPlayerProcess;
+	DWORD dwPlayerProcessID;
+	int nStreamMonitorMinimumRate[8192];
+	int nIgnoreContinuityErrors[8192];
+	BYTE bPIDForwarderDropList[1024];
+	int nStreamMonitorEmailLimitedCount;
+	BOOL fStreamMonitorEmailLimited, fStreamMonitorLogTuner, fStreamMonitorWindowModal;
+	char szStreamMonitorLogFile[MAX_PATH];
+	char szStreamMonitorMailSubjectPrefix[128], szArchiveMailSubjectPrefix[128];
+	char szEmailDestinationName[MAX_PATH], szEmailFromName[MAX_PATH];
+	BOOL fRecordALPTS, fSplitRecordingOnCCError, fArchiveDeleteConfirm;
+	BOOL fStuffingEnabled;
+	int nStuffingRate;
+	BOOL fCaptionDecoderMaximized;
+	int nCaptionDecoderWindowX, nCaptionDecoderWindowY, nCaptionDecoderWindowW, nCaptionDecoderWindowH;
+	BOOL fCCXDSOnBothFields;
+	int nPriorSatelliteListX, nPriorSatelliteListY, nPriorSatelliteListWidth, nPriorSatelliteListHeight;
+	BOOL fSchedulerQuiet;
+	BOOL fForceASCIIDetails;
+	BOOL fIgnoreARIBCharacters;
+	int nForcedCharacterSet;
+	int nForceH264ProgramNumber;
+	BOOL fDontShowDVBTDeleteConfirmation;
+	BOOL fShowESPIDOnThumbnail;
+	BOOL fSyncThreadLowDelay;
+	BOOL fSelectAllAudioStreams;
+	char szProfileCommandLine[260];		// switches of a profile, used when it's started from the profile browser or by the scheduler
+	int nDisabledDecoderType;				// stream type the "Enable Decoder" menu was opened for
+	BOOL fISDBTJapan;						// ISDB-T channels of Japan, not of the Americas
+	int nMulticastList;						// --9n switch: UDPMulticast-n.lst
+	char szRTPLossFolder[MAX_PATH];
+	int nUDPMulticastOptions;				// check boxes of the multicast dialog (UDP_OPTION_)
+	BOOL fNonModalCharts;
+	BOOL fProgramUsageVideoFirst;
+	BOOL fScaleCCTEICounters;
+	BOOL fDiscardTEIPackets;
+	BOOL fLoggingCCTEILocal;
+	int nTSBitCounterRate;
+	BOOL fTSBitCounterAverages;
+	int nPIDGraphicWindowX, nPIDGraphicWindowY, nPIDGraphicWindowW, nPIDGraphicWindowH;
+	char szSaveGraphPNGFolder[MAX_PATH];
+	char szLogCCTEIFolder[MAX_PATH];
+	char szTSBitCounterFolder[MAX_PATH];
+	BOOL fDontShowControlServerWarning;
+	char szControlServerPassword[128];
 	BOOL fIgnorePSIP;
 	BOOL fSerialReceiverControlThreadRunning;
 	BOOL fKeepSpecialXMLCharacters;
@@ -1714,10 +1861,12 @@ typedef struct tag_Variables
 	BYTE * pRGB_14x9;
 	BYTE * pRGB_16x9;
 	BYTE * pRGB_AFD;
+	BYTE * pRGB_cue;
 	BYTE * pRGB_MPG2Video, * pRGB_BL_MPG2Video;
 	BYTE * pRGB_DCIIVideo, * pRGB_BL_DCIIVideo;
 	BYTE * pRGB_MPG4Video, * pRGB_BL_MPG4Video;
 	BYTE * pRGB_H264Video, * pRGB_BL_H264Video;
+	BYTE * pRGB_H265Video, * pRGB_BL_H265Video;
 	BYTE * pRGB_VC1Video, * pRGB_BL_VC1Video;
 	BYTE * pRGB_MPEGAudio, * pRGB_BL_MPEGAudio;
 	BYTE * pRGB_AC3Audio, * pRGB_BL_AC3Audio;
@@ -1739,6 +1888,7 @@ typedef struct tag_Variables
 	HTREEITEM hBATRootTreeItem;
 	HFONT hPIDFont;
 	HFONT hSourceInfoFont;
+	HFONT hDetailsFont;				// SI tree and details
 	HFONT hCourierNew;
 	HFONT hGPSDisplayFont;
 	HANDLE hRecordFile, hStradisReadPipe;
@@ -1802,7 +1952,6 @@ typedef struct tag_Variables
 	HWND hTableViewerSectionDisplayWindow;
 	HANDLE hCheckNewVersionThread;
 	HICON hCheckNewVersionStatusIconBad, hCheckNewVersionStatusIconGood;
-	HANDLE hCCLogFile;
 
 	SOCKET SocketControlBase, SocketControl;
 	SOCKET UDPsock;
@@ -1812,6 +1961,7 @@ typedef struct tag_Variables
 
 	CRITICAL_SECTION csEIT;
 	CRITICAL_SECTION csThumbnails;
+	CRITICAL_SECTION csStreamMonitorLog;
 	CRITICAL_SECTION csPipeBytes;
 	CRITICAL_SECTION csCCPipeBytes;
 	CRITICAL_SECTION csAutoRestartOnDataStopCounter;
@@ -1893,6 +2043,8 @@ typedef struct tag_Variables
 #define FORWARDER_PACKET_INTERLEAVE 1
 #define FORWARDER_PACKET_RANDOMIZER 2
 #define FORWARDER_PACKET_SYNCINVERT 4
+#define FORWARDER_PACKET_INVERSE 8		// the PIDs that aren't listed
+#define FORWARDER_COMMAND_QUIET 1		// lParam of the menu commands of the modules
 
 	csakey key;
 	BYTE cwkey[16];
@@ -1944,7 +2096,7 @@ typedef struct tag_Variables
 	char szProfileName[MAX_PATH];
 	char szBaseArchiveFolder[MAX_PATH];
 	char szEPGSaveFolder[MAX_PATH];
-	char szArchiveVLCCommand[MAX_PATH];
+	char szArchiveVLCCommand[MAX_PATH * 3];
 	char szAutoLoadPIDListFilename[MAX_PATH];
 	char szCopyProfileName[MAX_PATH];
 	char szNewProfileSource[MAX_PATH];
@@ -1984,6 +2136,14 @@ typedef struct tag_Variables
 
 	// ---- Features ported from TSReader 2.8.57 (decompiled reference) ----
 	BOOL fStreamType0x80AlwaysDCIIVideo;	// treat stream type 0x80 as DCII video even on DVB networks
+	int nMaximumH265Pictures;				// H.265 pictures to decode for a thumbnail, 0 turns them off
+	BOOL fIgnoreNULLCUEI;					// drop SCTE-35 splice_null messages
+	char szLogSCTE35Folder[MAX_PATH];
+	BOOL fQPSKRMode;						// swap the outer constellation points, for reversed QPSK
+	int nLastT2MIManualPID;
+	T2MI t2mi;								// DVB T2-MI mode, active when t2mi.nPID isn't 0
+	BOOL fKeepTSBuffers;					// SetupForNewStream: the source keeps running
+	volatile BOOL fPauseParsing, fParsingPaused;
 
 	BYTE bSafety[1 * 1024 * 1024];
 } VARIABLES, *PVARIABLES;
@@ -2016,10 +2176,10 @@ typedef struct _tagMPEIPPACKET
 
 typedef struct tagTSIDAssignments
 {
-	int nNTSCTSID;
-	int nNTSCChannel;
-	int nATSCChannel;
-	char szLocale[64];
+	int nTSID;
+	int nVirtualChannel;
+	int nRFChannel;
+	char szStation[64];
 } TSIDASSIGNMENTS;
 
 // Routines exported from TSReader_SourceHelper
@@ -2218,3 +2378,8 @@ typedef struct
 } sps_t;
 
 char * GetTSRVersion(char * szBuffer);
+
+// splash.c
+BOOL MemorialSplash_IsHidden(void);
+BOOL MemorialSplash_SetHidden(BOOL fHidden);
+void ShowMemorialSplash(HINSTANCE hInstance, const char * szTitle);

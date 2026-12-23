@@ -40,7 +40,7 @@ static int null_setup (ao_instance_t * _instance, int sample_rate, int * flags,
 
     *flags = instance->channels;
     *level = 1;
-    *bias = 0;
+    *bias = 384;	/* what float2s16_2 needs; 2.8.57 has this too */
 
     return 0;
 }

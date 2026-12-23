@@ -1,6 +1,8 @@
 [Setup]
-AppName=TSReaderPro
-AppVersion=2.8.53h-memorial
+; AppId keeps the name of the earlier versions, so that this one replaces them
+AppId=TSReaderPro
+AppName=TSReader CE
+AppVersion=2.8.58
 AppPublisher=COOL.STF
 AppPublisherURL=https://github.com/TSReader/TSReader
 DefaultDirName={commonpf32}\TSReaderPro
@@ -94,9 +96,9 @@ Source: "{#SourcePath}\Forwarders\*.dll"; DestDir: "{app}\Forwarders"; Flags: ig
 Source: "{#SourcePath}\Satellites\*.ini"; DestDir: "{app}\Satellites"; Flags: ignoreversion; Permissions: users-modify
 
 [Icons]
-Name: "{group}\TSReaderPro"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
-Name: "{group}\Uninstall TSReaderPro"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\TSReaderPro"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
+Name: "{group}\Uninstall TSReader CE"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\TSReaderPro.exe"; Description: "Launch TSReaderPro"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TSReaderPro.exe"; Description: "Launch TSReader CE"; Flags: nowait postinstall skipifsilent

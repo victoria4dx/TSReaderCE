@@ -23,6 +23,22 @@
 #include "winioctl.h"
 
 #include "TSReader.h"
+#include "es_parse.h"
+#include "viewers_257.h"
+#include "network_257.h"
+#include "scte35.h"
+#include "charting_257.h"
+#include "epg_257.h"
+#include "charset_257.h"
+#include "ui_257.h"
+#include "switches_257.h"
+#ifdef LITE
+#define PAT_PID 0x0000
+#define SDT_PID 0x0011
+#else LITE
+#define PAT_PID sw.nPATPID
+#define SDT_PID sw.nSDTPID
+#endif LITE
 #include "MDInterface.h"
 #include "bcdmux.h"
 #include "Md\MultiDec\Globals.h"
@@ -53,6 +69,8 @@ DWORD WINAPI RokuTelnetControlThread(LPVOID lpv);
 // Stuff in ControlServer.c
 BOOL StartControlServer();
 BOOL TerminateControlServer();
+#include "cs_257.h"
+void GetRecordStartTime();
 #endif LITE
 
 // Stuff in MPEG2Decoder.c
@@ -61,6 +79,7 @@ DWORD WINAPI MPEG2DecoderThread(LPVOID lpv);
 #ifndef LITE
 // Stuff in H264Decoder.c
 DWORD WINAPI H264DecoderThread(LPVOID lpv);
+DWORD WINAPI H265DecoderThread(LPVOID lpv);
 
 // Stuff in MPEG4Decoder.c
 DWORD WINAPI MPEG4DecoderThread(LPVOID lpv);
@@ -78,7 +97,6 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename);
 void XMLExport(HWND hDlg, HANDLE hXMLFile);
 void SIParserExport(HWND hDlg);
 void StartXMLExport(HWND hDlg, BOOL fXMLTVFormat);
-void XMLTVExport(HWND hDlg, HANDLE hXMLFile);
 
 
 #ifdef PRO
@@ -90,6 +108,7 @@ int GetEITConnectionCount();
 // Stuff in CCDecoder.c
 void ClosedCaptionDecoderToggle(HWND hWnd);
 void InputCCData(BYTE * pPESPacket, int nPESLength, int nChartIndex);
+void InputCCTimestamps(BYTE * pPESHeader, int nLength);
 
 // Stuff in VC1Decoder.c
 DWORD WINAPI VC1DecoderThread(LPVOID lpv);
@@ -97,15 +116,16 @@ DWORD WINAPI VC1DecoderThread(LPVOID lpv);
 // Stuff in archive.c
 BOOL StartArchivePrograms(HWND hWnd);
 void StopArchivePrograms(HWND hWnd);
+#define ARCHIVE_ONLY_STOP 1			// lParam of ID_RECORD_RECORDALLPROGRAMS, also in archive_257.h
 void ArchiveProgramData(BYTE * pBuffer, int nLength);
 void ViewArchivedFiles(HWND hWnd);
 BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 // Stuff in Forwarder.c
-BOOL StartUDPForwarder(HWND hWnd);
-BOOL StopUDPForwarder(HWND hWnd);
-void ForwardProgramData(BYTE * pBuffer, int nLength);
-void ForwarderModuleStartStop(HWND hWnd, int nIndex);
+#include "forwarder_257.h"
+#include "record_257.h"
+#include "source_257.h"
+#include "stats_257.h"
 
 // Stuff in StreamMonitor.c
 void MonitorProgramData(BYTE * pBuffer, int nLength);
@@ -167,11 +187,11 @@ extern char szProValue[];
  char szLiteWarning[] = {"This function is only available in registered versions of TSReader"};
  #else LITE
   #ifndef PRO
-   char gszAppName[32] = TEXT("TSReaderPro");
+   char gszAppName[32] = TEXT("TSReader CE");
   #else PRO
    #ifndef ZANALYZER
     #ifndef DTVSENTINEL
-     char gszAppName[32] = TEXT("TSReader Professional");
+     char gszAppName[32] = TEXT("TSReader CE");
     #else DTVSENTINEL
 	 char gszAppName[32] = TEXT("DTV Sentinel");
     #endif DTVSENTINEL
@@ -212,6 +232,11 @@ int  (* GetRetuneCount) (BOOL fReset);
 
 // forward declarations
 DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv);
+void WaitWhileParsingPaused();
+#ifndef LITE
+void SwapQPSKBits(BYTE * pTS, int nLength);
+int FindT2MIStreams(HWND hWndList, int * pnStream);
+#endif LITE
 
 // Some strings
 char gszDecimalString[] = {"(decimal)"};
@@ -225,6 +250,16 @@ void StartIncomingTSDataThread()
 
 	for (j = 0; j < MAX_TS_BUFFERS; j++)
 		v->ss.tsb[j].nSize = 0;
+
+	// The BDA modules deliver data since they were tuned. It didn't fit into the buffers while the plugins were
+	// loaded, so that there were hundreds of continuity errors, also in a recording that starts by itself
+	if (v->nSyncThread_GoodPackets > 0)
+	{
+		v->fSyncThread_Flush = TRUE;
+		for (j = 0; j < 50 && v->fSyncThread_Flush; j++)
+			Sleep(10);
+		v->fSyncThread_Flush = FALSE;
+	}
 
 	v->ss.fReadThreadTerminated = FALSE;
 	v->fDataReceviedInParseIncomingDataThread = FALSE;
@@ -250,7 +285,23 @@ void SaveSettings_New(HKEY hkReg)
 			{
 				BYTE * szString = (BYTE *)v + rl[nOffset].dwOffset;
 
+				// It's empty after Ctrl at the start, or if the module couldn't be loaded, and no other one was chosen
+				if (szString == (BYTE *)v->szSourceName && szString[0] == 0)
+					break;
 				RegSetValueEx(hkReg, rl[nOffset].szDescription, 0, REG_SZ, (BYTE *)szString, lstrlen(szString) + 1);
+			}
+			break;
+		case REG_BINARY:	// lists for the 8192 PIDs, mostly empty
+			{
+				BYTE * pData = (BYTE *)v + rl[nOffset].dwOffset;
+				DWORD i;
+
+				for (i = 0; i < rl[nOffset].dwSize && pData[i] == 0; i++)
+					;
+				if (i < rl[nOffset].dwSize)
+					RegSetValueEx(hkReg, rl[nOffset].szDescription, 0, REG_BINARY, pData, rl[nOffset].dwSize);
+				else
+					RegDeleteValue(hkReg, rl[nOffset].szDescription);
 			}
 			break;
 		}
@@ -321,6 +372,10 @@ void SaveSettings()
 			RegSetValueEx(hkMainReg, "ThumbnailProcessingThreadPriority", 0, REG_DWORD, (BYTE *)&v->nThumbnailProcessingThreadPriority, sizeof(DWORD));
 			RegSetValueEx(hkMainReg, "ESParsingCounterReload", 0, REG_DWORD, (BYTE *)&v->nESParsingCounterReload, sizeof(DWORD));
 		}
+
+#ifndef LITE
+		Charts_SaveSettings(hkMainReg);
+#endif LITE
 
 		// DiSEqC settings
 		i = TRUE;
@@ -432,11 +487,24 @@ void LoadSettings()
 						  &dwDisposition);
 	if (lKey == ERROR_SUCCESS)
 	{
+		// What a setting is until it's saved for the first time. For the pictures 0 is a valid setting: don't decode
+		v->nMaximumMPEGPictures = 4;
+		v->nMaximumDCIIPictures = 40;
+#ifndef LITE
+		v->nMaximumH264Pictures = 4;
+		v->nMaximumH265Pictures = 1;
+#endif LITE
+		v->nEPGHalfHourWidth = 2;
+		v->nEPGChannelHeight = 2;
+		v->nGraphRefreshRate = 1000;
+		v->nGraphHistoricalPoints = 300;
 		if (dwDisposition != REG_CREATED_NEW_KEY)
 		{
 			int i;
 
 v->nProcessPriority = NORMAL_PRIORITY_CLASS;
+#ifndef LITE
+#endif LITE
 
 			LoadSettings_New(hkMainReg);
 #ifdef PRO
@@ -450,8 +518,10 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 				v->nGPSLogSeconds = 5;
 #endif PRO
 #ifndef LITE
-			if (v->nMaximumH264Pictures <= 0)
+			if (v->nMaximumH264Pictures < 0)
 				v->nMaximumH264Pictures = 4;
+			if (v->nMaximumH265Pictures < 0)
+				v->nMaximumH265Pictures = 1;
 #endif LITE
 
 			if (lstrlen(v->szSplitFormatString) == 0)
@@ -497,6 +567,9 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 			RegQueryValueEx(hkMainReg, "IgnoredNetworks", NULL, &dwType, (BYTE *)&v->nIgnoredNetworks, &dwDataSize);
 
 #endif LITE
+#ifndef LITE
+			Charts_LoadSettings(hkMainReg);
+#endif LITE
 			if (v->nVLCPort <= 0)
 				v->nVLCPort = 1234;			
 			if (v->nStreamingPipeSize <= 0)
@@ -506,21 +579,18 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 			dwDataSize = sizeof(v->fHideWhenMinimized);
 			RegQueryValueEx(hkMainReg, "HideWhenMinimized", NULL, &dwType, (BYTE *)&v->fHideWhenMinimized, &dwDataSize);
 			v->nMinimumPATs = 5;
-			v->nMaximumMPEGPictures = 4;
-			v->nMaximumDCIIPictures = 40;
 			v->nTunerLoops = 1;
-			v->nEPGHalfHourWidth = 2;
-			v->nEPGChannelHeight = 2;
-			v->nGraphRefreshRate = 1000;
-			v->nGraphHistoricalPoints = 300;
+			if (v->nMaximumMPEGPictures < 0)
+				v->nMaximumMPEGPictures = 4;
+			if (v->nMaximumDCIIPictures < 0)
+				v->nMaximumDCIIPictures = 40;
+			if (v->nEPGHalfHourWidth < 1 || v->nEPGHalfHourWidth > 10)
+				v->nEPGHalfHourWidth = 2;
+			if (v->nGraphRefreshRate <= 0)
+				v->nGraphRefreshRate = 1000;
 #ifndef LITE
 			dwDataSize = sizeof(v->nMinimumPATs);
 			RegQueryValueEx(hkMainReg, "MinimumPATs", NULL, &dwType, (BYTE *)&v->nMinimumPATs, &dwDataSize);
-			if (v->nMaximumMPEGPictures == 0)
-				v->nMaximumMPEGPictures = 4;
-			if (v->nMaximumDCIIPictures == 0)
-				v->nMaximumDCIIPictures = 40;
-			
 			v->fAllowResizing = TRUE;
 			if (v->nControlServerPort == 0)
 				v->nControlServerPort = 1399;
@@ -536,7 +606,7 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 				v->nEITServerPort = 1401;			
 			if (v->nStreamMonitorAlarmTimeout == 0)
 				v->nStreamMonitorAlarmTimeout = 10;
-			if (v->nGraphHistoricalPoints == 0)
+			if (v->nGraphHistoricalPoints <= 0)
 				v->nGraphHistoricalPoints = 300;
 		
 			for (i = 0; i < MONITOR_COUNT; i++)
@@ -687,6 +757,7 @@ v->nProcessPriority = NORMAL_PRIORITY_CLASS;
 			GetCurrentDirectory(sizeof(v->ss.szTransportStreamInitialDir), v->ss.szTransportStreamInitialDir);
 			GetCurrentDirectory(sizeof(v->szHTMInitialDir), v->szHTMInitialDir);
 			GetCurrentDirectory(sizeof(v->szXMLInitialDir), v->szXMLInitialDir);
+			GetCurrentDirectory(sizeof(v->szLogSCTE35Folder), v->szLogSCTE35Folder);
 			v->szRecordFile[0] = '\0';
 
 			v->fRecordPIDNoTSHeader = FALSE;
@@ -840,7 +911,7 @@ int GetNextESPID(BOOL fReset, int nES)
 			}
 			if (v->fPIDActive[v->pat.pmt[nPMTIndex].es[nESIndex].nESPID] == FALSE)
 			{
-				char szTemp[256];
+				char szTemp[1024];
 				wsprintf(szTemp, "TSReader: Ignore program %d (ES PID 0x%04x) - PID not active\n", 
 					v->pat.pmt[nPMTIndex].nProgramNumber, v->pat.pmt[nPMTIndex].es[nESIndex].nESPID);
 				continue;	// ignore empty streams
@@ -890,8 +961,21 @@ int GetNextESPID(BOOL fReset, int nES)
 				}
 				else if (IsTeleTextOrVBIStream(nPMTIndex, nESIndex) == TRUE)
 					v->nESParseType[nES] = PARSE_ES_TYPE_TELETEXT;
+#ifndef LITE
+				else if (IsEAC3AudioStream(nPMTIndex, nESIndex) == TRUE)
+					v->nESParseType[nES] = PARSE_ES_TYPE_EAC3_AUDIO;
+#endif LITE
 				break;
 #ifndef LITE
+			case 0x87:	// ATSC E-AC3 audio
+				v->nESParseType[nES] = PARSE_ES_TYPE_EAC3_AUDIO;
+				break;
+			case 0x24:	// H.265 video
+				v->nESParseType[nES] = PARSE_ES_TYPE_H265_VIDEO;
+				v->fESParseDecoderStartedLibMPEG[nES] = FALSE;
+				v->fESParseDecoderCompletedLibMPEG[nES] = FALSE;
+				v->fESParseDecodedHeader[nES] = FALSE;
+				break;
 			case 0x0f:	// MPEG-2 AAC audio
 				v->nESParseType[nES] = PARSE_ES_TYPE_MPEG2_AAC_AUDIO;
 				v->fESParseDecoderStartedLibMPEG[nES] = FALSE;
@@ -975,6 +1059,12 @@ int GetNextESPID(BOOL fReset, int nES)
 	case PARSE_ES_TYPE_H264_VIDEO:
 		wsprintf(szTemp, "Parsing H.264 video stream from program %d on PID %s", v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber, FormatTooltipPID(v->nESParsePID[nES]));
 		break;
+	case PARSE_ES_TYPE_H265_VIDEO:
+		wsprintf(szTemp, "Parsing H.265 video stream from program %d on PID %s", v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber, FormatTooltipPID(v->nESParsePID[nES]));
+		break;
+	case PARSE_ES_TYPE_EAC3_AUDIO:
+		wsprintf(szTemp, "Parsing EAC-3 audio stream from program %d on PID %s", v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber, FormatTooltipPID(v->nESParsePID[nES]));
+		break;
 	case PARSE_ES_TYPE_MPEG4_VIDEO:
 		wsprintf(szTemp, "Parsing MPEG-4 video stream from program %d on PID %s", v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber, FormatTooltipPID(v->nESParsePID[nES]));
 		break;
@@ -998,7 +1088,7 @@ int GetNextESPID(BOOL fReset, int nES)
 		if (v->pChannelData[v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber] != NULL)
 		{
 			lstrcat(szTemp, " (");
-			lstrcat(szTemp, v->pChannelData[v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber]->szShortName);
+			lstrcat(szTemp, Text_ShortName(v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber));
 			lstrcat(szTemp, ")");
 		}
 		UpdateMainStatusText(szTemp);
@@ -1048,32 +1138,67 @@ int GetNextESPID(BOOL fReset, int nES)
 }
 
 #ifndef LITE
+// Keep a copy of the parsed header with the ES
+static void SetESParsedData(int nES, void * pParsed, int nSize)
+{
+	BYTE ** ppParsedData = &v->pat.pmt[v->nESParsePMTIndex[nES]].es[v->nESParseESIndex[nES]].pParsedData;
+	BYTE * pOldData = *ppParsedData;
+
+	if (pOldData != NULL && LocalSize(pOldData) == (SIZE_T)nSize)
+		memcpy(pOldData, pParsed, nSize);
+	else
+	{
+		BYTE * pNewData = LocalAlloc(LPTR, nSize);
+		if (pNewData == NULL)
+			return;
+		memcpy(pNewData, pParsed, nSize);
+		*ppParsedData = pNewData;
+		if (pOldData != NULL)
+			LocalFree(pOldData);
+	}
+}
+
+static void SEIUserDataCallback(BYTE * pUserData, int nLength, void * pContext)
+{
+	int nES = *(int *)pContext;
+	QuickParseUserData(pUserData, nLength, v->nESParsePMTIndex[nES], v->nESParseESIndex[nES], nES);
+}
+
 BOOL DecodeH264Video(BYTE * pPESPacket, int nPacketLength, int nES)
 {
 	int nOffset = 0;
 	BOOL fRetVal = FALSE;
 
+	ParseSEIUserData(pPESPacket, nPacketLength, FALSE, SEIUserDataCallback, &nES);
 	if (v->fESParseDecodedHeader[nES] == FALSE)
 	{
+		PARSEDH264VIDEO h264;
+
+		if (ParseH264SequenceHeader(pPESPacket, nPacketLength, &h264) == FALSE)
+			return FALSE;
+		SetESParsedData(nES, &h264, sizeof(h264));
+		v->fESParseDecodedHeader[nES] = TRUE;
 		for (nOffset = 0; nOffset < nPacketLength - 5; nOffset++)
 		{
 			if (    (pPESPacket[nOffset + 0] == 0x00)
 				 && (pPESPacket[nOffset + 1] == 0x00)
 				 && (pPESPacket[nOffset + 2] == 0x00)
 				 && (pPESPacket[nOffset + 3] == 0x01)
-				 && ((pPESPacket[nOffset + 4] & 0x0f) == 0x07) )
-			{
-				v->fESParseDecodedHeader[nES] = TRUE;
+				 && ((pPESPacket[nOffset + 4] & 0x1f) == 0x07) )
 				break;
-			}
 		}
+		if (nOffset >= nPacketLength - 5)
+			nOffset = 0;		// the SPS has a three byte start code: send everything
 	}
-	if (v->fESParseDecodedHeader[nES] == FALSE)
-		return FALSE;
 
 	// Decode the video for a thumbnail view
 	if (v->nThumbnailProcessingThreadPriority == 3)
 		return TRUE;	// disabled
+	if (v->nMaximumH264Pictures == 0)
+	{
+		SetupDecoderDisabledThumbnail(v->nESParsePMTIndex[nES], v->nESParseESIndex[nES], "H.264 decoding is turned off");
+		return TRUE;
+	}
 
 	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
 	if (v->fESParseDecoderStartedLibMPEG[nES] == FALSE)
@@ -1122,6 +1247,80 @@ BOOL DecodeH264Video(BYTE * pPESPacket, int nPacketLength, int nES)
 	return fRetVal;
 }
 
+BOOL DecodeH265Video(BYTE * pPESPacket, int nPacketLength, int nES)
+{
+	BOOL fRetVal = FALSE;
+
+	ParseSEIUserData(pPESPacket, nPacketLength, TRUE, SEIUserDataCallback, &nES);
+	if (v->fESParseDecodedHeader[nES] == FALSE)
+	{
+		PARSEDH265VIDEO h265;
+
+		if (ParseH265SequenceHeader(pPESPacket, nPacketLength, &h265) == FALSE)
+			return FALSE;
+		SetESParsedData(nES, &h265, sizeof(h265));
+		v->fESParseDecodedHeader[nES] = TRUE;
+	}
+
+	// Decode the video for a thumbnail view
+	if (v->nThumbnailProcessingThreadPriority == 3)
+		return TRUE;	// disabled
+	if (v->nMaximumH265Pictures == 0)
+	{
+		SetupDecoderDisabledThumbnail(v->nESParsePMTIndex[nES], v->nESParseESIndex[nES], "H.265 decoding is turned off");
+		return TRUE;
+	}
+
+	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
+	if (v->fESParseDecoderStartedLibMPEG[nES] == FALSE)
+	{
+		DWORD dwThreadID;
+		HANDLE hThread;
+
+		v->fESParseDecoderStartedLibMPEG[nES] = TRUE;
+		CreatePipe(&v->hMPEGDecoderReadPipe[nES], &v->hMPEGDecoderWritePipe[nES], NULL, v->nThumbnailPipeSize * 1024 * 1024);
+		v->esparserinfo[nES].nProgramNumber = v->pat.pmt[v->nESParsePMTIndex[nES]].nProgramNumber;
+		v->esparserinfo[nES].nES = nES;
+		hThread = CreateThread(NULL, 0, H265DecoderThread, (LPVOID)&v->esparserinfo[nES], 0, &dwThreadID);
+		switch(v->nThumbnailProcessingThreadPriority)
+		{
+		case 0:
+			SetThreadPriority(hThread, THREAD_PRIORITY_NORMAL);
+			break;
+		case 1:
+			SetThreadPriority(hThread, THREAD_PRIORITY_HIGHEST);
+			break;
+		case 2:
+			SetThreadPriority(hThread, THREAD_PRIORITY_IDLE);
+			break;
+		}
+		CloseHandle(hThread);
+	}
+	else
+	{
+		if (v->fESParseDecoderCompletedLibMPEG[nES] == TRUE)
+			fRetVal = TRUE;
+	}
+	LeaveCriticalSection(&v->esparserinfo[nES].csThreadSignal);
+	if (!fRetVal && nPacketLength > 0)
+	{
+		DWORD dwWritten;
+
+		WriteFile(v->hMPEGDecoderWritePipe[nES], &nPacketLength, sizeof(nPacketLength), &dwWritten, NULL);
+		WriteFile(v->hMPEGDecoderWritePipe[nES], pPESPacket, nPacketLength, &dwWritten, NULL);
+	}
+	return fRetVal;
+}
+
+BOOL DecodeEAC3AudioHeader(BYTE * pPESPacket, int nPacketLength, int nES)
+{
+	PARSEDEAC3AUDIO eac3;
+
+	if (ParseEAC3Header(pPESPacket, nPacketLength, &eac3) == FALSE)
+		return FALSE;
+	SetESParsedData(nES, &eac3, sizeof(eac3));
+	return TRUE;		// liba52 can't decode E-AC3, so there's no audio thumbnail
+}
 
 BOOL DecodeMPEG4Video(BYTE * pPESPacket, int nPacketLength, int nES)
 {
@@ -1357,6 +1556,15 @@ BOOL DecodeMPEG2Video(BYTE * pPESPacket, int nPacketLength, int nES)
 	// Decode the video for a thumbnail view
 	if (v->nThumbnailProcessingThreadPriority == 3)
 		return TRUE;	// disabled
+	{
+		BOOL fDCII = v->pat.pmt[v->nESParsePMTIndex[nES]].es[v->nESParseESIndex[nES]].nStreamType == 0x80;
+
+		if ((fDCII ? v->nMaximumDCIIPictures : v->nMaximumMPEGPictures) == 0)
+		{
+			SetupDecoderDisabledThumbnail(v->nESParsePMTIndex[nES], v->nESParseESIndex[nES], fDCII ? "DCII decoding is turned off" : "MPEG-2 decoding is turned off");
+			return TRUE;
+		}
+	}
 
 	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
 	if (v->fESParseDecoderStartedLibMPEG[nES] == FALSE)
@@ -1698,6 +1906,7 @@ BOOL DecodeTeletextVBIHeader(BYTE * pPESPacket, int nPESPacketLength, int nES)
 			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0x02
 			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0x10
 			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0x1b
+			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0x24
 			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0x80
 			|| v->pat.pmt[v->nESParsePMTIndex[nES]].es[nESIndex].nStreamType == 0xea)
 		{		
@@ -1718,17 +1927,24 @@ BOOL DecodeMPEGAACAudio(BYTE * pPESPacket, int nPacketLength, int nES)
 
 	if (v->fESParseDecoderStartedLibMPEG[nES] == FALSE)
 	{
-		for (nOffset = 0; nOffset < nPacketLength - 4; nOffset++)
+		// 0x0f should be ADTS and 0x11 LATM, but look for the other one too
+		PARSEDAACAUDIO aac = {0};
+		BOOL fLATMFirst = (v->nESParseType[nES] == PARSE_ES_TYPE_MPEG4_AAC_AUDIO);
+		BOOL fLATM = FALSE;
+
+		if (fLATMFirst)
+			fLATM = ParseAACLATMHeader(pPESPacket, nPacketLength, &aac);
+		if (!fLATM && ParseAACADTSHeader(pPESPacket, nPacketLength, &aac, &nOffset) == FALSE)
 		{
-			int syncword = (pPESPacket[nOffset + 0]  << 8 | pPESPacket[nOffset + 1]);
-			if ( ((syncword & 0xfff8) == 0xfff8) && (syncword != 0xffff) )
-			{
-				break;
-			}
+			if (!fLATMFirst)
+				fLATM = ParseAACLATMHeader(pPESPacket, nPacketLength, &aac);
+			if (!fLATM)
+				return FALSE;	// didn't find sync
 		}
+		SetESParsedData(nES, &aac, sizeof(aac));
+		if (fLATM)
+			return TRUE;		// libfaad can't decode LATM
 	}
-	if (nOffset == nPacketLength - 4)
-		return FALSE;		// didn't find sync
 
 	// Decode the audio for a thumbnail view
 	if (v->nThumbnailProcessingThreadPriority == 3 || !v->fAudioThumbnails)
@@ -1967,7 +2183,7 @@ void GetCurrentEITEvent(int nServiceID, char * szEITEventName)
 			{
 				int i;
 
-				lstrcpy(szEITEventName, pCurrent->szEventName);
+				Text_Copy(szEITEventName, 256, Text_ANSI(pCurrent->szEventName, pCurrent->nNameCharSet));
 				for (i = 0; i < lstrlen(szEITEventName); i++)
 				{
 					switch(szEITEventName[i])
@@ -2189,13 +2405,13 @@ void WritePATandPMTandSDT()
 	DWORD dwWritten;
 	DWORD dwTotalWritten = 0;
 
-	WriteFile(v->hRecordFile, v->out_pat, 188, &dwWritten, NULL);
+	WriteRecordFile(v->hRecordFile, v->out_pat, 188, &dwWritten);
 	dwTotalWritten += dwWritten;
 	v->dTotalRecorded += (double)dwWritten;
 	v->dThisFileRecorded += (double)dwWritten;
 	UpdatePATContinuity();
 	
-	WriteFile(v->hRecordFile, v->out_pmt, 188 * v->nOutputPMTPackets, &dwWritten, NULL);
+	WriteRecordFile(v->hRecordFile, v->out_pmt, 188 * v->nOutputPMTPackets, &dwWritten);
 	dwTotalWritten += dwWritten;
 	v->dTotalRecorded += (double)dwWritten;
 	v->dThisFileRecorded += (double)dwWritten;
@@ -2206,7 +2422,7 @@ void WritePATandPMTandSDT()
 		 && v->nRecordVideoPID != 0x0010 
 		 && v->nStreamTo != STREAM_TO_STRADIS)
 	{
-		WriteFile(v->hRecordFile, v->out_sdt, 188, &dwWritten, NULL);
+		WriteRecordFile(v->hRecordFile, v->out_sdt, 188, &dwWritten);
 		dwTotalWritten += dwWritten;
 		v->dTotalRecorded += (double)dwWritten;
 		v->dThisFileRecorded += (double)dwWritten;
@@ -2559,6 +2775,7 @@ BOOL CALLBACK RecordAdvancedFileDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 	case WM_INITDIALOG:
 		CheckDlgButton(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD, v->fAdvancedRecordRemoveOldEnabled);
 		CheckDlgButton(hDlg, IDC_ADVANCED_RECORD_UTC, v->fAdvancedRecordUTCTime);
+		CheckDlgButton(hDlg, IDC_ADVANCED_RECORD_SPLIT_CC, v->fSplitRecordingOnCCError);
 		SetDlgItemInt(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD_SIZE, v->nAdvancedRecordRemoveOldLimitGB, FALSE);
 		SetFocus(GetDlgItem(hDlg, IDOK));
 		break;
@@ -2571,7 +2788,7 @@ BOOL CALLBACK RecordAdvancedFileDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 		case IDOK:
 			{
 				int nNewLimit = GetDlgItemInt(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD_SIZE, NULL, FALSE);
-				if (nNewLimit == 0)
+				if (nNewLimit == 0 && IsDlgButtonChecked(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD))
 				{
 					MessageBox(hDlg, "Limit must be non-zero", gszAppName, MB_ICONWARNING);
 					SetFocus(GetDlgItem(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD_SIZE));
@@ -2580,6 +2797,9 @@ BOOL CALLBACK RecordAdvancedFileDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPA
 				v->nAdvancedRecordRemoveOldLimitGB = nNewLimit;
 				v->fAdvancedRecordRemoveOldEnabled = IsDlgButtonChecked(hDlg, IDC_ADVANCED_RECORD_REMOVE_OLD);
 				v->fAdvancedRecordUTCTime = IsDlgButtonChecked(hDlg, IDC_ADVANCED_RECORD_UTC);
+				v->fSplitRecordingOnCCError = IsDlgButtonChecked(hDlg, IDC_ADVANCED_RECORD_SPLIT_CC);
+				EnableWindow(GetDlgItem(GetParent(hDlg), IDC_RECORD_SPLIT_CAPTION), v->fSplitRecord || v->fSplitRecordingOnCCError);
+				EnableWindow(GetDlgItem(GetParent(hDlg), IDC_RECORD_FILENAME_SAMPLE), v->fSplitRecord || v->fSplitRecordingOnCCError);
 				EndDialog(hDlg, TRUE);
 			}
 			break;
@@ -2703,8 +2923,8 @@ BOOL CALLBACK RecordDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_SIZE), v->fSplitRecord);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_MB_LIMIT), v->fSplitRecord);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SEC_LIMIT), v->fSplitRecord);
-				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_CAPTION), v->fSplitRecord);
-				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_FILENAME_SAMPLE), v->fSplitRecord);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_CAPTION), v->fSplitRecord || v->fSplitRecordingOnCCError);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_FILENAME_SAMPLE), v->fSplitRecord || v->fSplitRecordingOnCCError);
 				SetDlgItemInt(hDlg, IDC_RECORD_SPLIT_SIZE, v->nSplitFileSize, FALSE);
 				SendDlgItemMessage(hDlg, IDC_RECORD_TITLE, EM_LIMITTEXT, sizeof(v->szRecordTitle) - 1, 0);
 				SetDlgItemText(hDlg, IDC_RECORD_TITLE, v->szRecordTitle);
@@ -2744,6 +2964,10 @@ BOOL CALLBACK RecordDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 				ShowWindow(GetDlgItem(hDlg, IDC_RECORD_ADVANCED_FILE), SW_SHOW);
 				ShowWindow(GetDlgItem(hDlg, IDC_RECORD_ADVANCED_MUX), SW_SHOW);
 #endif PRO
+				CheckDlgButton(hDlg, v->fRecordALPTS ? IDC_RECORD_ALP : IDC_RECORD_TS, BST_CHECKED);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_TS), TRUE);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_ALP), TRUE);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_STREAM_CAPTION), TRUE);
 			}
 			else
 #endif LITE
@@ -2760,7 +2984,11 @@ BOOL CALLBACK RecordDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 					}
 					else
 #endif LITE
-						CheckDlgButton(hDlg, IDC_RECORD_TS, BST_CHECKED);
+						CheckDlgButton(hDlg, v->fRecordALPTS ? IDC_RECORD_ALP : IDC_RECORD_TS, BST_CHECKED);
+					EnableWindow(GetDlgItem(hDlg, IDC_RECORD_ALP), TRUE);
+#ifdef PRO
+					ShowWindow(GetDlgItem(hDlg, IDC_RECORD_ADVANCED_FILE), SW_SHOW);
+#endif PRO
 					EnableWindow(GetDlgItem(hDlg, IDC_RECORD_TS), TRUE);
 					EnableWindow(GetDlgItem(hDlg, IDC_RECORD_PS), TRUE);
 					EnableWindow(GetDlgItem(hDlg, IDC_RECORD_STREAM_CAPTION), TRUE);
@@ -2785,6 +3013,9 @@ BOOL CALLBACK RecordDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 						case 0x02:	// MPEG-2 video
 						case 0x10:	// MPEG-4 video
 						case 0x1b:	// H264 video
+						case 0x21:	// JPEG 2000
+						case 0x24:	// H.265
+						case 0x32:	// H.266
 						case 0x80:	// DCII video
 						case 0xea:	// WMV9 video
 							if (v->pat.pmt[v->nSelectedProgram].es[i].nStreamType == 0x80
@@ -2819,7 +3050,7 @@ BOOL CALLBACK RecordDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 								{
 									if (   (v->fRecordDialogStreamOnly == TRUE)
 										&& (v->nStreamTo != STREAM_TO_DVHS)
-										&& (v->nStreamTo != STREAM_TO_VLC)
+										&& !IS_HTTP_PLAYER(v->nStreamTo)
 										&& (v->nStreamTo != STREAM_TO_XNS)
 										&& (v->nStreamTo != STREAM_TO_ROKU)
 										&& (v->pat.pmt[v->nSelectedProgram].es[i].nStreamType == 0x81) )
@@ -2871,7 +3102,13 @@ Record_BuildESListDefault:
 					break;
 				}
 				SendDlgItemMessage(hDlg, IDC_RECORD_VIDEO_ES, LB_SETCURSEL, 0, 0);
-				SendDlgItemMessage(hDlg, IDC_RECORD_AUDIO_ES, LB_SETSEL, TRUE, 0);
+				if (v->fSelectAllAudioStreams)
+				{
+					for (i = 0; i < v->nAudioStreams; i++)
+						SendDlgItemMessage(hDlg, IDC_RECORD_AUDIO_ES, LB_SETSEL, TRUE, i);
+				}
+				else
+					SendDlgItemMessage(hDlg, IDC_RECORD_AUDIO_ES, LB_SETSEL, TRUE, 0);
 			}
 			v->fAutoRecordSubtitles = FALSE;
 			if (v->nAutoRecord != AUTO_RECORD_NONE)
@@ -3058,6 +3295,9 @@ Record_BuildESListDefault:
 								SetFocus(GetDlgItem(hDlg, IDC_RECORD_SPLIT_SIZE));
 								break;
 							}
+						}
+						if (v->fSplitRecord || Record_SplitsOnCCError())
+						{
 							v->nSplitFileNumber = 1;
 							v->lnRecordSplitPCR = -1;
 							GenerateSplitFilename(v->szRecordFile, v->szActualRecordFile, v->szSplitFormatString, v->nSplitFileNumber);
@@ -3100,6 +3340,7 @@ Record_BuildESListDefault:
 							wsprintf(szTemp, "Recording to %s", v->szActualRecordFile);
 							UpdateSecondaryStatusText(szTemp);
 						}
+						Record_FileOpened(v->hRecordFile);
 						GetDlgItemText(hDlg, IDC_RECORD_TITLE, v->szRecordTitle, sizeof(v->szRecordTitle));
 						if (lstrlen(v->szRecordTitle) == 0)
 							lstrcpy(v->szRecordTitle, " ");
@@ -3110,6 +3351,7 @@ Record_BuildESListDefault:
 				break;
 			case IDC_RECORD_PS:
 			case IDC_RECORD_TS:
+			case IDC_RECORD_ALP:
 #ifdef LITE
 				if (LOWORD(wParam) == IDC_RECORD_PS)
 				{
@@ -3126,11 +3368,14 @@ Record_BuildESListDefault:
 				{
 					if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_PROGRAM_STREAM_WARNING), hDlg, PSWarningDlgProc) == FALSE)
 					{
-						CheckDlgButton(hDlg, IDC_RECORD_TS, BST_CHECKED);
+						CheckDlgButton(hDlg, v->fRecordALPTS ? IDC_RECORD_ALP : IDC_RECORD_TS, BST_CHECKED);
 						CheckDlgButton(hDlg, IDC_RECORD_PS, BST_UNCHECKED);
 						break;
 					}
 				}
+				v->fRecordALPTS = IsDlgButtonChecked(hDlg, IDC_RECORD_ALP);
+				if (v->fRecordAllTS)
+					break;
 				v->fRecordProgramStream = IsDlgButtonChecked(hDlg, IDC_RECORD_PS);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_TITLE), !v->fRecordProgramStream);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_TITLE_CAPTION), !v->fRecordProgramStream);				
@@ -3145,7 +3390,7 @@ Record_BuildESListDefault:
 					ofn.hwndOwner = hDlg;
 					ofn.lpstrFile = v->szRecordFile;
 					ofn.nMaxFile = MAX_PATH;
-					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0All Files (*.*)\0*.*\0\0");	
+					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0ALP Files (*.alpts)\0*.alpts\0All Files (*.*)\0*.*\0\0");	
 					ofn.lpstrTitle = TEXT("Record Stream");
 					ofn.lpstrDefExt = TEXT("mpg");
 					ofn.lpstrInitialDir = v->ss.szTransportStreamInitialDir;
@@ -3160,8 +3405,8 @@ Record_BuildESListDefault:
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_SIZE), v->fSplitRecord);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_MB_LIMIT), v->fSplitRecord);
 				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SEC_LIMIT), v->fSplitRecord);
-				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_CAPTION), v->fSplitRecord);
-				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_FILENAME_SAMPLE), v->fSplitRecord);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_SPLIT_CAPTION), v->fSplitRecord || v->fSplitRecordingOnCCError);
+				EnableWindow(GetDlgItem(hDlg, IDC_RECORD_FILENAME_SAMPLE), v->fSplitRecord || v->fSplitRecordingOnCCError);
 				SetFocus(GetDlgItem(hDlg, IDC_RECORD_SPLIT_SIZE));
 				break;
 			case IDCANCEL:
@@ -3934,6 +4179,10 @@ void EnableOrDisableStreamMenuItems(HWND hDlg, BOOL fEnable)
 		EnableMenuItem(hMenu, ID_RECORD_RECORDPROGRAMTODVHS, uOptions);
 	if (v->fVLCInterface && v->nStreamTo != STREAM_TO_VLC)
 		EnableDisableVLCMenuItems(hMenu, uOptions);
+	if (v->fVLCInterface && v->nStreamTo != STREAM_TO_FFPLAY)
+		EnableMenuItem(hMenu, ID_PLAYBACK_FFPLAY, uOptions);
+	if (v->fVLCInterface && v->nStreamTo != STREAM_TO_POTPLAYER)
+		EnableMenuItem(hMenu, ID_PLAYBACK_POTPLAYER, uOptions);
 	if (v->fVLCInterface && v->nStreamTo != STREAM_TO_ROKU)
 		EnableMenuItem(hMenu, ID_PLAYBACK_ROKUHD1000, uOptions);
 }
@@ -3967,13 +4216,6 @@ BOOL CALLBACK VLCConnectionDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 	}
 
 	return FALSE;
-}
-
-DWORD WINAPI LaunchVLCThread(LPVOID lpv)
-{
-	if (WinExec((char *)lpv, SW_SHOW) <= 31)
-		MessageBox(v->hDlgSIParser, "Unable to start VLC - check location in the Settings/VLC dialog", gszAppName, MB_ICONSTOP);
-	return 0;
 }
 
 BOOL CALLBACK EITLanguageSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -4089,21 +4331,7 @@ void StreamDecoder(HWND hWnd)
 		case STREAM_TO_VLC:
 			{
 				int i;
-				if (v->fVLCControl == TRUE)
-				{
-					HWND hWndVLC;
-					char szClass[] = {"wxWindowClassNR"};
-
-					hWndVLC = FindWindow(szClass, "VLC media player");
-					if (hWndVLC == NULL)
-						lstrcpy(szClass, "wxWindowClass");
-
-					while ( (hWndVLC = FindWindow(szClass, "VLC media player")) != NULL)
-					{
-						PostMessage(hWndVLC, WM_CLOSE, 0, 0);
-						Sleep(100);
-					}
-				}
+				StopPlayer();
 				CheckMenuItem(GetMenu(hWnd), ID_PLAYBACK_VLC_1 + v->nVLCPlaybackConfig, MF_UNCHECKED | MF_BYCOMMAND); 
 				for (i = 0; i < MAX_VLC_CONFIGURATIONS; i++)
 				{
@@ -4111,6 +4339,11 @@ void StreamDecoder(HWND hWnd)
 						EnableMenuItem(GetMenu(hWnd), ID_PLAYBACK_VLC_1 + i, MF_ENABLED | MF_BYCOMMAND);
 				}
 			}
+			break;
+		case STREAM_TO_FFPLAY:
+		case STREAM_TO_POTPLAYER:
+			StopPlayer();
+			CheckMenuItem(GetMenu(hWnd), v->nStreamTo == STREAM_TO_FFPLAY ? ID_PLAYBACK_FFPLAY : ID_PLAYBACK_POTPLAYER, MF_UNCHECKED | MF_BYCOMMAND);
 			break;
 		case STREAM_TO_ROKU:
 			CheckMenuItem(GetMenu(hWnd), ID_PLAYBACK_ROKUHD1000, MF_UNCHECKED | MF_BYCOMMAND);
@@ -4168,6 +4401,8 @@ void StreamDecoder(HWND hWnd)
 				v->hStradisInterface = LoadLibrary("TSReader_DVHS.dll");
 				break;
 			case STREAM_TO_VLC:
+			case STREAM_TO_FFPLAY:
+			case STREAM_TO_POTPLAYER:
 			case STREAM_TO_ROKU:
 				v->hStradisInterface = LoadLibrary("TSReader_VLC.dll");
 				break;
@@ -4214,6 +4449,10 @@ void StreamDecoder(HWND hWnd)
 						}
 					}
 					break;
+				case STREAM_TO_FFPLAY:
+				case STREAM_TO_POTPLAYER:
+					CheckMenuItem(GetMenu(hWnd), v->nStreamTo == STREAM_TO_FFPLAY ? ID_PLAYBACK_FFPLAY : ID_PLAYBACK_POTPLAYER, MF_CHECKED | MF_BYCOMMAND);
+					break;
 				case STREAM_TO_ROKU:
 					CheckMenuItem(GetMenu(hWnd), ID_PLAYBACK_ROKUHD1000, MF_CHECKED | MF_BYCOMMAND);
 					break;
@@ -4234,6 +4473,7 @@ void StreamDecoder(HWND hWnd)
 					WritePATandPMTandSDT();
 				v->fLiteMonitorThreadActive = FALSE;
 				v->dwRecordTickCounter = GetTickCount();
+				GetRecordStartTime();
 				v->fRecording = TRUE;
 
 				switch(v->nStreamTo)
@@ -4242,11 +4482,10 @@ void StreamDecoder(HWND hWnd)
 					{
 						if (v->fVLCControl)
 						{
-							DWORD dwThreadID;
-							HANDLE hThread;
 							char * szIPPtr;
 							char szIP[128];
 							char szTemp[512];
+							char szArguments[1024];
 
 							wsprintf(szIP, "http://127.0.0.1:%d", v->nVLCPort);					
 							lstrcpy(szTemp, v->szVLCConfigCommand[v->nVLCPlaybackConfig]);
@@ -4254,20 +4493,14 @@ void StreamDecoder(HWND hWnd)
 							if (szIPPtr != NULL)
 							{
 								*szIPPtr = '\0';
-								lstrcpy(v->szVLCCommand, v->szVLCExeLocation);
-								lstrcat(v->szVLCCommand, " ");
-								lstrcat(v->szVLCCommand, szTemp);
-								lstrcat(v->szVLCCommand, szIP);
-								lstrcat(v->szVLCCommand, &szIPPtr[4]);
+								lstrcpy(szArguments, szTemp);
+								lstrcat(szArguments, szIP);
+								lstrcat(szArguments, &szIPPtr[4]);
 							}
 							else
-							{
-								lstrcpy(v->szVLCCommand, v->szVLCExeLocation);
-								lstrcat(v->szVLCCommand, " ");
-								lstrcat(v->szVLCCommand, szIP);
-							}
-							hThread = CreateThread(NULL, 0, LaunchVLCThread, (LPVOID)v->szVLCCommand, 0, &dwThreadID);
-							CloseHandle(hThread);
+								lstrcpy(szArguments, szIP);
+							BuildPlayerCommand(v->szVLCCommand, sizeof(v->szVLCCommand), v->szVLCExeLocation, szArguments);
+							StartPlayer(v->szVLCCommand);
 						}
 						else
 						{
@@ -4275,6 +4508,19 @@ void StreamDecoder(HWND hWnd)
 								DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_VLC_CONNECTION_DIALOG), hWnd, VLCConnectionDlgProc);
 						}
 					}
+					break;
+				case STREAM_TO_FFPLAY:
+				case STREAM_TO_POTPLAYER:
+					if (v->fVLCControl)
+					{
+						char szIP[128];
+
+						wsprintf(szIP, "http://127.0.0.1:%d", v->nVLCPort);
+						BuildPlayerCommand(v->szVLCCommand, sizeof(v->szVLCCommand), v->nStreamTo == STREAM_TO_FFPLAY ? v->szFFPlayExeLocation : v->szPotPlayerExeLocation, szIP);
+						StartPlayer(v->szVLCCommand);
+					}
+					else if (!v->fDontShowVLCConnectionDialog)
+						DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_VLC_CONNECTION_DIALOG), hWnd, VLCConnectionDlgProc);
 					break;
 				case STREAM_TO_ROKU:
 					{
@@ -4441,6 +4687,7 @@ void RecordStream(HWND hWnd, BOOL fEntireTS, int nPID)
 			PS__StopWriting();
 #endif LITE
 
+		Record_FileClosing(v->hRecordFile);
 		CloseHandle(v->hRecordFile);
 		//if (v->nAutoRecord != AUTO_RECORD_NONE)
 		//	PostMessage(hWnd, WM_CLOSE, 0, 0);
@@ -4507,6 +4754,58 @@ void RecordStream(HWND hWnd, BOOL fEntireTS, int nPID)
 	}
 }
 
+static void SplitRecordFile()
+{
+#ifndef LITE
+	if (v->fRecordProgramStream == TRUE && v->fRecordAllTS == FALSE && v->fRecordPIDMode == FALSE)
+	{
+		DWORD dwWritten;
+		BYTE bEndCode[4] = {0x00, 0x00, 0x01, 0xb9};
+		WriteRecordFile(v->hRecordFile, bEndCode, sizeof(bEndCode), &dwWritten);
+	}
+#endif LITE
+	Record_FileClosing(v->hRecordFile);
+	CloseHandle(v->hRecordFile);
+	v->nPATRecordCounter = 0;
+
+	v->nSplitFileNumber++;
+	GenerateSplitFilename(v->szRecordFile, v->szActualRecordFile, v->szSplitFormatString, v->nSplitFileNumber);				
+	v->hRecordFile = CreateFile(v->szActualRecordFile,
+						  GENERIC_WRITE,
+						  FILE_SHARE_READ,
+						  (LPSECURITY_ATTRIBUTES) NULL,
+						  CREATE_ALWAYS,
+						  FILE_ATTRIBUTE_NORMAL,
+						  (HANDLE) NULL);
+	if (v->hRecordFile == INVALID_HANDLE_VALUE)
+	{
+		char szTemp[128 + MAX_PATH];
+
+		RecordStream(v->hWndMainWindow, v->fRecordAllTS, -1);
+		wsprintf(szTemp, "Unable to open file %s", v->szActualRecordFile);
+		MessageBox(v->hWndMainWindow, szTemp, gszAppName, MB_OK | MB_ICONSTOP);
+	}
+	else
+	{
+		char szTemp[128 + MAX_PATH];
+
+		Record_FileOpened(v->hRecordFile);
+		wsprintf(szTemp, "Recording to %s", v->szActualRecordFile);
+		UpdateSecondaryStatusText(szTemp);
+		if (v->fRecordProgramStream == FALSE && v->fRecordAllTS == FALSE)
+			WritePATandPMTandSDT();
+	}
+}
+
+// The packet that comes next doesn't follow the last one
+static void SplitOnCCError()
+{
+	OutputDebugString("TSReader: continuity error - next recording file\n");
+	v->dThisFileRecorded = 0;
+	v->lnRecordSplitPCR = v->lnMuxRatePCR;
+	SplitRecordFile();
+}
+
 BOOL CheckForFileSplit()
 {
 	if (v->fSplitRecord == TRUE)
@@ -4542,42 +4841,7 @@ BOOL CheckForFileSplit()
 
 		if (fSplitRequired)
 		{
-#ifndef LITE
-			if (v->fRecordProgramStream == TRUE && v->fRecordAllTS == FALSE && v->fRecordPIDMode == FALSE)
-			{
-				DWORD dwWritten;
-				BYTE bEndCode[4] = {0x00, 0x00, 0x01, 0xb9};
-				WriteFile(v->hRecordFile, bEndCode, sizeof(bEndCode), &dwWritten, NULL);
-			}
-#endif LITE
-			CloseHandle(v->hRecordFile);
-			v->nPATRecordCounter = 0;
-
-			v->nSplitFileNumber++;
-			GenerateSplitFilename(v->szRecordFile, v->szActualRecordFile, v->szSplitFormatString, v->nSplitFileNumber);				
-			v->hRecordFile = CreateFile(v->szActualRecordFile,
-								  GENERIC_WRITE,
-								  FILE_SHARE_READ,
-								  (LPSECURITY_ATTRIBUTES) NULL,
-								  CREATE_ALWAYS,
-								  FILE_ATTRIBUTE_NORMAL,
-								  (HANDLE) NULL);
-			if (v->hRecordFile == INVALID_HANDLE_VALUE)
-			{
-				char szTemp[128 + MAX_PATH];
-
-				RecordStream(v->hWndMainWindow, v->fRecordAllTS, -1);
-				wsprintf(szTemp, "Unable to open file %s", v->szActualRecordFile);
-				MessageBox(v->hWndMainWindow, szTemp, gszAppName, MB_OK | MB_ICONSTOP);
-			}
-			else
-			{
-				char szTemp[128 + MAX_PATH];
-				wsprintf(szTemp, "Recording to %s", v->szActualRecordFile);
-				UpdateSecondaryStatusText(szTemp);
-				if (v->fRecordProgramStream == FALSE && v->fRecordAllTS == FALSE)
-					WritePATandPMTandSDT();
-			}
+			SplitRecordFile();
 			return TRUE;
 		}
 	}
@@ -4604,13 +4868,15 @@ void RecordAllTS(BYTE * buffer, int nLength, int nPacketLength)
 #endif PRO
 		if (!(v->fDiscardNULLPIDs == TRUE && nPID == 0x1fff))
 		{
-			if (v->ss.fTimestampPackets && tv->pIncomingTimestamps != NULL)
+			if (Record_SplitsOnCCError() && Record_IsCCError(nPID, &buffer[n]))
+				SplitOnCCError();
+			if (v->ss.fTimestampPackets && tv->pIncomingTimestamps != NULL && !Record_IsALP(v->hRecordFile))
 			{
-				WriteFile(v->hRecordFile, &tv->pIncomingTimestamps[nPacketCounter], 4, &dwWritten, NULL);
+				WriteRecordFile(v->hRecordFile, &tv->pIncomingTimestamps[nPacketCounter], 4, &dwWritten);
 				v->dTotalRecorded += (double)dwWritten;
 				v->dThisFileRecorded += (double)dwWritten;
 			}
-			WriteFile(v->hRecordFile, &buffer[n], nPacketLength, &dwWritten, NULL);
+			WriteRecordFile(v->hRecordFile, &buffer[n], nPacketLength, &dwWritten);
 			v->dTotalRecorded += (double)dwWritten;
 			v->dThisFileRecorded += (double)dwWritten;
 			CheckForFileSplit();
@@ -4672,6 +4938,17 @@ void ForcePID(BYTE * pTSPacket, int nPID)
 	*(pTSPacket + 2) = nPID & 0xff;
 }
 
+// The main window stops the parsing here while it clears everything the parser fills
+void WaitWhileParsingPaused()
+{
+	while (v->fPauseParsing)
+	{
+		v->fParsingPaused = TRUE;
+		Sleep(5);
+	}
+	v->fParsingPaused = FALSE;
+}
+
 BOOL WaitForNextTSBuffer()
 {
 	BOOL fOKToContinue = FALSE;
@@ -4679,6 +4956,7 @@ BOOL WaitForNextTSBuffer()
 	int nBuffers;
 	do
 	{
+		WaitWhileParsingPaused();
 		EnterCriticalSection(&v->ss.csTSBuffersInUse);
 		if (v->ss.nTSBuffersInUse > 0)
 		{
@@ -4721,7 +4999,7 @@ void RecordOutstandingTSBuffers()
 			{
 				BOOL fRecordCurrentBuffer = TRUE;
 
-				if (v->fStradisActive && v->nStreamTo != STREAM_TO_VLC)
+				if (v->fStradisActive && !IS_HTTP_PLAYER(v->nStreamTo))
 				{
 					int nOffset;
 
@@ -4748,7 +5026,7 @@ void RecordOutstandingTSBuffers()
 					else
 #endif LITE
 					{
-						WriteFile(v->hRecordFile, tv->pOutputRecordPackets[i], tv->dwRecordSize[i], &dwWritten, NULL);
+						WriteRecordFile(v->hRecordFile, tv->pOutputRecordPackets[i], tv->dwRecordSize[i], &dwWritten);
 						if (v->fStradisActive == TRUE)
 						{
 							int nPipeBytes;
@@ -4776,7 +5054,7 @@ void RecordOutstandingTSBuffers()
 			else
 			{
 				if (v->fRecordPIDNoTSHeader == FALSE)
-					WriteFile(tv->hRecordPIDFile[i], tv->pOutputRecordPackets[i], tv->dwRecordSize[i], &dwWritten, NULL);
+					WriteRecordFile(tv->hRecordPIDFile[i], tv->pOutputRecordPackets[i], tv->dwRecordSize[i], &dwWritten);
 				else
 				{
 					int nPacket;
@@ -4784,7 +5062,7 @@ void RecordOutstandingTSBuffers()
 					DWORD dwThisWrite;
 					for (nPacket = 0; nPacket < (int)tv->dwRecordSize[i] / tv->nPacketLength; nPacket++)
 					{
-						WriteFile(tv->hRecordPIDFile[i], pWritePtr + 4, tv->nPacketLength - 4, &dwThisWrite, NULL);
+						WriteRecordFile(tv->hRecordPIDFile[i], pWritePtr + 4, tv->nPacketLength - 4, &dwThisWrite);
 						dwWritten += dwThisWrite;
 						pWritePtr += tv->nPacketLength;
 					}
@@ -4803,7 +5081,8 @@ void RecordOutstandingTSBuffers()
 	}
 }
 
-void CheckPIDTEI(int nPID)
+// Returns TRUE if the packet is to be ignored
+BOOL CheckPIDTEI(int nPID)
 {
 	if (tv->nPacketLength == 188)
 	{
@@ -4813,8 +5092,13 @@ void CheckPIDTEI(int nPID)
 		{
 			v->nPIDTEICount[nPID]++;
 			v->nTEIErrors++;
+#ifndef LITE
+			ErrorLog_TEI(nPID);
+			return v->fDiscardTEIPackets;
+#endif LITE
 		}
 	}
+	return FALSE;
 }
 
 void CheckPIDContinuity(int nPID)
@@ -4856,10 +5140,13 @@ void CheckPIDContinuity(int nPID)
 
 				if (nPreviousContinuity == -1)
 					nPreviousContinuity = 0x0f;
-				if (nPreviousContinuity != nCurrentContinuity)
+				if (nPreviousContinuity != nCurrentContinuity && !v->nIgnoreContinuityErrors[nPID])
 				{
 					v->nContinuityErrors++;
 					v->nPIDHasContinuityErrors[nPID]++;
+#ifndef LITE
+					ErrorLog_Continuity(nPID, v->nPIDContinuity[nPID], nCurrentContinuity);
+#endif LITE
 				}
 				v->nPIDContinuity[nPID] = nCurrentContinuity;
 				if (tv->nPacketLength == 188)
@@ -5117,6 +5404,7 @@ void MPEG2MuxrateProcessing(int nPID)
 			__int64 nCurrentPCR = DecodeMPEG2PCR(&tv->pIncomingBuffer[tv->nBufferOffset + 4]);
 			if (nCurrentPCR != v->lnPIDRatePCR[nPID])
 			{
+				Stats_PCRInterval(nPID, nCurrentPCR - v->lnPIDRatePCR[nPID], tv->pIncomingBuffer[tv->nBufferOffset + 5] & 0x80);
 				if (v->fRealtimeCharting)
 				{
 					v->dPIDRate[nPID] = v->lnPIDRateBytes[nPID] * (1.0 / (1.0/27000000.0 * ((double)nCurrentPCR - (double)v->lnPIDRatePCR[nPID])));
@@ -5332,6 +5620,7 @@ void CheckForGeneralESParsing(int nPID, int nComparePID, BYTE * bESBuffer, int *
 			if ((tv->pIncomingBuffer[tv->nBufferOffset + 1] & 0x40) == 0x40)		// PES start?
 			{
 				BOOL fRetVal = FALSE;
+				int nHeader = 14;
 
 				// If we have data from the last packet, send it to the decoder thread
 				if (*nESFillPtr)
@@ -5359,20 +5648,29 @@ void CheckForGeneralESParsing(int nPID, int nComparePID, BYTE * bESBuffer, int *
 						}*/
 						InputH264VideoCompositionESData(bESBuffer, nActualLength, nChartIndex);
 						break;
+					case 3:
+						VideoData_ES(bESBuffer, nActualLength);
+						break;
 #endif PRO
 					}
 				}
 				*nESLength = 0;
 				*nESFillPtr = 0;				
 				*nESLength = pWritePtr[4] << 8 | pWritePtr[5];
-				if (nWriteLen - 14 > 0)
+#ifdef PRO
+				if (nCompletionRoutine == 0)
+					InputCCTimestamps(pWritePtr, nWriteLen);
+				if ((nCompletionRoutine == 0 || nCompletionRoutine == 3) && nWriteLen >= 9)
+					nHeader = 9 + pWritePtr[8];
+#endif PRO
+				if (nWriteLen - nHeader > 0)
 				{
-					memcpy(bESBuffer, pWritePtr + 14, nWriteLen - 14);
-					*nESFillPtr = nWriteLen - 14;
+					memcpy(bESBuffer, pWritePtr + nHeader, nWriteLen - nHeader);
+					*nESFillPtr = nWriteLen - nHeader;
 				}
 
 				if (*nESLength != 0)
-					*nESLength -= 8; // minus header
+					*nESLength -= nHeader - 6; // minus header
 				else
 					*nESLength = -1;
 			}
@@ -5651,6 +5949,12 @@ void CheckForESParsing(int nPID, int nES)
 						case PARSE_ES_TYPE_H264_VIDEO:
 							fRetVal = DecodeH264Video(tv->bESBuffer[nES], tv->nPESLength[nES], nES);
 							break;
+						case PARSE_ES_TYPE_H265_VIDEO:
+							fRetVal = DecodeH265Video(tv->bESBuffer[nES], tv->nPESLength[nES], nES);
+							break;
+						case PARSE_ES_TYPE_EAC3_AUDIO:
+							fRetVal = DecodeEAC3AudioHeader(tv->bESBuffer[nES], tv->nPESLength[nES], nES);
+							break;
 						case PARSE_ES_TYPE_MPEG4_VIDEO:
 							fRetVal = DecodeMPEG4Video(tv->bESBuffer[nES], tv->nPESLength[nES], nES);
 							break;
@@ -5738,7 +6042,7 @@ void CheckForESParsing(int nPID, int nES)
 				{
 					if (nWriteLen > 0)
 					{
-						if (tv->nESFillPtr[nES] + nWriteLen < ES_BUFFER_SIZE)
+						if (tv->nESFillPtr[nES] + nWriteLen < ES_PARSE_BUFFER_SIZE)
 						{
 							memcpy(tv->bESBuffer[nES] + tv->nESFillPtr[nES], pWritePtr, nWriteLen);
 							tv->nESFillPtr[nES] += nWriteLen;
@@ -5851,8 +6155,24 @@ void PMTParsingComplete()
 	{
 		if (!v->fTreeViewSelectedAtLeastOnce)
 		{
-			TreeView_SelectItem(hWndTV, v->pat.hPATTreeItem);
-			TreeView_SelectSetFirstVisible(hWndTV, v->pat.hPATTreeItem);
+			HTREEITEM hItem = v->pat.hPATTreeItem;
+			int i, nPrograms = 0, nOnlyProgram = 0;
+
+			// As 2.8.57: opens and selects the program if there is only one
+			for (i = 0; i < MAX_PAT_ENTRIES && v->pat.pmt[i].nPMTPID != 0; i++)
+			{
+				if (v->pat.pmt[i].nProgramNumber != 0 && nPrograms++ == 0)
+					nOnlyProgram = i;
+			}
+			if (nPrograms == 1 && v->pat.pmt[nOnlyProgram].hPMTTreeItem != NULL)
+			{
+				hItem = v->pat.pmt[nOnlyProgram].hPMTTreeItem;
+				TreeView_Expand(hWndTV, hItem, TVE_EXPAND);
+			}
+			TreeView_SelectItem(hWndTV, hItem);
+			TreeView_SelectSetFirstVisible(hWndTV, hItem);
+			if (IsWindowEnabled(v->hWndMainWindow))		// not while a dialog is open. The selection is only marked with the focus
+				PostMessage(v->hDlgSIParser, WM_NEXTDLGCTL, (WPARAM)hWndTV, TRUE);
 		}
 	}
 
@@ -5862,7 +6182,7 @@ void PMTParsingComplete()
 	if (v->fAutomaticStreamMonitor)
 	{
 		v->fAutomaticStreamMonitor = FALSE;
-		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_VIEW_STREAMMONITOR, 0);
+		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_VIEW_STREAMMONITOR, 1);
 	}
 	if (v->fAutomaticRecordAll)
 		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_RECORD_RECORDALLPROGRAMS, 0);
@@ -5874,6 +6194,7 @@ void PMTParsingComplete()
 			PostMessage(v->hWndMainWindow, WM_COMMAND, v->wChartMenuItems[v->nCommandLineChart - 1], 0);
 		v->nCommandLineChart = 0;
 	}
+	Switches_PMTComplete();
 #endif LITE
 
 	// See about parsing DCII ECM PIDs to get channel names
@@ -5889,7 +6210,7 @@ void PMTParsingComplete()
 
 void SetupForNextPMTEntry()
 {
-	if (v->nPMTPID == 0x0000)
+	if (v->nPMTPID == PAT_PID)
 	{
 		v->nPMTPID = v->nNullPID;
 		v->ss.nPATCATProcessed |= 3;
@@ -5898,6 +6219,9 @@ void SetupForNextPMTEntry()
 		GetNextESPID(FALSE, 0); //todo
 		LeaveCriticalSection(&v->csNextESPID);
 		UpdateMainStatusText("No PAT - possibly an IP/DVB mux or may require manual channels");
+#ifndef LITE
+		Switches_PMTComplete();
+#endif LITE
 		if (v->nAutoRecord != AUTO_RECORD_NONE)
 			AutoRecord();
 		else if (v->nAutoRecordPIDsPID[0] != 0x1fff)
@@ -5948,7 +6272,7 @@ void PostPATProcessing()
 		if (v->pat.pmt[nCount].nPMTPID == 0)
 			break;
 	}
-	if (!(lstrlen(v->szAutoLoadManualChannelFilename)))
+	if (!(lstrlen(v->szAutoLoadManualChannelFilename)) && !v->fDontSortPAT)
 		qsort(v->pat.pmt, nCount, sizeof(PMT), SortPMTCompareFunction);
 	PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_PAT, 0);
 
@@ -6225,6 +6549,9 @@ void DispatchSIPacket()
 			}
 			ParsePSIPPacket(v->bSIBuffer[tv->nBufferID], v->nFillPtr[tv->nBufferID]);
 			break;
+		case BUFFER_SCTE65:
+			ParseSCTE65Packet(v->bSIBuffer[tv->nBufferID], v->nFillPtr[tv->nBufferID]);
+			break;
 		case BUFFER_RST:
 			if (v->nNetworkPID == 0x0010)		// must be DVB
 			{
@@ -6286,6 +6613,8 @@ void DispatchSIPacket()
 		case BUFFER_SKY_PID_85:
 			if (v->fSkyEPG)
 				ParseSkyEPG(v->bSIBuffer[tv->nBufferID], v->nFillPtr[tv->nBufferID], tv->nBufferID == BUFFER_SKY_EPG_PID1);
+			else if (v->fMediaHighway2)
+				MHW2_Parse(v->bSIBuffer[tv->nBufferID], v->nFillPtr[tv->nBufferID]);
 			break;
 #endif LITE
 		case BUFFER_PAT_PMT:
@@ -6307,7 +6636,7 @@ void DispatchSIPacket()
 				}
 				break;
 			}
-			switch(v->nPMTPID)
+			switch(v->nPMTPID == PAT_PID ? 0 : v->nPMTPID)
 			{
 			case 0:	// doing the PAT
 				v->nSIParserPackets[SI_PARSER_STATS_PAT]++;
@@ -6497,6 +6826,25 @@ void BufferSections(int nPID)
 }
 
 
+#ifndef LITE
+// Bits 0 and 3 are inverted when they are the same
+void SwapQPSKBits(BYTE * pTS, int nLength)
+{
+	int i, j;
+
+	for (i = 0; i + 188 <= nLength; i += 188)
+	{
+		for (j = 1; j < 188; j++)
+		{
+			BYTE b = pTS[i + j] & 9;
+
+			if (b == 0 || b == 9)
+				pTS[i + j] ^= 9;
+		}
+	}
+}
+#endif LITE
+
 DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 {
 	int i;
@@ -6504,7 +6852,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 	tv = LocalAlloc(LPTR, sizeof(TSPARSERVARIABLES));
 	for (i = 0; i < MAX_ES_PARSERS; i++)
 	{
-		tv->bESBuffer[i] = LocalAlloc(LPTR, ES_BUFFER_SIZE);
+		tv->bESBuffer[i] = LocalAlloc(LPTR, ES_PARSE_BUFFER_SIZE);
 		tv->nPESLength[i] = 0;
 		tv->nESFillPtr[i] = 0;
 		tv->fBufferSections[i] = FALSE;
@@ -6513,6 +6861,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 #ifndef LITE
 #ifdef PRO
 	tv->bCCESBuffer = LocalAlloc(LPTR, ES_BUFFER_SIZE);
+	tv->bVideoDataESBuffer = LocalAlloc(LPTR, ES_BUFFER_SIZE);
 #endif PRO
 	for (i = 0; i < MAX_CHARTS; i++)
 		tv->bVideoESBuffer[i] = LocalAlloc(LPTR, ES_BUFFER_SIZE);
@@ -6557,23 +6906,45 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 	{
 		RecordOutstandingTSBuffers();
 
-		// Setup for next buffer
-		tv->nBufferNumber++;
-		if (tv->nBufferNumber == MAX_TS_BUFFERS)
-			tv->nBufferNumber = 0;
-		
-		if (WaitForNextTSBuffer())
+#ifndef LITE
+		// T2-MI can give more than one buffer of transport stream from one of the source
+		WaitWhileParsingPaused();
+		if (v->t2mi.nPID && (tv->nIncomingBufferLength = T2MI_Read(&v->t2mi, &tv->pIncomingBuffer, TS_BUFFER_SIZE)) > 0)
 		{
-			OutputDebugString("TSReader: quitting main processing loop\n");
-			break;
+			tv->pIncomingTimestamps = NULL;
+			tv->nBufferOffset = 0;
 		}
-		v->fDataReceviedInParseIncomingDataThread = TRUE;
+		else
+#endif LITE
+		{
+			// Setup for next buffer
+			tv->nBufferNumber++;
+			if (tv->nBufferNumber == MAX_TS_BUFFERS)
+				tv->nBufferNumber = 0;
+			
+			if (WaitForNextTSBuffer())
+			{
+				OutputDebugString("TSReader: quitting main processing loop\n");
+				break;
+			}
+			v->fDataReceviedInParseIncomingDataThread = TRUE;
 
-		// Now get the incoming data
-		tv->pIncomingBuffer = v->ss.tsb[tv->nBufferNumber].pData;
-		tv->pIncomingTimestamps = v->ss.tsb[tv->nBufferNumber].pTimestamps;
-		tv->nIncomingBufferLength = v->ss.tsb[tv->nBufferNumber].nSize;
-		tv->nBufferOffset = 0;
+			// Now get the incoming data
+			tv->pIncomingBuffer = v->ss.tsb[tv->nBufferNumber].pData;
+			tv->pIncomingTimestamps = v->ss.tsb[tv->nBufferNumber].pTimestamps;
+			tv->nIncomingBufferLength = v->ss.tsb[tv->nBufferNumber].nSize;
+			tv->nBufferOffset = 0;
+#ifndef LITE
+			if (v->fQPSKRMode && tv->nPacketLength == 188)
+				SwapQPSKBits(tv->pIncomingBuffer, tv->nIncomingBufferLength);
+			if (v->t2mi.nPID && tv->nPacketLength == 188)
+			{
+				T2MI_Packets(&v->t2mi, tv->pIncomingBuffer, tv->nIncomingBufferLength);
+				tv->nIncomingBufferLength = 0;
+				continue;
+			}
+#endif LITE
+		}
 
 		// MD Plugins and CSA descrambler if they're there		
 		if (v->fMDPluginsLoaded == TRUE)
@@ -6660,6 +7031,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 		do
 		{
 			int nPID;
+			BOOL fDiscardPacket;
 			
 			tv->fIgnoreContinuity = FALSE;
 
@@ -6674,7 +7046,11 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 			v->lnTotalTSPackets++;
 			if (tv->nPacketLength == 188)
 			{
+#ifdef LITE
 				if ((tv->pIncomingBuffer[tv->nBufferOffset + 3] & 0xc0) != 0)
+#else LITE
+				if ((tv->pIncomingBuffer[tv->nBufferOffset + 3] & 0xc0) != 0 && !sw.fIgnoreScrambling)
+#endif LITE
 				{
 					v->fPIDScrambled[nPID] = TRUE;
 					if (v->cat.nVersionNumber == -1)
@@ -6695,15 +7071,22 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 			}
 			LeaveCriticalSection(&v->ss.csPIDCounter);
 
+#ifndef LITE
+			if (tv->nPacketLength == 188)
+				Charts257_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+#endif LITE
+
 			CheckPIDContinuity(nPID);
-			CheckPIDTEI(nPID);
+			fDiscardPacket = CheckPIDTEI(nPID);
 			if (tv->nPacketLength == 188)
 				MPEG2MuxrateProcessing(nPID);
 			else
 				DSSMuxrateProcessing(nPID);
 
-			if (v->fParserDisabled)
+			if (v->fParserDisabled || fDiscardPacket)
 				continue;
+			if (nPID == 0x1fff && tv->nPacketLength == 188)
+				Stats_NullPacket(&tv->pIncomingBuffer[tv->nBufferOffset]);
 
 			// See if we need to flush buffers when we switch to IP mode
 			if (v->fIPDVBModeChanged == TRUE)
@@ -6717,7 +7100,16 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 			if (v->fRecording == TRUE)
 			{
 				if ( (v->fRecordAllTS == FALSE) && (v->fRecordPIDMode == FALSE) )
+				{
+					if (!v->fStradisActive && tv->fRecordBufferActive[0] && Record_SplitsOnCCError() && Record_IsRecordedPID(nPID)
+						&& Record_IsCCError(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]))
+					{
+						RecordOutstandingTSBuffers();
+						SplitOnCCError();
+						tv->fRecordBufferActive[0] = v->fRecording;
+					}
 					BufferRecordChannelData(nPID);
+				}
 
 				if (v->fRecordPIDMode == TRUE)
 				{
@@ -6748,6 +7140,10 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 				if (nPID == v->nNullPID)
 					continue;
 
+#ifndef LITE
+				if (tv->nPacketLength == 188)
+					SCTE_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+#endif LITE
 #ifdef PRO
 				if (!v->fWaitForCAThumbnail)
 					nMaxThreads = v->nMaximumThumbnailThreads;
@@ -6760,6 +7156,16 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 					CheckForGeneralESParsing(nPID, v->nCaptionPID, tv->bCCESBuffer, &tv->nCCPESLength, &tv->nCCESFillPtr, 0, 0);
 				else
 					tv->nCCESFillPtr = 0;
+				{
+					int nVideoDataPID = VideoData_PID();
+
+					if (nVideoDataPID != -1)
+						CheckForGeneralESParsing(nPID, nVideoDataPID, tv->bVideoDataESBuffer, &tv->nVideoDataPESLength, &tv->nVideoDataESFillPtr, 3, 0);
+					else
+						tv->nVideoDataESFillPtr = tv->nVideoDataPESLength = 0;
+				}
+				if (tv->nPacketLength == 188)
+					Nielsen_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 #endif PRO
 				{
 					int nChartIndex = 0;
@@ -6782,6 +7188,28 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 					}
 				}
 #endif LITE
+				if (v->nNetworkPID == 0x0010 && tv->nPacketLength == 188)
+				{
+					BYTE * pPacket = &tv->pIncomingBuffer[tv->nBufferOffset];
+
+					if (nPID == MIP_PID)
+					{
+						int nLength = Mip_Length(pPacket);
+
+						if (nLength && SourceHelper_CRC_Check(pPacket, nLength) == TRUE)
+						{
+							Mip_Parse(pPacket);
+							PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_SIT, 0);
+						}
+					}
+					else if (nPID == IIP_PID && v->fISDB)
+					{
+						int nBranch = Iip_Parse(pPacket);
+
+						if (nBranch != -1)
+							PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_CDT, nBranch);
+					}
+				}
 				CheckForTableMonitor(nPID);
 
 #ifndef LITE
@@ -6806,7 +7234,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 				}
 				else
 				{
-					if (nPID == v->nEITPID && !v->fSkyEPG)
+					if (nPID == v->nEITPID && !v->fSkyEPG && !v->fMediaHighway2)
 					{
 						if (!v->fIgnoreEIT)
 						{
@@ -6820,14 +7248,16 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 							tv->nBufferID = BUFFER_PAT_PMT;
 						else if (nPID == 0x1ffb && !v->fIgnorePSIP)
 							tv->nBufferID = BUFFER_PSIP;
+						else if (nPID == SCTE65_PID && (v->nNetworkPID == SCTE65_PID || (v->nNetworkPID == -1 && !v->fIgnorePSIP)))
+							tv->nBufferID = BUFFER_SCTE65;
 						else if (nPID == v->nNetworkPID)
 							tv->nBufferID = BUFFER_NETWORK;
-						else if (v->nPMTPID == v->nNullPID && nPID == 0x0000)
+						else if (v->nPMTPID == v->nNullPID && nPID == PAT_PID)
 						{
 							// done with PAT/PMT parsing but we keep an eye on the PAT for changes
 							tv->nBufferID = BUFFER_PAT_PMT;		
 						}
-						else if (nPID == 0x0011 && (v->nNetworkPID == 0x0010 || v->nNetworkPID == -1) && !v->fIgnoreEIT)
+						else if (nPID == SDT_PID && (v->nNetworkPID == 0x0010 || v->nNetworkPID == -1) && !v->fIgnoreEIT)
 							tv->nBufferID = BUFFER_SDT;
 						else if (v->nNetworkPID == 0x0ffe && v->nDCIIECMDescriptorPID == nPID)
 							tv->nBufferID = BUFFER_SDT;
@@ -6977,6 +7407,9 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 						else if (v->fSkyEPG && nPID == v->nSkyEPGPIDs[1])	tv->nBufferID =	BUFFER_SKY_EPG_PID2;
 						else if (v->fSkyEPG && nPID == 80)	tv->nBufferID =	BUFFER_SKY_PID_80;
 						else if (v->fSkyEPG && nPID == 81)	tv->nBufferID =	BUFFER_SKY_PID_81;
+						else if (v->fMediaHighway2 && nPID == MHW2_PID_CHANNELS)	tv->nBufferID =	BUFFER_SKY_PID_80;
+						else if (v->fMediaHighway2 && nPID == MHW2_PID_TITLES)	tv->nBufferID =	BUFFER_SKY_PID_81;
+						else if (v->fMediaHighway2 && nPID == MHW2_PID_SUMMARIES)	tv->nBufferID =	BUFFER_SKY_PID_85;
 						//else if (v->fSkyEPG && nPID == 85)	tv->nBufferID =	BUFFER_SKY_PID_85;
 #endif LITE
 #ifndef LITE
@@ -6996,7 +7429,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 										{
 											if (v->pmtlisten[nPMTListenIndex].nPID == nPID)
 												PMTListenParser(nPMTListenIndex, nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
-											if (GetTickCount() > v->pmtlisten[nPMTListenIndex].dwStartTickCount + 10000)
+											if (GetTickCount() > v->pmtlisten[nPMTListenIndex].dwStartTickCount + sw.dwPMTTimeout)
 											{
 												char szTemp[128];
 												wsprintf(szTemp, "PMT timeout on program %d PID 0x%04x", 
@@ -7065,6 +7498,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 #ifndef LITE
 #ifdef PRO
 	LocalFree(tv->bCCESBuffer);
+	LocalFree(tv->bVideoDataESBuffer);
 #endif PRO
 	for (i = 0; i < MAX_CHARTS; i++)
 		LocalFree(tv->bVideoESBuffer[i]);
@@ -7330,6 +7764,13 @@ void CleanupMPEGParsingThread(HWND hDlg)
 	OutputDebugString("CleanupMPEGParsingThread: PMT\n");
 #endif DEBUG_MESSAGES
 	UpdateMainStatusText("Unloading PMT data...");
+#ifndef LITE
+	SCTE104_Stop();
+	SCTE35_FreeAll();
+#ifdef PRO
+	Viewers_NewMux();
+#endif PRO
+#endif LITE
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 	{
 		if (v->pat.pmt[nPMTIndex].pProgramInfo != NULL)
@@ -7528,6 +7969,7 @@ void InitSITreeViewImageLists(HWND hWndTV)
 					 IDI_SI_NIT_OTHER, //25
 					 IDI_SI_BAT_SELECTED, //26
 					 IDI_SI_NIT_IGNORED, //27
+					 IDI_SI_SCTE35, //28
 					 0};
 
 	v->hSIParserImageList = ImageList_Create(16, 16, ILC_MASK, 30, 50);
@@ -7592,7 +8034,7 @@ HTREEITEM AddItemToSITree(HWND hwndTV, LPTSTR lpszItem, int nLevel, int lParam, 
 	}
 	
     // Add the item to the tree-view control. 
-    hPrev = (HTREEITEM) SendMessage(hwndTV, TVM_INSERTITEM, 0, (LPARAM)(LPTV_INSERTSTRUCT)&tvins); 
+    hPrev = Mixed_InsertTreeItem(hwndTV, &tvins); 
  
     // Save the handle of the item. 
     if (nLevel == 1) 
@@ -7654,6 +8096,8 @@ int GetPMTOffsetFromThumbnailScrollOffset()
 	return nRetVal;
 }
 
+// szCurrentProgram has room for 1024 characters and szDescription for 4096. The text is mixed text
+// (see charset_257.h) for the screen, otherwise text for files
 BOOL LocateCurrentProgram(int nPMTIndex, char * szCurrentProgram, char * szDescription, SYSTEMTIME * stStart, SYSTEMTIME * stDuration, BOOL fForDisplay)
 {
 	int nServiceID = v->pat.pmt[nPMTIndex].nProgramNumber;
@@ -7688,21 +8132,11 @@ BOOL LocateCurrentProgram(int nPMTIndex, char * szCurrentProgram, char * szDescr
 		if (pTargetEvent != NULL)
 		{
 			int i;
-			int nOutputIndex = 0;
 
 			if (szCurrentProgram != NULL)
 			{
-				for (i = 0; i < lstrlen(pTargetEvent->szEventName); i++)
-				{
-					if (pTargetEvent->szEventName[i] == '&' && fForDisplay)
-					{
-						szCurrentProgram[nOutputIndex++] = '&';
-						szCurrentProgram[nOutputIndex++] = '&';
-					}
-					else
-						szCurrentProgram[nOutputIndex++] = pTargetEvent->szEventName[i];
-				}
-				szCurrentProgram[nOutputIndex] = '\0';
+				Text_Copy(szCurrentProgram, 800, fForDisplay ? Text_UTF8(pTargetEvent->szEventName, pTargetEvent->nNameCharSet)
+															 : Text_ANSI(pTargetEvent->szEventName, pTargetEvent->nNameCharSet));
 			}
 
 			if (v->nNetworkPID == 0x1ffb)
@@ -7736,7 +8170,8 @@ BOOL LocateCurrentProgram(int nPMTIndex, char * szCurrentProgram, char * szDescr
 			{
 				szDescription[0] = '\0';
 				if (pTargetEvent->szShortEventDescription != NULL)
-					lstrcpy(szDescription, pTargetEvent->szShortEventDescription);
+					Text_Copy(szDescription, 4096, fForDisplay ? Text_UTF8(pTargetEvent->szShortEventDescription, pTargetEvent->nShortCharSet)
+															   : Text_ANSI(pTargetEvent->szShortEventDescription, pTargetEvent->nShortCharSet));
 			}
 			if (stStart != NULL)
 				memcpy(stStart, &pTargetEvent->stStartTime, sizeof(SYSTEMTIME));
@@ -7780,9 +8215,11 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 	int nThumbnailWidth, nThumbnailHeight;
 	int nDrawHeight, nDrawWidth;
 	DWORD dwChannelTextColor = RGB(0x00, 0xff, 0x00);
-	char szChannelDescription[128];
-	char szChannelNumber[32];
-	char szCurrentProgram[128];
+	char szChannelDescription[1024];
+	char szChannelNumber[64];
+	char szCurrentProgram[1024] = {0};
+	HFONT hFont, hOldFont;
+	int yText;
 
 	EnterCriticalSection(&v->csThumbnails);
 	if (v->pat.pmt[nPMTIndex].es[nESIndex].nVideoWidth * v->pat.pmt[nPMTIndex].es[nESIndex].nVideoHeight * 3 <= sizeof(v->pNewPicture))
@@ -7811,54 +8248,20 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 		{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelNumber, "%s/%d", szLCN, v->pat.pmt[nPMTIndex].nProgramNumber); }
 	
 	if (v->pat.pmt[nPMTIndex].fSetupSDTName && v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
-	{
-		int nOutputIndex = 0;
-		int nInputIndex;
-		char szNewShortName[128];
-
-		for (nInputIndex = 0; nInputIndex < lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName); nInputIndex++)
-		{
-			switch(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName[nInputIndex])
-			{
-			case '&':
-				szNewShortName[nOutputIndex++] = '&';
-				//note - no break here
-			default:
-				szNewShortName[nOutputIndex++] = v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName[nInputIndex];
-			}
-		}
-		szNewShortName[nOutputIndex] = '\0';
-		wsprintf(szChannelDescription, "%s - %s", szChannelNumber, szNewShortName);
-	}
+		wsprintf(szChannelDescription, "%s - %s", szChannelNumber, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 	else
 		wsprintf(szChannelDescription, "%s", szChannelNumber);
 
-	_ISDrawTextOnRGB2(v->pNewPicture,
-					  nThumbnailWidth,
-					  nThumbnailHeight,
-					  szChannelDescription,
-					  &v->logfontChannelFont,
-					  1,
-					  1,
-					  dwChannelTextColor);				
 	if (   v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_MPEG2_VIDEO
 		|| v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_H264_VIDEO
+		|| v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_H265_VIDEO
 #ifdef PRO
 		|| v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_VC1_VIDEO
 #endif PRO
 		|| v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_MPEG4_VIDEO)
 	{
-		if (LocateCurrentProgram(nPMTIndex, szCurrentProgram, NULL, NULL, NULL, TRUE) == TRUE)
-		{
-			_ISDrawTextOnRGB2(v->pNewPicture,
-							  nThumbnailWidth,
-							  nThumbnailHeight,
-							  szCurrentProgram,
-							  &v->logfontChannelFont,
-							  1,
-							  v->textsizeChannelFont.cy,
-							  dwChannelTextColor);				
-		}
+		if (!LocateCurrentProgram(nPMTIndex, szCurrentProgram, NULL, NULL, NULL, TRUE))
+			szCurrentProgram[0] = '\0';
 		if (!v->fHideThumbnailIcons)
 		{
 			int nIconX = 1;
@@ -7878,6 +8281,7 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 			if (nServices & VBI_SERVICE_WSS_149) {_ISOverlayRGBTrans(v->pNewPicture, nThumbnailWidth, nThumbnailHeight, v->pRGB_14x9, 24, 13, nIconX, nThumbnailHeight - 14, 1.0, 0x0000ff); nIconX += 25;};
 			if (nServices & VBI_SERVICE_WSS_169) {_ISOverlayRGBTrans(v->pNewPicture, nThumbnailWidth, nThumbnailHeight, v->pRGB_16x9, 24, 13, nIconX, nThumbnailHeight - 14, 1.0, 0x0000ff); nIconX += 25;};
 			if (nServices & VBI_SERVICE_AFD)     {_ISOverlayRGBTrans(v->pNewPicture, nThumbnailWidth, nThumbnailHeight, v->pRGB_AFD, 24, 13, nIconX, nThumbnailHeight - 14, 1.0, 0x0000ff); nIconX += 25;};
+			if (nServices & VBI_SERVICE_CUE)     {_ISOverlayRGBTrans(v->pNewPicture, nThumbnailWidth, nThumbnailHeight, v->pRGB_cue, 24, 13, nIconX, nThumbnailHeight - 14, 1.0, 0x0000ff); nIconX += 25;};
 
 			{
 				BYTE * pIcon = NULL;
@@ -7905,6 +8309,12 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 						pIcon = v->pRGB_H264Video;
 					else
 						pIcon = v->pRGB_BL_H264Video;
+					break;
+				case PARSE_ES_TYPE_H265_VIDEO:
+					if (!v->pat.pmt[nPMTIndex].es[nESIndex].nBlacklisted)
+						pIcon = v->pRGB_H265Video;
+					else
+						pIcon = v->pRGB_BL_H265Video;
 					break;
 				case PARSE_ES_TYPE_MPEG4_VIDEO:
 					if (!v->pat.pmt[nPMTIndex].es[nESIndex].nBlacklisted)
@@ -7973,6 +8383,28 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 			   xStart, yCurrent,
 			   nDrawWidth, nDrawHeight,
 			   NULL);
+
+	// Channel and program
+	hFont = CreateFontIndirect(&v->logfontChannelFont);
+	hOldFont = SelectObject(hDC, hFont);
+	SetTextColor(hDC, dwChannelTextColor);
+	Mixed_FitWidth(hDC, szChannelDescription, nThumbnailWidth - 25);
+	Mixed_TextOut(hDC, xStart, yCurrent, szChannelDescription, -1);
+	yText = yCurrent + v->textsizeChannelFont.cy;
+	Mixed_FitWidth(hDC, szCurrentProgram, nThumbnailWidth);
+	if (lstrlen(szCurrentProgram))
+	{
+		Mixed_TextOut(hDC, xStart, yText, szCurrentProgram, -1);
+		yText += v->textsizeChannelFont.cy;
+	}
+	if (v->fShowESPIDOnThumbnail)
+	{
+		char * szPID = FormatTooltipPID(v->pat.pmt[nPMTIndex].es[nESIndex].nESPID);
+
+		TextOut(hDC, xStart, yText, szPID, lstrlen(szPID));
+	}
+	SelectObject(hDC, hOldFont);
+	DeleteObject(hFont);
 
 	// Save the thumbnail position for when we get clicks later
 	{
@@ -8183,11 +8615,11 @@ void UpdateSourceInfo(HWND hDlg)
 	GetWindowRect(v->hWndMainWindow, &rcParent);
 	xWidth = rcBorder.right - rcBorder.left - 10;
 	xStart = rcBorder.left - rcParent.left;
-	yStart = rcBorder.top - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) + 10;
-	yCurrent = yStart;
-	yEnd = yStart + (rcBorder.bottom - rcBorder.top) - 20;
-
 	GetTextExtentPoint32(hDC, "X", 1, &textsize);
+	yStart = rcBorder.top - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) + textsize.cy / 4 + textsize.cy / 2;
+	yCurrent = yStart;
+	yEnd = yStart + (rcBorder.bottom - rcBorder.top) - textsize.cy;
+
 	for (nLine = 0; yCurrent + textsize.cy <= yEnd; nLine++)
 	{
 		HANDLE hBackgroundBrush;
@@ -8212,6 +8644,7 @@ dwForegroundColor = RGB(0x00, 0x00, 0x00);
 		SetBkColor(hDC, dwBackgroundColor);
 		
 		GetSourceInfoLine(nLine, szOutput);
+		Mixed_FitWidth(hDC, szOutput, xWidth);
 		rcFill.top = yCurrent; rcFill.bottom = yCurrent + textsize.cy;
 		rcFill.left = xStart; rcFill.right = rcFill.left + xWidth;
 		FillRect(hDC, &rcFill, hBackgroundBrush);
@@ -8221,6 +8654,26 @@ dwForegroundColor = RGB(0x00, 0x00, 0x00);
 	
 	SelectObject(hDC, hOldFont);
 	ReleaseDC(hDlg, hDC);
+}
+
+// Place of the PID chart in the main window; returns the height of its text
+static int GetPIDChartArea(HWND hDlg, int * pxStart, int * pxWidth, int * pyStart, int * pyEnd)
+{
+	HDC hDC = GetDC(hDlg);
+	HGDIOBJ hOldFont = SelectObject(hDC, v->hPIDFont);
+	RECT rcBorder, rcParent;
+	SIZE textsize = {0};
+
+	GetTextExtentPoint32(hDC, "X", 1, &textsize);
+	SelectObject(hDC, hOldFont);
+	ReleaseDC(hDlg, hDC);
+	GetWindowRect(GetDlgItem(hDlg, IDC_PIDS_BORDER), &rcBorder);
+	GetWindowRect(v->hWndMainWindow, &rcParent);
+	*pxWidth = rcBorder.right - rcBorder.left - 22;
+	*pxStart = rcBorder.left - rcParent.left + 2;
+	*pyStart = rcBorder.top - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) + textsize.cy + textsize.cy / 2;
+	*pyEnd = *pyStart + (rcBorder.bottom - rcBorder.top) - textsize.cy / 2;
+	return textsize.cy;
 }
 
 void UpdatePIDChart(HWND hDlg)
@@ -8233,7 +8686,7 @@ void UpdatePIDChart(HWND hDlg)
 	HBRUSH hBrScrambled, hBrScrambledInactive, hBrUnscrambled, hBrUnscrambledInactive;
 	double dScale;
 	double dTotalPercent = 0.0;
-	RECT rcBorder, rcParent;
+	int nTextHeight;
 #ifdef _DEBUG_MESSAGES
 	double dTotalMbps = 0.0;
 #endif _DEBUG_MESSAGES
@@ -8258,12 +8711,7 @@ void UpdatePIDChart(HWND hDlg)
 	if (v->hBr == NULL)
 		CreateBrushes(hDC);
 
-	GetWindowRect(GetDlgItem(hDlg, IDC_PIDS_BORDER), &rcBorder);
-	GetWindowRect(v->hWndMainWindow, &rcParent);
-	xWidth = rcBorder.right - rcBorder.left - 22;
-	xStart = rcBorder.left - rcParent.left + 2;
-	yStart = rcBorder.top - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) + 12 + 10;
-	yEnd = yStart + (rcBorder.bottom - rcBorder.top) - 10;
+	nTextHeight = GetPIDChartArea(hDlg, &xStart, &xWidth, &yStart, &yEnd);
 
 	dScale = (double)xWidth / (double)v->lnMaxPackets;
 	dScale = (double)xWidth / (double)v->lnCopyTotalTSPackets;
@@ -8419,14 +8867,16 @@ void UpdatePIDChart(HWND hDlg)
 			else
 			{
 				char szTemp[32];
-				wsprintf(szTemp, " *%d", v->pc[i].nPIDHasContinuityErrors);
+				FormatErrorCount(szTemp, v->pc[i].nPIDHasContinuityErrors);
+				lstrcat(szPID, " *");
 				lstrcat(szPID, szTemp);
 			}
 		}
 		if (v->pc[i].nPIDTEICount)
 		{
 			char szTemp[32];
-			wsprintf(szTemp, "/%d", v->pc[i].nPIDTEICount);
+			FormatErrorCount(szTemp, v->pc[i].nPIDTEICount);
+			lstrcat(szPID, "/");
 			lstrcat(szPID, szTemp);
 		}
 #endif LITE
@@ -8452,8 +8902,8 @@ void UpdatePIDChart(HWND hDlg)
 		}
 
 		v->nPIDChartItemCount++;
-		yStart += 14;
-		if (yStart >= yEnd - 28)
+		yStart += nTextHeight + nTextHeight / 6;
+		if (yStart >= yEnd - nTextHeight * 2 - nTextHeight / 4)
 			break;
 	}
 
@@ -8606,7 +9056,7 @@ void DecodeIPParserPID(HWND hDlg, PIPCLICKLPARAM ipclicklParam)
 		LocalFree(pSort);		
 	}
 
-	SetDlgItemText(hDlg, IDC_SI_TEXT, szOutput);
+	Mixed_SetDetails(hDlg, szOutput);
 	memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 	v->nHighlightPIDs[0] = v->ippid[nIndex].nPID;
 	ForcePIDChartRepaint(hDlg);
@@ -8650,7 +9100,7 @@ void HandleTreeClickIPDVB(HWND hDlg, LPNMHDR pnmh)
 					 pCurrentMAC->nPacketCount,
 					 nAddressComboCount,
 					 (double)pCurrentMAC->nByteCount / 1024.0 / 1024.0);
-			SetDlgItemText(hDlg, IDC_SI_TEXT, szOutput);
+			Mixed_SetDetails(hDlg, szOutput);
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			ForcePIDChartRepaint(hDlg);
 		}
@@ -8659,7 +9109,9 @@ void HandleTreeClickIPDVB(HWND hDlg, LPNMHDR pnmh)
 		{
 			PIPENTRY pCurrentIP = (PIPENTRY)ipclicklParam->dwPtr;
 			char szProtocol[10];
-			char szOutput[200];
+			char szAddress[64];
+			char szOutput[400];
+			void FormatIPv6Address(char * szOutput, BYTE * bIPV6Address);
 
 			switch(pCurrentIP->dwProtocol)
 			{
@@ -8673,21 +9125,46 @@ void HandleTreeClickIPDVB(HWND hDlg, LPNMHDR pnmh)
 				wsprintf(szProtocol, "%d", pCurrentIP->dwProtocol);
 				break;
 			}
-			sprintf(szOutput, "Destination Address: %d.%d.%d.%d\r\nProtocol: %s\r\nPackets: %d\r\nMBytes: %.3f\r\n",
-					 (pCurrentIP->dwDestinationAddress >> 24) & 0xff,
-					 (pCurrentIP->dwDestinationAddress >> 16) & 0xff,
-					 (pCurrentIP->dwDestinationAddress >> 8) & 0xff,
-					 (pCurrentIP->dwDestinationAddress & 0xff),
+			if (pCurrentIP->nIPVersion == 6)
+				FormatIPv6Address(szAddress, pCurrentIP->bDestinationAddressIPv6);
+			else
+				wsprintf(szAddress, "%d.%d.%d.%d",
+						 (pCurrentIP->dwDestinationAddress >> 24) & 0xff,
+						 (pCurrentIP->dwDestinationAddress >> 16) & 0xff,
+						 (pCurrentIP->dwDestinationAddress >> 8) & 0xff,
+						 (pCurrentIP->dwDestinationAddress & 0xff));
+			sprintf(szOutput, "Destination Address: %s\r\nProtocol: %s\r\nPackets: %d\r\nMBytes: %.3f\r\n",
+					 szAddress,
 					 szProtocol,
 					 pCurrentIP->nPacketCount,
 					 (double)pCurrentIP->nByteCount / 1024.0 / 1024.0);
-			SetDlgItemText(hDlg, IDC_SI_TEXT, szOutput);
+			if (pCurrentIP->nUDPPorts > 0)
+			{
+				int nPort;
+
+				for (nPort = 0; nPort < pCurrentIP->nUDPPorts; nPort++)
+					wsprintf(szOutput + lstrlen(szOutput), "%s%d", nPort == 0 ? "UDP Port numbers: " : ", ", pCurrentIP->wUDPPort[nPort]);
+				lstrcat(szOutput, "\r\n");
+			}
+			Mixed_SetDetails(hDlg, szOutput);
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			ForcePIDChartRepaint(hDlg);
 		}
 		break;
 	}
 
+}
+
+// For the headings of the tables
+static void AddVersionNumber(char * szText, char * szTable, int nTable)
+{
+	int nVersion = v->nSIParserVersionNumbers[nTable];
+
+	szText += lstrlen(szText);
+	if (nVersion == -1)
+		wsprintf(szText, "\r\n%s Version Number: n/a", szTable);
+	else
+		wsprintf(szText, "\r\n%s Version Number: %d", szTable, nVersion);
 }
 
 void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
@@ -8710,24 +9187,24 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 	{
 	case SI_PARSER_CVCT:
 		nItemIndex = tvi.lParam - SI_PARSER_CVCT;
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatCVCT(nItemIndex));
+		Mixed_SetDetails(hDlg, FormatCVCT(nItemIndex));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = 0x1ffb;
+		v->nHighlightPIDs[0] = v->nNetworkPID;
 		PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_BAT:
 		nItemIndex = tvi.lParam - SI_PARSER_BAT;
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatBAT(nItemIndex));
+		Mixed_SetDetails(hDlg, FormatBAT(nItemIndex));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = 0x0011;
+		v->nHighlightPIDs[0] = SDT_PID;
 		PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_MGT:
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatMGT());
+		Mixed_SetDetails(hDlg, FormatMGT());
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = 0x1ffb;
+		v->nHighlightPIDs[0] = v->nNetworkPID;
 		PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 		ForcePIDChartRepaint(hDlg);
 		break;
@@ -8736,17 +9213,27 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		{
 		default:
 			nItemIndex = tvi.lParam - SI_PARSER_CDT;
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatCDTEntry(nItemIndex));
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-			v->nHighlightPIDs[0] = v->nNetworkPID;
+			if (v->fISDB)
+			{
+				Iip_Format(v->szSIFormatBuffer, nItemIndex);
+				Mixed_SetDetails(hDlg, v->szSIFormatBuffer);
+				v->nHighlightPIDs[0] = IIP_PID;
+			}
+			else
+			{
+				Mixed_SetDetails(hDlg, FormatCDTEntry(nItemIndex));
+				v->nHighlightPIDs[0] = v->nNetworkPID;
+			}
 			PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 			ForcePIDChartRepaint(hDlg);
 			break;
 		case 0x1ffb:
+		case SCTE65_PID:
 			nItemIndex = tvi.lParam - SI_PARSER_RRT;
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatRRTEntry(nItemIndex));
+			Mixed_SetDetails(hDlg, FormatRRTEntry(nItemIndex));
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-			v->nHighlightPIDs[0] = 0x1ffb;
+			v->nHighlightPIDs[0] = v->nNetworkPID;
 			PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 			ForcePIDChartRepaint(hDlg);
 			break;
@@ -8757,7 +9244,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		{
 		default:
 			nItemIndex = tvi.lParam - SI_PARSER_TDT;
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatTDTEntry(nItemIndex));
+			Mixed_SetDetails(hDlg, FormatTDTEntry(nItemIndex));
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			v->nHighlightPIDs[0] = v->nNetworkPID;
 			PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
@@ -8770,14 +9257,15 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 			ForcePIDChartRepaint(hDlg);
 			if ((tvi.lParam & 0x0fffffff) == 0)
 			{
-				SetDlgItemText(hDlg, IDC_SI_TEXT, "");
+				Mixed_SetDetails(hDlg, "");
 			}
 			else
 			{
-				SetDlgItemText(hDlg, IDC_SI_TEXT, FormatDVBTOT());
+				Mixed_SetDetails(hDlg, FormatDVBTOT());
 			}
 			break;
 		case 0x1ffb:
+		case SCTE65_PID:
 			{
 				int DS_status = (v->dvbtdt.nDaylightSavings >> 15) & 1;
 				int DS_day_of_month = (v->dvbtdt.nDaylightSavings >> 8) & 0x1f;
@@ -8814,10 +9302,10 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 					lstrcat(szTemp, szTemp2);
 				}
 #endif PRO
-				SetDlgItemText(hDlg, IDC_SI_TEXT, szTemp);
+				Mixed_SetDetails(hDlg, szTemp);
 			}
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-			v->nHighlightPIDs[0] = 0x1ffb;
+			v->nHighlightPIDs[0] = v->nNetworkPID;
 			PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 			ForcePIDChartRepaint(hDlg);
 			break;
@@ -8825,15 +9313,24 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		break;
 	case SI_PARSER_SIT:
 		nItemIndex = tvi.lParam - SI_PARSER_SIT;
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatSITEntry(nItemIndex));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = v->nNetworkPID;
+		if (v->nNetworkPID == 0x0010)
+		{
+			Mip_Format(v->szSIFormatBuffer);
+			Mixed_SetDetails(hDlg, v->szSIFormatBuffer);
+			v->nHighlightPIDs[0] = MIP_PID;
+		}
+		else
+		{
+			Mixed_SetDetails(hDlg, FormatSITEntry(nItemIndex));
+			v->nHighlightPIDs[0] = v->nNetworkPID;
+		}
 		PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_MMT:
 		nItemIndex = tvi.lParam - SI_PARSER_MMT;
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatMMTEntry(nItemIndex));
+		Mixed_SetDetails(hDlg, FormatMMTEntry(nItemIndex));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 		v->nHighlightPIDs[0] = v->nNetworkPID;
 		PIDManagement(TRUE, v->nHighlightPIDs[0], TRUE);
@@ -8841,9 +9338,17 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		break;
 	case SI_PARSER_NIT:
 		nItemIndex = tvi.lParam - SI_PARSER_NIT;
-		if (nItemIndex != 0x0fffffff)
+		if (v->nNetworkPID == SCTE65_PID)
 		{
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatNITEntry(nItemIndex, FALSE));
+			if (nItemIndex != 0x0fffffff)
+				Scte65_Format(v->szSIFormatBuffer, nItemIndex);
+			else
+				v->szSIFormatBuffer[0] = '\0';
+			Mixed_SetDetails(hDlg, v->szSIFormatBuffer);
+		}
+		else if (nItemIndex != 0x0fffffff)
+		{
+			Mixed_SetDetails(hDlg, FormatNITEntry(nItemIndex, FALSE));
 			nLastNITClick = nItemIndex;
 		}
 		else
@@ -8861,16 +9366,17 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 				wsprintf(szTemp, "NIT contains %d entry", nNITItemCount);
 			else
 				wsprintf(szTemp, "NIT contains %d entries", nNITItemCount);
-			SetDlgItemText(hDlg, IDC_SI_TEXT, szTemp);
+			AddVersionNumber(szTemp, "NIT", SI_PARSER_STATS_NIT);
+			Mixed_SetDetails(hDlg, szTemp);
 		}
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = 0x0010;
+		v->nHighlightPIDs[0] = v->nNetworkPID == SCTE65_PID ? SCTE65_PID : 0x0010;
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_PAT:
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatPAT(FALSE, v->nExportSITables));
+		Mixed_SetDetails(hDlg, FormatPAT(FALSE, v->nExportSITables));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		v->nHighlightPIDs[0] = 0x0000;
+		v->nHighlightPIDs[0] = PAT_PID;
 		ForcePIDChartRepaint(hDlg);
 		v->nSelectedVideoDisplayProgram = 0;			
 		UpdateVideoPix(hDlg);
@@ -8890,7 +9396,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 			}
 
 			nItemIndex = tvi.lParam - SI_PARSER_PMT;
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatPMTEntry(nItemIndex, FALSE));
+			Mixed_SetDetails(hDlg, FormatPMTEntry(nItemIndex, FALSE));
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			v->nHighlightPIDs[nHighlightIndex++] = v->pat.pmt[nItemIndex].nPMTPID;
 			if (v->pat.pmt[nItemIndex].nProgramNumber != 0)
@@ -8922,6 +9428,9 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 					case 0x02:	// MPEG-2
 					case 0x10:	// MPEG-4
 					case 0x1b:	// H264
+					case 0x21:	// JPEG 2000
+					case 0x24:	// H.265
+					case 0x32:	// H.266
 					case 0x80:	// DCII
 					case 0xea:	// VC1
 						nVideoPID = v->pat.pmt[nItemIndex].es[i].nESPID;
@@ -9028,7 +9537,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 					// Setup channel name
 					wsprintf(szChannelName, "Ch.%d", v->pat.pmt[nItemIndex].nProgramNumber);
 					if (v->pChannelData[v->pat.pmt[nItemIndex].nProgramNumber] != NULL)
-						lstrcpy(szChannelName, v->pChannelData[v->pat.pmt[nItemIndex].nProgramNumber]->szShortName);
+						Text_Copy(szChannelName, sizeof(szChannelName), Text_ShortNameANSI(v->pat.pmt[nItemIndex].nProgramNumber));
 
 					// Tell the plugins we've changed channel
 					MD__ChannelChange(v->pat.pmt[nItemIndex].nProgramNumber,
@@ -9049,8 +9558,9 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 					{
 						int nCAPMTLength;
 
-						nCAPMTLength = GenerateCAPMT(bCAMMessage, sizeof(bCAMMessage), nItemIndex);
-						SendCAPMT(bCAMMessage, nCAPMTLength);
+						nCAPMTLength = Source_GenerateCAMessage(bCAMMessage, sizeof(bCAMMessage), nItemIndex);
+						if (nCAPMTLength > 0)
+							SendCAPMT(bCAMMessage, nCAPMTLength);
 					}
 				}
 #ifndef LITE
@@ -9093,13 +9603,19 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		}
 	case SI_PARSER_NOP:
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
-		SetDlgItemText(hDlg, IDC_SI_TEXT, "");
+		Mixed_SetDetails(hDlg, "");
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_ES:
 		{
 			nItemIndex = tvi.lParam - SI_PARSER_ES;	// this isn't the index, it's the ES PID
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatESEntry(nItemIndex));
+			if ((nItemIndex & SI_PARSER_ES_IS_PCR) == SI_PARSER_ES_IS_PCR)
+			{
+				nItemIndex &= 0x1fff;
+				Mixed_SetDetails(hDlg, Stats_FormatPCR(nItemIndex));
+			}
+			else
+				Mixed_SetDetails(hDlg, FormatESEntry(nItemIndex, hti));
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			v->nHighlightPIDs[0] = nItemIndex;
 			ForcePIDChartRepaint(hDlg);
@@ -9109,7 +9625,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 	case SI_PARSER_VCT:		
 		nItemIndex = tvi.lParam - SI_PARSER_SDT;
 		if (nItemIndex != 0x0fffffff)
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatSDTEntry(nItemIndex, FALSE));
+			Mixed_SetDetails(hDlg, FormatSDTEntry(nItemIndex, FALSE));
 		else
 		{
 			char szTemp[128] = {""};
@@ -9122,21 +9638,27 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 				if (v->pChannelData[nChannel] != NULL)
 					nSDTChannelCount++;
 			}
-			wsprintf(szTemp, "SDT defines %d channel(s)", nSDTChannelCount);
-			SetDlgItemText(hDlg, IDC_SI_TEXT, szTemp);
+			if (v->nNetworkPID == 0x1ffb)
+				wsprintf(szTemp, "TVCT defines %d channel(s)", nSDTChannelCount);
+			else
+			{
+				wsprintf(szTemp, "SDT defines %d channel(s)", nSDTChannelCount);
+				AddVersionNumber(szTemp, "SDT", SI_PARSER_STATS_SDT);
+			}
+			Mixed_SetDetails(hDlg, szTemp);
 		}
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 		if (v->nNetworkPID == 0x1ffb)
-			v->nHighlightPIDs[0] = 0x0011;
-		else
 			v->nHighlightPIDs[0] = 0x1ffb;
+		else
+			v->nHighlightPIDs[0] = SDT_PID;
 		ForcePIDChartRepaint(hDlg);
 		break;
 	case SI_PARSER_EIT:
 		CursorWait(hDlg);
 		nItemIndex = tvi.lParam - SI_PARSER_EIT;
 		if (nItemIndex != 0x0fffffff)
-			SetDlgItemText(hDlg, IDC_SI_TEXT, FormatEITEntry(nItemIndex, EIT_FORMAT_PLAIN, FALSE));
+			Mixed_SetDetails(hDlg, FormatEITEntry(nItemIndex, EIT_FORMAT_PLAIN, FALSE));
 		else
 		{
 			char szTemp[128] = {""};
@@ -9144,6 +9666,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 			int nChannel;
 			int nEITChannelCount = 0;
 			int nEITEventCount = 0;
+			int nEITDescriptionCount = 0;
 
 			for (nChannel = 0; nChannel < MAX_EIT_CHANNEL_DATA; nChannel++)
 			{
@@ -9156,12 +9679,16 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 					while (pCurrent != NULL)
 					{
 						nEITEventCount++;
+						if (pCurrent->szShortEventDescription != NULL || pCurrent->szLongEventDescription != NULL)
+							nEITDescriptionCount++;
 						pCurrent = (PEITEVENT)pCurrent->dwNextEvent;
 					}
 				}
 			}
-			wsprintf(szTemp, "EIT contains %d channel(s) and %d event(s)", nEITChannelCount, nEITEventCount);
-			SetDlgItemText(hDlg, IDC_SI_TEXT, szTemp);
+			wsprintf(szTemp, "EIT contains %d channel(s), %d event(s) and %d description(s)", nEITChannelCount, nEITEventCount, nEITDescriptionCount);
+			if (v->nNetworkPID == 0x0010 && !v->fSkyEPG && !v->fMediaHighway2)
+				AddVersionNumber(szTemp, "EIT", SI_PARSER_STATS_EIT);
+			Mixed_SetDetails(hDlg, szTemp);
 		}
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 		v->nHighlightPIDs[0] = v->nEITPID;
@@ -9169,7 +9696,7 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 		CursorNormal();
 		break;
 	case SI_PARSER_CAT:
-		SetDlgItemText(hDlg, IDC_SI_TEXT, FormatCAT(FALSE));
+		Mixed_SetDetails(hDlg, FormatCAT(FALSE));
 		memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 		v->nHighlightPIDs[0] = 0x0001;
 		ForcePIDChartRepaint(hDlg);
@@ -9200,6 +9727,7 @@ void SIParserMsgNotify(HWND hDlg, UINT uMessage, WPARAM wparam, LPARAM lParam)
 				HandleTreeClickMPEG2(hDlg, pnmh);
 			else
 				HandleTreeClickIPDVB(hDlg, pnmh);
+			MD__PIDClick(-1);
 		}
 		break;
 	case TVN_DELETEITEM:
@@ -9227,7 +9755,7 @@ void SIParserMsgNotify(HWND hDlg, UINT uMessage, WPARAM wparam, LPARAM lParam)
 				tvi.hItem = hSelected;
 				TreeView_GetItem(GetDlgItem(hDlg, IDC_SI_TREE), &tvi);
 
-				if ((tvi.lParam & 0xf0000000) == SI_PARSER_NIT)
+				if ((tvi.lParam & 0xf0000000) == SI_PARSER_NIT && v->nNetworkPID == 0x0010)
 				{
 					RECT rc;
 					POINT pt;
@@ -9428,7 +9956,7 @@ void SIParserMsgNotify(HWND hDlg, UINT uMessage, WPARAM wparam, LPARAM lParam)
 						TreeView_GetItemRect(GetDlgItem(hDlg, IDC_SI_TREE), hSelected, &rc, TRUE);
 						pt.x = rc.right; 
 						pt.y = rc.top; 
-						hMenu = LoadMenu(v->hInstance, MAKEINTRESOURCE(IDR_ES_POPUP)); 
+						hMenu = LoadMenu(v->hInstance, MAKEINTRESOURCE(SCTE35_HasStream(nPMTIndex, v->pat.pmt[nPMTIndex].es[nESIndex].nESPID) ? IDR_CUE_POPUP : IDR_ES_POPUP)); 
 						if (hMenu == NULL) 
 							return; 
 
@@ -9437,6 +9965,14 @@ void SIParserMsgNotify(HWND hDlg, UINT uMessage, WPARAM wparam, LPARAM lParam)
 						hMenuTrackPopup = GetSubMenu(hMenu, 0);
 						if (!v->pat.pmt[nPMTIndex].es[nESIndex].nBlacklisted)
 							EnableMenuItem(hMenuTrackPopup, ID_IDRESPOPUP_REMOVEESBLACKLIST, MF_GRAYED);
+						if (v->fIgnoreNULLCUEI)
+							CheckMenuItem(hMenuTrackPopup, ID_IDRCUEPOPUP_IGNORENULLCUEMESSAGES, MF_CHECKED | MF_BYCOMMAND);
+#ifdef PRO
+						if (!Nielsen_Available() || !IsAC3AudioStream(nPMTIndex, nESIndex))
+							DeleteMenu(hMenuTrackPopup, ID_IDRESPOPUP_NIELSENCODES, MF_BYCOMMAND);
+						else if (Nielsen_Active())
+							EnableMenuItem(hMenuTrackPopup, ID_IDRESPOPUP_NIELSENCODES, MF_GRAYED);
+#endif PRO
 						ClientToScreen(hDlg, (LPPOINT) &pt); 
 						TrackPopupMenu(hMenuTrackPopup, TPM_LEFTALIGN | TPM_LEFTBUTTON, pt.x, pt.y, 0, hDlg, NULL); 
 						DestroyMenu(hMenu); 
@@ -9760,7 +10296,7 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 		static char szTEIErrors[] = {"TEI Errors:"};
 		static char szMuxBitrate[] = {"Mux. bitrate:"};
 		static char szRecorded[] = {"Recorded:"};
-		static char szLastSecond[] = {"Last sec.:"};
+		static char * szLastSecond = "Last sec.:";
 		static char szContinuityIndicator[] = {"* after the bitrate indicates the PID has continuity errors"};
 		static char szNotAvailable[] = {"n/a"};
 		static char szSyncLosses[] = {"Sync losses:"};
@@ -9790,7 +10326,7 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 		ShowStatistics(hDC, xStart, yStart, SI_PARSER_STATS_CAT, "CAT");
 		ShowStatistics(hDC, xStart, yStart, SI_PARSER_STATS_PMT, "PMT");
 		ShowStatistics(hDC, xStart, yStart, SI_PARSER_STATS_NIT, szNITLabel);
-		if (v->nNetworkPID != 0x0ffe)
+		if (v->nNetworkPID != 0x0ffe && v->nNetworkPID != SCTE65_PID)
 		{
 			ShowStatistics(hDC, xStart, yStart, SI_PARSER_STATS_SDT, szSDTLabel);
 			ShowStatistics(hDC, xStart, yStart, SI_PARSER_STATS_EIT, "EIT");
@@ -9798,10 +10334,18 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 
 		SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
 		yStart += (textsize.cy * 3) + 2;
+#ifndef LITE
+		FormatErrorCount(szTemp, v->nContinuityErrors);
+#else LITE
 		wsprintf(szTemp, "%d", v->nContinuityErrors);
+#endif LITE
 		TextOut(hDC, xStart, yStart, szContinuityErrors, lstrlen(szContinuityErrors));
 		TextOut(hDC, xStart + 125, yStart, szTemp, lstrlen(szTemp));
+#ifndef LITE
+		FormatErrorCount(szTemp, v->nTEIErrors);
+#else LITE
 		wsprintf(szTemp, "%d", v->nTEIErrors);
+#endif LITE
 		TextOut(hDC, xStart, yStart + textsize.cy, szTEIErrors, lstrlen(szTEIErrors));
 		TextOut(hDC, xStart + 125, yStart + textsize.cy, szTemp, lstrlen(szTemp));
 
@@ -9824,11 +10368,12 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 			TextOut(hDC, xStart, yEnd - textsize.cy, szContinuityIndicator, lstrlen(szContinuityIndicator));
 #endif LITE
 		
-		TextOut(hDC, xStart + 180, yStart, szMuxBitrate, lstrlen(szMuxBitrate));
+		TextOut(hDC, xStart + 190, yStart, szMuxBitrate, lstrlen(szMuxBitrate));
 		if (v->dDisplayMuxRate > 0)
 		{
 			EnterCriticalSection(&v->ss.csPIDCounter);
-			sprintf(szTemp, "%.0f bps", (v->dDisplayMuxRate / (double)v->nMuxRateCounter) * 8.0);
+			Stats_FormatWithCommas(szTemp, (v->dDisplayMuxRate / (double)v->nMuxRateCounter) * 8.0);
+			lstrcat(szTemp, " bps");
 			LeaveCriticalSection(&v->ss.csPIDCounter);
 			TextOut(hDC, xStart + 270, yStart, szTemp, lstrlen(szTemp));
 		}
@@ -9843,7 +10388,7 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 					sprintf(szTemp, "%.3f GB", v->dTotalRecorded / 1024.0 / 1024.0 / 1024.0);
 				else			
 					sprintf(szTemp, "%.3f MB", v->dTotalRecorded / 1024.0 / 1024.0);
-				TextOut(hDC, xStart + 180, yStart + (textsize.cy * 4), szRecorded, lstrlen(szRecorded));
+				TextOut(hDC, xStart + 190, yStart + (textsize.cy * 4), szRecorded, lstrlen(szRecorded));
 				TextOut(hDC, xStart + 270, yStart + (textsize.cy * 4), szTemp, lstrlen(szTemp));
 			}
 		}
@@ -9864,9 +10409,12 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 			}	
 			//dRate = ((double)nTotalBytes / (double)nActiveByteSamples) * 8.0;
 			dRate = (double)v->lnPIDSecondCounter[59] * 8.0;
-			sprintf(szDataLastSecond, "%.3f Mbit", dRate / 1000.0 / 1000.0);
+			Stats_DataRate(dRate, szDataLastSecond, &szLastSecond);
+#ifndef LITE
+			AddMuxLastSecondData(dRate);
+#endif LITE
 		}
-		TextOut(hDC, xStart + 180, yStart + textsize.cy, szLastSecond, lstrlen(szLastSecond));
+		TextOut(hDC, xStart + 190, yStart + textsize.cy, szLastSecond, lstrlen(szLastSecond));
 		TextOut(hDC, xStart + 270, yStart + textsize.cy, szDataLastSecond, lstrlen(szDataLastSecond));		
 
 		// Input & output buffer fullness
@@ -9875,7 +10423,7 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 			int nPercent = (int)dPercent;
 			POINT pt[2];
 
-			TextOut(hDC, xStart + 180, yStart + (textsize.cy) * 2, szInputBuffer, lstrlen(szInputBuffer));
+			TextOut(hDC, xStart + 190, yStart + (textsize.cy) * 2, szInputBuffer, lstrlen(szInputBuffer));
 			if (nPercent > 100)
 				nPercent = 100;
 			if (nPercent)
@@ -9890,7 +10438,7 @@ void UpdateStatistics(HWND hDlg, BOOL fFromTimer)
 				Polyline(hDC, pt, 2);
 			}
 			
-			TextOut(hDC, xStart + 180, yStart + (textsize.cy) * 3, szOutputBuffer, lstrlen(szOutputBuffer));		
+			TextOut(hDC, xStart + 190, yStart + (textsize.cy) * 3, szOutputBuffer, lstrlen(szOutputBuffer));		
 			dPercent = ((double)v->nStreamBuffers / ((double)v->nStreamingPipeSize * 1024.0 * 1024.0)) * 100.0;
 			nPercent = (int)dPercent;
 			if (nPercent > 100)
@@ -9937,6 +10485,7 @@ void ResetTreeViewHandles()
 		v->pat.pmt[i].hPMTTreeItem = NULL;
 	for (i = 0; i < MAX_EIT_CHANNEL_DATA; i++)
 		v->hEITTreeItem[i] = NULL;
+	Network_Reset();
 }
 
 void ResetParserPackets()
@@ -10091,6 +10640,9 @@ void SetupForNewStream(HWND hWnd)
 	v->nSIParserVersionNumbers[SI_PARSER_STATS_EIT] = -1;
 	v->ss.nPATCATProcessed = 0;
 	v->fSkyEPGMapComplete = FALSE;
+#ifndef LITE
+	MHW2_Reset();
+#endif LITE
 	
 	v->nEITTreeItemCount = 0;
 	v->nSDTTreeItemCount = 0;
@@ -10133,16 +10685,23 @@ void SetupForNewStream(HWND hWnd)
 
 	v->lnTotalTSPackets = v->lnCopyTotalTSPackets = 0;
 	v->dDisplayMuxRate = 0;
+	Stats_Reset();
 	v->nMuxRateCounter = 0;
-	v->nPMTPID = 0;
+	v->nPMTPID = PAT_PID;
 	v->nCheckPATCounter = 0;
 	v->nLastPATHighestVersionNumber = -1;
-	v->ss.nTSBuffersInUse = 0;
+	if (!v->fKeepTSBuffers)
+	{
+		v->ss.nTSBuffersInUse = 0;
+		T2MI_Setup(&v->t2mi, 0, -1, -1);
+		CheckMenuItem(GetMenu(v->hWndMainWindow), ID_SETTINGS_T2MIMODE, MF_UNCHECKED | MF_BYCOMMAND);
+	}
 	v->nSelectedProgram	= -1;
 	if (!v->fForcedNetworkType)
 	{
 		v->nNetworkPID = -1;
 		v->fISDB = FALSE;
+		Text_Reset();
 	}
 
 	for (i = 0; i < MAX_ES_PARSERS; i++)
@@ -10355,7 +10914,7 @@ void SIParserExportNIT(HWND hWnd)
 					if (fFirstTime == TRUE)
 					{
 						fFirstTime = FALSE;
-						wsprintf(szTemp, "<B>DVB Network Scan for %s</B><P>", v->pNITData[nNITIndex]->szNetworkName);
+						wsprintf(szTemp, "<B>DVB Network Scan for %.150s</B><P>", Text_ANSI(v->pNITData[nNITIndex]->szNetworkName, v->pNITData[nNITIndex]->nNetworkNameCharSet));
 						WriteHTMLLine(hHTMFile, szTemp);
 					}
 					FormatPolarity(szPolarity, v->pNITData[nNITIndex]->dvbs.nPolarization, TRUE);
@@ -10409,10 +10968,9 @@ void SIParserExportNIT(HWND hWnd)
 						wsprintf(szTemp, "%5d ", v->pat.pmt[i].nProgramNumber);
 						if (v->pChannelData[v->pat.pmt[i].nProgramNumber] != NULL)
 						{
-							char szTemp2[128];
-
-							wsprintf(szTemp2, "%s (%s)", v->pChannelData[v->pat.pmt[i].nProgramNumber]->szShortName, v->pChannelData[v->pat.pmt[i].nProgramNumber]->szLongName);
-							lstrcat(szTemp, szTemp2);
+							// Two wsprintf because the text of both can be longer than the buffer
+							wsprintf(szTemp + lstrlen(szTemp), "%.90s", Text_ShortNameANSI(v->pat.pmt[i].nProgramNumber));
+							wsprintf(szTemp + lstrlen(szTemp), " (%.90s)", Text_ANSI(v->pChannelData[v->pat.pmt[i].nProgramNumber]->szLongName, v->pChannelData[v->pat.pmt[i].nProgramNumber]->nLongNameCharSet));
 						}
 						WriteHTMLLine(hHTMFile, szTemp);
 
@@ -10495,7 +11053,8 @@ SIParserExportNIT_default:
 									{
 										if (   IsAC3AudioStream(i, j) == FALSE
 											&& IsPCMAudioStream(i, j) == FALSE
-											&& IsDTSAudioStream(i, j) == FALSE)
+											&& IsDTSAudioStream(i, j) == FALSE
+											&& IsEAC3OrAC4AudioStream(i, j) == FALSE)
 											goto SIParserExportNIT_default;
 									}
 
@@ -10771,7 +11330,7 @@ void XMLLogCheckItemCount()
 		PXMLLOG pNewLog = LocalAlloc(LPTR, sizeof(XMLLOG) * (v->nXMLLogMax + 1000));
 		if (v->XMLLog != NULL)
 		{
-			memcpy(pNewLog, v->XMLLog, v->nXMLLogMax);
+			memcpy(pNewLog, v->XMLLog, v->nXMLLogMax * sizeof(XMLLOG));
 			LocalFree(v->XMLLog);
 		}
 		v->XMLLog = pNewLog;
@@ -10805,7 +11364,11 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 {
 	HWND hWndTV = GetDlgItem(hDlg, IDC_SI_TREE);
 	
+#ifdef LITE
 	if (wParam != SI_PARSER_TDT)
+#else LITE
+	if (wParam != SI_PARSER_TDT && !(sw.fExportDelayFixed && v->nTreeUpdateCounter != -1))
+#endif LITE
 	{
 		v->nTreeUpdateCounter = 0;
 		v->nTreeUpdateCounter2 = 0;
@@ -10819,7 +11382,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 	case SI_PARSER_PAT:
 		{
 			int nPMTIndex;
-			char szTemp[128];
+			char szTemp[1024];
 			char szMask[128];
 
 			if (v->pat.hPATTreeItem == NULL)
@@ -10837,7 +11400,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 					continue;
 				if (v->pat.pmt[nPMTIndex].nProgramNumber)
 				{
-					wsprintf(szMask, "PMT PID %s - Program %%d", v->szOutputPIDFlags);
+					wsprintf(szMask, "PMT PID %s - Progr. %%d", v->szOutputPIDFlags);
 					wsprintf(szTemp, szMask, v->pat.pmt[nPMTIndex].nPMTPID, v->pat.pmt[nPMTIndex].nProgramNumber);
 				}
 				else
@@ -10862,7 +11425,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						v->pat.pmt[nPMTIndex].fSetupSDTName = TRUE;
 						if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->fATSC == FALSE)
 						{
-							wsprintf(szTemp, "SDT: %s", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+							wsprintf(szTemp, "SDT: %s", Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 							if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->nFromTable == 0x42)
 								nIcon = 7;
 							else
@@ -10870,7 +11433,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						}
 						else
 						{
-							wsprintf(szTemp, "VCT: %s", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+							wsprintf(szTemp, "VCT: %s", Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 							nIcon = 12;
 						}
 						AddItemToSITree(hWndTV, szTemp, 3, SI_PARSER_SDT + v->pat.pmt[nPMTIndex].nProgramNumber, nIcon, v->pat.pmt[nPMTIndex].hPMTTreeItem, TVI_FIRST);
@@ -10904,6 +11467,9 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				case 0x02:	// MPEG-2
 				case 0x10:	// MPEG-4
 				case 0x1b:	// H264
+				case 0x21:	// JPEG 2000
+				case 0x24:	// H.265
+				case 0x32:	// H.266
 				case 0xea:	// VC1
 					fVideoService = TRUE;
 					nIcon = 5;
@@ -10915,13 +11481,15 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				case 0x81:	// AC3
 				case 0x83:	// LPCM
 				case 0x85:	// DTS
+				case 0x87:	// E-AC3
 				case 0xe6:	// WM9
 					nIcon = 4;
 					break;
 				case 0x06:			// perhaps AC3/PCM. Let's see if there's an AC3 descriptor
 					if (   IsAC3AudioStream(nPMTIndex, nESIndex) == TRUE
 						|| IsPCMAudioStream(nPMTIndex, nESIndex) == TRUE
-						|| IsDTSAudioStream(nPMTIndex, nESIndex) == TRUE)
+						|| IsDTSAudioStream(nPMTIndex, nESIndex) == TRUE
+						|| IsEAC3OrAC4AudioStream(nPMTIndex, nESIndex) == TRUE)
 						nIcon = 4;
 					else if (IsTeleTextOrVBIStream(nPMTIndex, nESIndex) == TRUE)
 						nIcon = 17;
@@ -10931,7 +11499,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						nIcon = 6;
 					break;
 				default:
-					if (v->nNetworkPID != 0x0010)
+					if (v->nNetworkPID != 0x0010 || v->fStreamType0x80AlwaysDCIIVideo)
 					{
 						if (v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x80) // DCII video
 						{
@@ -10939,10 +11507,20 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 							nIcon = 5;
 							break;
 						}
+						if (v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x82) // subtitles
+						{
+							nIcon = 19;
+							break;
+						}
 					}
 					if (IsDataBroadcastStream(nPMTIndex, nESIndex) == TRUE)
 					{
 						nIcon = 18;
+						break;
+					}
+					if (v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x86 && IsSCTE35Stream(nPMTIndex, nESIndex))
+					{
+						nIcon = 28;
 						break;
 					}
 					nIcon = 6;
@@ -10971,7 +11549,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				{							
 					wsprintf(szMask, "PCR PID %s", v->szOutputPIDFlags);
 					wsprintf(szTemp, szMask, v->pat.pmt[nPMTIndex].nPCRPID);
-					v->pat.pmt[nPMTIndex].hPCRTreeItem = AddItemToSITree(hWndTV, szTemp, 3, SI_PARSER_NOP, 3, v->pat.pmt[nPMTIndex].hPMTTreeItem, NULL);
+					v->pat.pmt[nPMTIndex].hPCRTreeItem = AddItemToSITree(hWndTV, szTemp, 3, SI_PARSER_ES + SI_PARSER_ES_IS_PCR + v->pat.pmt[nPMTIndex].nPCRPID, 3, v->pat.pmt[nPMTIndex].hPMTTreeItem, NULL);
 				}
 			}
 			if (v->fAutoExpandPMTs == TRUE)
@@ -10988,9 +11566,17 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			int nTransportStreamID = (int)lParam;
 			int nIcon = 9;
 			int i;
-			char szTemp[128], szMask[128], szPolarity[16], szEW[2];
+			char szTemp[1024], szMask[128], szPolarity[16], szEW[2];
 			char szOrbitalPosition[6];
 
+			if (v->nNetworkPID == SCTE65_PID)
+			{
+				Scte65_AddTreeItem(hWndTV, nTransportStreamID);
+				break;
+			}
+			// The message may be from before tuning
+			if (nTransportStreamID < 0 || nTransportStreamID >= MAX_TS_ENTRIES || v->pNITData[nTransportStreamID] == NULL)
+				break;
 			if (v->hNITRootTreeItem == NULL)
 			{
 				wsprintf(szMask, "NIT PID %s", v->szOutputPIDFlags);
@@ -11022,12 +11608,21 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						szPolarity);
 				break;
 			case NIT_DVBT:
+			case NIT_DVBT2:
 				sprintf(szTemp, "%.1f MHz", (double)v->pNITData[nTransportStreamID]->nFrequency / 100000.0);
 				break;
 			case NIT_DVBC:
 				sprintf(szTemp, "%.1f MHz", (double)v->pNITData[nTransportStreamID]->nFrequency / 10000.0);
 				break;
+			case NIT_ISDBT:
+				wsprintf(szTemp, "%d MHz", v->pNITData[nTransportStreamID]->nFrequency);
+				break;
+			default:
+				wsprintf(szTemp, "NID: %d", v->pNITData[nTransportStreamID]->nNetworkID);
+				break;
 			}
+			if (v->pNITData[nTransportStreamID]->szNetworkName[0] != '\0')
+				wsprintf(szTemp + lstrlen(szTemp), " - %.512s", Text_UTF8(v->pNITData[nTransportStreamID]->szNetworkName, v->pNITData[nTransportStreamID]->nNetworkNameCharSet));
 			if (v->pNITData[nTransportStreamID]->fThisTS != TRUE)
 				nIcon = 25;
 			for (i = 0; i < MAX_IGNORED_NETWORKS; i++)
@@ -11061,7 +11656,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			int nChannelNumber = (int)lParam;
 			int i;
 			int nIcon;
-			char szTemp[256], szMask[256];
+			char szTemp[1024], szMask[256];
 			
 			if (v->nNetworkPID == 0x0ffe)
 				break;
@@ -11084,11 +11679,11 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				else
 				{
 					wsprintf(szMask, "TVCT PID %s", v->szOutputPIDFlags);
-					wsprintf(szTemp, szMask, 0x1ffb);
+					wsprintf(szTemp, szMask, v->nNetworkPID == SCTE65_PID ? SCTE65_PID : 0x1ffb);
 				}
 				v->hSDTRootTreeItem = AddItemToSITree(hWndTV, szTemp, 1, SI_PARSER_SDT | 0x0fffffff, nIcon, NULL, NULL);
 			}
-			wsprintf(szTemp, "%d %s", v->pChannelData[nChannelNumber]->nChannelNumber, v->pChannelData[nChannelNumber]->szShortName);
+			wsprintf(szTemp, "%d %s", v->pChannelData[nChannelNumber]->nChannelNumber, Text_ShortName(nChannelNumber));
 
 			if (wParam == SI_PARSER_SDT)
 			{
@@ -11153,7 +11748,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						v->pat.pmt[i].fSetupSDTName = TRUE;
 						if (wParam == SI_PARSER_SDT)
 						{
-							wsprintf(szTemp, "SDT: %s", v->pChannelData[nProgramNumber]->szShortName);
+							wsprintf(szTemp, "SDT: %s", Text_ShortName(nProgramNumber));
 							if (v->pChannelData[nProgramNumber]->nFromTable == 0x42)
 								nIcon = 7;
 							else
@@ -11161,7 +11756,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						}
 						else
 						{
-							wsprintf(szTemp, "VCT: %s", v->pChannelData[nProgramNumber]->szShortName);
+							wsprintf(szTemp, "VCT: %s", Text_ShortName(nProgramNumber));
 							nIcon = 12;
 						}
 						AddItemToSITree(hWndTV, szTemp, 3, SI_PARSER_SDT + nProgramNumber, nIcon, v->pat.pmt[i].hPMTTreeItem, TVI_FIRST);
@@ -11182,14 +11777,8 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 						{
 							if (lstrlen(v->pChannelData[i]->szShortName) > 0)
 							{
-								TVITEM tvi;
-
-								wsprintf(szTemp, "%d %s", v->pChannelData[i]->nChannelNumber, v->pChannelData[i]->szShortName);
-								memset(&tvi, 0, sizeof(tvi));
-								tvi.hItem = v->hEITTreeItem[i];
-								tvi.mask = TVIF_TEXT;
-								tvi.pszText = szTemp;
-								TreeView_SetItem(hWndTV, &tvi);
+								wsprintf(szTemp, "%d %s", v->pChannelData[i]->nChannelNumber, Text_ShortName(i));
+								Mixed_SetTreeItemText(hWndTV, v->hEITTreeItem[i], szTemp);
 								v->pChannelData[i]->fSetupEITName = TRUE;
 							}
 						}
@@ -11202,7 +11791,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 		{
 			int nChannelNumber = (int)lParam;
 			int i;
-			char szTemp[128], szMask[128];
+			char szTemp[1024], szMask[128];
 
 			if (v->hEITRootTreeItem == NULL)
 			{
@@ -11210,6 +11799,8 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				{
 					wsprintf(szMask, "EIT PID %s", v->szOutputPIDFlags);
 					wsprintf(szTemp, szMask, v->nEITPID);
+					if (v->fMediaHighway2)
+						lstrcpy(szTemp, "MH2 EIT");
 				}
 				else
 					lstrcpy(szTemp, "EIT/ETT");
@@ -11223,13 +11814,10 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			{
 				if (v->pChannelData[nChannelNumber]->fSetupEITName == FALSE)
 				{
-					if ((v->pChannelData[nChannelNumber]->szShortName) > 0)
+					if (lstrlen(v->pChannelData[nChannelNumber]->szShortName) > 0)
 					{
-						char szTemp2[50];
-
 						v->pChannelData[nChannelNumber]->fSetupEITName = TRUE;
-						wsprintf(szTemp2, " %s", v->pChannelData[nChannelNumber]->szShortName);
-						lstrcat(szTemp, szTemp2);
+						wsprintf(szTemp + lstrlen(szTemp), " %s", Text_ShortName(nChannelNumber));
 					}
 				}
 			}
@@ -11251,6 +11839,8 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 
 				wsprintf(szMask, "EIT PID %s <%%d>", v->szOutputPIDFlags);
 				wsprintf(szTemp, szMask, v->nEITPID, v->nEITTreeItemCount);
+				if (v->fMediaHighway2)
+					wsprintf(szTemp, "MH2 EIT <%d>", v->nEITTreeItemCount);
 				memset(&tvi, 0, sizeof(tvi));
 				tvi.hItem = v->hEITRootTreeItem;
 				tvi.mask = TVIF_TEXT;
@@ -11315,7 +11905,9 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 		}
 		break;
 	case SI_PARSER_CDT:		// also the RRT
-		if (v->nNetworkPID == 0x1ffb)
+		if (v->nNetworkPID == 0x0010)
+			Iip_AddTreeItem(hWndTV, (int)lParam);
+		else if (IS_PSIP_NETWORK(v->nNetworkPID))
 		{
 			int nRRTRegion = (int)lParam;
 			char szTemp[128], szMask[128];
@@ -11358,6 +11950,11 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			int nSITIndex = (int)lParam;
 			char szTemp[128], szMask[128];
 
+			if (v->nNetworkPID == 0x0010)
+			{
+				Mip_AddTreeItem(hWndTV);
+				break;
+			}
 			if (v->hSITRootTreeItem == NULL)
 			{
 				wsprintf(szMask, "SIT PID %s", v->szOutputPIDFlags);
@@ -11434,6 +12031,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				}
 				break;
 			case 0x1ffb:
+			case SCTE65_PID:
 				{
 					// ATSC STT
 					wsprintf(szTemp, "%04d/%02d/%02d %02d:%02d:%02d",
@@ -11443,7 +12041,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 					{
 						char szTemp2[128];
 						wsprintf(szMask, "STT PID %s", v->szOutputPIDFlags);
-						wsprintf(szTemp2, szMask, 0x1ffb);
+						wsprintf(szTemp2, szMask, v->nNetworkPID);
 						v->dvbtdt.hRootTreeItem = AddItemToSITree(hWndTV, szTemp2, 1, SI_PARSER_NOP, 13, NULL, v->pat.hPATTreeItem);
 						v->dvbtdt.hTreeItem = AddItemToSITree(hWndTV, szTemp, 2, SI_PARSER_TDT, 13, v->dvbtdt.hRootTreeItem, NULL);
 						TreeView_Expand(hWndTV, v->dvbtdt.hRootTreeItem, TVE_EXPAND);
@@ -11481,7 +12079,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			char szTemp[128], szMask[128];
 
 			wsprintf(szMask, "MGT PID %s", v->szOutputPIDFlags);
-			wsprintf(szTemp, szMask, 0x1ffb);
+			wsprintf(szTemp, szMask, v->nNetworkPID);
 			v->hMGTRootTreeItem = AddItemToSITree(hWndTV, szTemp, 1, SI_PARSER_MGT, 20, NULL, v->pat.hPATTreeItem);
 		}
 		break;
@@ -11493,7 +12091,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			if (v->hCVCTRootTreeItem == NULL)
 			{
 				wsprintf(szMask, "CVCT PID %s", v->szOutputPIDFlags);
-				wsprintf(szTemp, szMask, 0x1ffb);
+				wsprintf(szTemp, szMask, v->nNetworkPID);
 				v->hCVCTRootTreeItem = AddItemToSITree(hWndTV, szTemp, 1, SI_PARSER_CVCT + MAX_CVCT_ENTRIES + 1, 12, NULL, v->pat.hPATTreeItem);
 			}
 			wsprintf(szMask, "CVCT TSID %s", v->szOutputPIDFlags);
@@ -11864,6 +12462,14 @@ BOOL CALLBACK AboutDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 					lstrcat(szCapabilities, "Tunes by channel, ");
 				if (dwCapabilities & CAPABILITIES_ACTIVE_ANTENNA)
 					lstrcat(szCapabilities, "Active antenna power, ");
+				if (dwCapabilities & CAPABILITIES_MULTICARD_DISPLAY)
+					lstrcat(szCapabilities, "Lists multiple cards, ");
+				if (dwCapabilities & CAPABILITIES_AUTOSCAN)
+					lstrcat(szCapabilities, "Scanning, ");
+				if (dwCapabilities & CAPABILITIES_PLP)
+					lstrcat(szCapabilities, "PLP/ISI, ");
+				if (dwCapabilities & CAPABILITIES_ALP_TS)
+					lstrcat(szCapabilities, "ATSC 3.0 ALP over TS, ");
 
 				if (lstrlen(szCapabilities))
 				{
@@ -12099,7 +12705,7 @@ void RestartTSReader_Stop(HWND hWnd)
 	for (i = 0; i < MAX_FWD_DLLS; i++)
 	{
 		if (v->fwd.fActive[i])
-			ForwarderModuleStartStop(hWnd, i);
+			ForwarderModuleStartStop(hWnd, i, TRUE);
 	}
 #endif PRO
 
@@ -12143,6 +12749,7 @@ void RestartTSReader_Stop(HWND hWnd)
 	}
 #endif PRO
 
+	Source_Suspend(TRUE);
 	Stop();
 	DeInit();
 
@@ -12179,7 +12786,7 @@ void RestartTSReader_Stop(HWND hWnd)
 		if (Ext_Dll[i].Extern_Src_Restart_Function != NULL )
 			(Ext_Dll[i].Extern_Src_Restart_Function)();
 	}
-
+	MD__SourceRestart();
 
 	SendMessage(v->hWndST, SB_SETTEXT, (WPARAM)0, (LPARAM)"");		
 	SendMessage(v->hWndST, SB_SETTEXT, (WPARAM)1, (LPARAM)"");		
@@ -12250,12 +12857,14 @@ void SaveManualChannels(HWND hDlg)
 void RestartTSReader_Start(HWND hWnd)
 {
 	Init(&v->ss);
+	Source_Suspend(FALSE);
 	if ( (v->dwSourceCapabilities && CAPABILITIES_SERIAL_CONTROL) && (v->ss.fSerialReceiverControlEnabled == TRUE) )
 	{
 		if (SourceHelper_InitSerialControl() == FALSE)
 			v->ss.fSerialReceiverControlEnabled = FALSE;
 	}
 
+	Source_SetTuning(TRUE);
 	PostMessage(hWnd, WM_USER + 5, 0, 0);
 }
 #endif LITE
@@ -12515,8 +13124,10 @@ void IPDVBModeOff(HWND hWnd)
 	{
 		v->nNetworkPID = -1;
 		v->fISDB = FALSE;
+		Text_Reset();
 	}
-	v->nPMTTimeoutCounter = v->nPMTPID = 0;
+	v->nPMTTimeoutCounter = 0;
+	v->nPMTPID = PAT_PID;
 	v->nDCIIECMPMTIndex = 0;
 	v->nDCIIECMDescriptorPID = -1;
 	ResetTreeViewHandles();
@@ -12534,6 +13145,193 @@ void IPDVBModeOff(HWND hWnd)
 #endif PRO
 	GetNextESPID(TRUE, 0);
 }
+
+#ifndef LITE
+// Returns PID | (PLP + 1) << 16, or -1 if cancelled
+BOOL CALLBACK T2MIManualDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		{
+			char szTemp[32];
+
+			if (v->fDecimalPIDs)
+				SetDlgItemText(hDlg, IDC_T2MI_HEX, "(decimal)");
+			if (v->nLastT2MIManualPID)
+			{
+				wsprintf(szTemp, v->fDecimalPIDs ? "%d" : "%04x", v->nLastT2MIManualPID);
+				SetDlgItemText(hDlg, IDC_T2MI_PID, szTemp);
+			}
+			SetDlgItemInt(hDlg, IDC_T2MI_PLP, 0, FALSE);
+		}
+		return TRUE;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDOK:
+			{
+				char szTemp[32] = {0};
+				int nPID = 0, nPLP;
+				BOOL fOK;
+
+				GetDlgItemText(hDlg, IDC_T2MI_PID, szTemp, sizeof(szTemp));
+				sscanf(szTemp, v->fDecimalPIDs ? "%d" : "%x", &nPID);
+				nPLP = GetDlgItemInt(hDlg, IDC_T2MI_PLP, &fOK, FALSE);
+				if (nPID <= 0 || nPID >= 0x1fff || !fOK || nPLP > 255)
+				{
+					MessageBox(hDlg, "The PID must be between 1 and 8190 and the PLP between 0 and 255", gszAppName, MB_ICONSTOP);
+					break;
+				}
+				v->nLastT2MIManualPID = nPID;
+				EndDialog(hDlg, nPID | (nPLP + 1) << 16);
+			}
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, -1);
+			break;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+// Lists the streams with a T2-MI descriptor. Returns PID | stream id << 13, or -1 if cancelled
+BOOL CALLBACK T2MISelectDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		SendDlgItemMessage(hDlg, IDC_T2MI_LIST, LB_SETCURSEL, FindT2MIStreams(GetDlgItem(hDlg, IDC_T2MI_LIST), NULL) ? 0 : -1, 0);
+		return TRUE;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDC_T2MI_LIST:
+			if (HIWORD(wParam) != LBN_DBLCLK)
+				break;
+			// fall through
+		case IDOK:
+			{
+				int nIndex = SendDlgItemMessage(hDlg, IDC_T2MI_LIST, LB_GETCURSEL, 0, 0);
+
+				if (nIndex != LB_ERR)
+					EndDialog(hDlg, SendDlgItemMessage(hDlg, IDC_T2MI_LIST, LB_GETITEMDATA, nIndex, 0));
+			}
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, -1);
+			break;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+// Counts the elementary streams with a T2-MI descriptor and adds them to a list box if there is one
+int FindT2MIStreams(HWND hWndList, int * pnStream)
+{
+	int nPMTIndex, nES, nCount = 0;
+
+	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES && v->pat.pmt[nPMTIndex].nPMTPID; nPMTIndex++)
+	{
+		for (nES = 0; nES < MAX_ESLIST_ENTRIES; nES++)
+		{
+			BYTE * p = v->pat.pmt[nPMTIndex].es[nES].pDescriptors;
+			int nLength = v->pat.pmt[nPMTIndex].es[nES].nDescriptorsLength;
+			int i;
+
+			if (p == NULL)
+				continue;
+			for (i = 0; i + 2 <= nLength && i + 2 + p[i + 1] <= nLength; i += 2 + p[i + 1])
+			{
+				if (p[i] == 0x7f && p[i + 1] >= 2 && p[i + 2] == 0x11)
+				{
+					int nPID = v->pat.pmt[nPMTIndex].es[nES].nESPID;
+					int nStream = nPID | (p[i + 3] & 7) << 13;
+
+					nCount++;
+					if (pnStream != NULL)
+						*pnStream = nStream;
+					if (hWndList != NULL)
+					{
+						char szTemp[128];
+						int nIndex;
+
+						wsprintf(szTemp, "PID %s T2-MI Stream ID %d (Program %d)", FormatTooltipPID(nPID), p[i + 3] & 7, v->pat.pmt[nPMTIndex].nProgramNumber);
+						nIndex = SendMessage(hWndList, LB_ADDSTRING, 0, (LPARAM)szTemp);
+						SendMessage(hWndList, LB_SETITEMDATA, nIndex, nStream);
+					}
+				}
+			}
+		}
+	}
+	return nCount;
+}
+
+// Starts again with the inner or the outer transport stream while the source keeps running
+void SetT2MIMode(HWND hWnd, int nPID, int nPLP, int nStreamID)
+{
+	int i;
+
+	// Wait until the parser is between two buffers. It may be waiting for this window to handle a message.
+	v->fPauseParsing = TRUE;
+	for (i = 0; i < 400 && !v->fParsingPaused && v->fParseThreadRunning; i++)
+	{
+		MSG msg;
+
+		PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE);
+		Sleep(5);
+	}
+	if (!v->fParsingPaused && v->fParseThreadRunning)
+	{
+		v->fPauseParsing = FALSE;
+		MessageBox(hWnd, "The stream parser is busy. Please try again.", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	v->fKeepTSBuffers = TRUE;
+	SetupForNewStream(hWnd);
+	v->fKeepTSBuffers = FALSE;
+	T2MI_Setup(&v->t2mi, nPID, nPLP, nStreamID);
+	CheckMenuItem(GetMenu(v->hWndMainWindow), ID_SETTINGS_T2MIMODE, (nPID ? MF_CHECKED : MF_UNCHECKED) | MF_BYCOMMAND);
+	UpdateMainStatusText("Reading PAT");
+	v->fPauseParsing = FALSE;
+}
+
+void ToggleT2MIMode(HWND hWnd)
+{
+	int nPID, nPLP = -1, nStreamID = -1;
+
+	if (v->fRecording)
+	{
+		MessageBox(hWnd, "Please stop recording before changing the T2-MI mode", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	if (v->t2mi.nPID)
+	{
+		SetT2MIMode(hWnd, 0, -1, -1);
+		return;
+	}
+	switch(FindT2MIStreams(NULL, &nPID))
+	{
+	case 0:
+		nPID = DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_T2MI_MANUAL), hWnd, T2MIManualDlgProc);
+		if (nPID == -1)
+			return;
+		nPLP = (nPID >> 16) - 1;
+		break;
+	default:
+		nPID = DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_T2MI_SELECT), hWnd, T2MISelectDlgProc);
+		if (nPID == -1)
+			return;
+		// fall through
+	case 1:
+		nStreamID = (nPID >> 13) & 7;
+		break;
+	}
+	SetT2MIMode(hWnd, nPID & 0x1fff, nPLP, nStreamID);
+}
+#endif LITE
 
 void ToggleIPDVBMode(HWND hWnd)
 {
@@ -12686,6 +13484,7 @@ BOOL CALLBACK ThumbnailRefreshRateDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 		SetDlgItemInt(hDlg, IDC_MAXIMUM_DCII_PICTURES, v->nMaximumDCIIPictures, FALSE);
 #ifndef LITE
 		SetDlgItemInt(hDlg, IDC_MAXIMUM_H264_PICTURES, v->nMaximumH264Pictures, FALSE);
+		SetDlgItemInt(hDlg, IDC_MAXIMUM_H265_PICTURES, v->nMaximumH265Pictures, FALSE);
 #endif LITE
 #ifdef PRO
 		SetDlgItemInt(hDlg, IDC_MAXIMUM_THUMBNAIL_THREADS, v->nMaximumThumbnailThreads, FALSE);
@@ -12694,6 +13493,8 @@ BOOL CALLBACK ThumbnailRefreshRateDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 #ifdef LITE
 		ShowWindow(GetDlgItem(hDlg, IDC_MAXIMUM_H264_PICTURES), SW_HIDE);
 		ShowWindow(GetDlgItem(hDlg, IDC_MAXIMUM_H264_PICTURES_CAPTION), SW_HIDE);
+		ShowWindow(GetDlgItem(hDlg, IDC_MAXIMUM_H265_PICTURES), SW_HIDE);
+		ShowWindow(GetDlgItem(hDlg, IDC_MAXIMUM_H265_PICTURES_CAPTION), SW_HIDE);
 #endif LITE
 
 #ifdef LITE
@@ -12715,6 +13516,7 @@ BOOL CALLBACK ThumbnailRefreshRateDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 			v->nMaximumDCIIPictures = GetDlgItemInt(hDlg, IDC_MAXIMUM_DCII_PICTURES, NULL, FALSE);
 #ifndef LITE
 			v->nMaximumH264Pictures = GetDlgItemInt(hDlg, IDC_MAXIMUM_H264_PICTURES, NULL, FALSE);
+			v->nMaximumH265Pictures = GetDlgItemInt(hDlg, IDC_MAXIMUM_H265_PICTURES, NULL, FALSE);
 #endif LITE
 #ifdef PRO
 			v->nMaximumThumbnailThreads = GetDlgItemInt(hDlg, IDC_MAXIMUM_THUMBNAIL_THREADS, NULL, FALSE);
@@ -12928,7 +13730,9 @@ BOOL CALLBACK PIDListDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 				}
 
 				GetPIDTooltipInfo(v->pc[i].nPID, szTemp);
-				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_ADDSTRING, 0, (LPARAM)szTemp);
+				if (v->nIgnoreContinuityErrors[v->pc[i].nPID])
+					lstrcat(szTemp, " *");
+				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_SETITEMDATA, SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_ADDSTRING, 0, (LPARAM)szTemp), v->pc[i].nPID);
 				nActivePIDs++;
 			}
 			wsprintf(szTemp, "PID List - %d PIDs active", nActivePIDs);
@@ -12942,6 +13746,26 @@ BOOL CALLBACK PIDListDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		case IDOK:
 		case IDCANCEL:
 			EndDialog(hDlg, TRUE);
+			break;
+		case IDC_PID_LISTBOX:
+			if (HIWORD(wParam) == LBN_DBLCLK)
+			{
+				// Continuity errors of the PID are counted or not; a star marks those that aren't
+				char szTemp[128];
+				int nItem = SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_GETCURSEL, 0, 0);
+				int nPID = SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_GETITEMDATA, nItem, 0);
+
+				if (nItem == LB_ERR || nPID < 0 || nPID > 8191)
+					break;
+				v->nIgnoreContinuityErrors[nPID] = !v->nIgnoreContinuityErrors[nPID];
+				GetPIDTooltipInfo(nPID, szTemp);
+				if (v->nIgnoreContinuityErrors[nPID])
+					lstrcat(szTemp, " *");
+				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_DELETESTRING, nItem, 0);
+				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_INSERTSTRING, nItem, (LPARAM)szTemp);
+				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_SETITEMDATA, nItem, nPID);
+				SendDlgItemMessage(hDlg, IDC_PID_LISTBOX, LB_SETCURSEL, nItem, 0);
+			}
 			break;
 		case IDC_PID_LIST_COPY:
 			CopyListControlToClipboard(GetDlgItem(hDlg, IDC_PID_LISTBOX), TRUE);
@@ -12966,6 +13790,8 @@ BOOL CALLBACK ControlServerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 			BOOL fControlServerPriorEnabled = v->fControlServerEnabled;
 			CheckDlgButton(hDlg, IDC_CONTROL_SERVER_ENABLED, v->fControlServerEnabled);
 			SetDlgItemInt(hDlg, IDC_CONTROL_SERVER_PORT, v->nControlServerPort, FALSE);
+			SendDlgItemMessage(hDlg, IDC_CONTROL_SERVER_PASSWORD, EM_LIMITTEXT, sizeof(v->szControlServerPassword) - 1, 0);
+			SetDlgItemText(hDlg, IDC_CONTROL_SERVER_PASSWORD, v->szControlServerPassword);
 			if (fControlServerPriorEnabled == FALSE && v->fControlServerEnabled == TRUE)
 			{
 				// Previously wasn't on - now is, so start it
@@ -12989,6 +13815,7 @@ BOOL CALLBACK ControlServerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 				MessageBox(hDlg, "You need to quit and launch TSReader again for this change to take effect", gszAppName, MB_ICONINFORMATION);
 			v->fControlServerEnabled = IsDlgButtonChecked(hDlg, IDC_CONTROL_SERVER_ENABLED);
 			v->nControlServerPort = GetDlgItemInt(hDlg, IDC_CONTROL_SERVER_PORT, NULL, FALSE);
+			GetDlgItemText(hDlg, IDC_CONTROL_SERVER_PASSWORD, v->szControlServerPassword, sizeof(v->szControlServerPassword));
 			EndDialog(hDlg, TRUE);
 			break;
 		case IDCANCEL:
@@ -13148,6 +13975,7 @@ BOOL CALLBACK SourceDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			SetForegroundWindow(hDlg);
 			SetFocus(GetDlgItem(hDlg, IDCANCEL));
 			EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICE_NUMBER), FALSE);
+			EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICES), FALSE);
 			SetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, v->ss.nSourceIndex, FALSE);
 		}
 		break;
@@ -13163,12 +13991,18 @@ BOOL CALLBACK SourceDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			EndDialog(hDlg, FALSE);
 			break;
 		case IDOK:
+			if (v->nSelectedSource == -1)
+				break;
 			lstrcpy(v->szSourceName, v->sourcemodules[v->nSelectedSource].szFilename);
 			if (v->sourcemodules[v->nSelectedSource].dwCapabilities & CAPABILITIES_MULTICARD)
 				v->ss.nSourceIndex = GetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, NULL, FALSE);
 			else
 				v->ss.nSourceIndex = 0;
 			EndDialog(hDlg, TRUE);
+			break;
+		case IDC_SOURCE_DEVICES:
+			if (v->nSelectedSource != -1)
+				Source_DisplayMultipleDevices(hDlg, v->sourcemodules[v->nSelectedSource].szFilename);
 			break;
 		}
 		break;
@@ -13190,6 +14024,7 @@ BOOL CALLBACK SourceDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 					EnableWindow(GetDlgItem(hDlg, IDOK), TRUE);
 					SetDlgItemText(hDlg, IDC_COMMAND_LINE_PARAMETERS, v->sourcemodules[v->nSelectedSource].szCommandLineParameters);
 					EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICE_NUMBER), v->sourcemodules[v->nSelectedSource].dwCapabilities & CAPABILITIES_MULTICARD);					
+					EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICES), v->sourcemodules[v->nSelectedSource].dwCapabilities & CAPABILITIES_MULTICARD_DISPLAY);
 				}
 			}
 			break;
@@ -13259,6 +14094,9 @@ void GetManualChannelDisplayInfo(LV_DISPINFO *pnmv)
 						case 0x02:
 						case 0x10:	// MPEG-4 video
 						case 0x1b:	// H264 video
+						case 0x21:	// JPEG 2000
+						case 0x24:	// H.265
+						case 0x32:	// H.266
 						case 0x80:	// DCII video
 						case 0xea:	// VC1 video
 							wsprintf(szTemp, "VPID = %04x ", v->pat.pmt[nPMTIndex].es[nESIndex].nESPID);
@@ -13271,6 +14109,7 @@ void GetManualChannelDisplayInfo(LV_DISPINFO *pnmv)
 						case 0x81:	// Dolby AC3 audio
 						case 0x83:	// LPCM audio
 						case 0x85:	// DTS audio
+						case 0x87:	// E-AC3 audio
 						case 0xe6:	// WM9 audio
 							wsprintf(szTemp, "APID = %04x ", v->pat.pmt[nPMTIndex].es[nESIndex].nESPID);
 							lstrcat(szDetails, szTemp);
@@ -13935,7 +14774,8 @@ void VLCSettings_WM_COMMAND(HWND hDlg, WPARAM wParam, LPARAM lParam, BOOL fFromP
 	{
 	case IDC_VLC_SETTINGS_DEFAULT:
 		{
-			char szVLCProgram[] = {"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"};
+			char szVLCProgram[MAX_PATH];
+			FindVLC(szVLCProgram);
 			SetDlgItemText(hDlg, IDC_VLC_EXE_LOCATION, szVLCProgram);
 			CheckDlgButton(hDlg, IDC_VLC_CONTROL_ENABLE, BST_CHECKED);
 			SetDlgItemInt(hDlg, IDC_VLC_PORT, 1234, FALSE);
@@ -13968,6 +14808,7 @@ void VLCSettings_WM_COMMAND(HWND hDlg, WPARAM wParam, LPARAM lParam, BOOL fFromP
 			v->fVLCControl = IsDlgButtonChecked(hDlg, IDC_VLC_CONTROL_ENABLE);
 			v->fSendBogusHTTPSize = IsDlgButtonChecked(hDlg, IDC_VLC_CONTROL_SEND_LENGTH);
 			v->nVLCPort = GetDlgItemInt(hDlg, IDC_VLC_PORT, NULL, FALSE);
+			PlaybackSettings_Save(hDlg);
 
 			if (!fFromProfileEditor)
 			{
@@ -14007,6 +14848,9 @@ void VLCSettings_WM_COMMAND(HWND hDlg, WPARAM wParam, LPARAM lParam, BOOL fFromP
 			break;
 		}
 		break;
+	default:
+		PlaybackSettings_Command(hDlg, LOWORD(wParam));
+		break;
 	}
 }
 
@@ -14020,6 +14864,7 @@ BOOL CALLBACK VLCSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 		CheckDlgButton(hDlg, IDC_VLC_CONTROL_SEND_LENGTH, v->fSendBogusHTTPSize);
 		SetDlgItemInt(hDlg, IDC_VLC_PORT, v->nVLCPort, FALSE);
 		v->nCurrentVLCEditConfig = 0;
+		PlaybackSettings_Init(hDlg);
 		UpdateVLCConfigDisplay(hDlg, v->nCurrentVLCEditConfig);
 		SetFocus(GetDlgItem(hDlg, IDOK));
 		break;
@@ -14173,7 +15018,7 @@ void ResizeStatusbar(HWND hWndST)
 		rect.right -= 28;
 	nParts[0] = ((rect.right / 20) * 9);					// main part
 	nParts[1] = ((rect.right / 20) * 5)  + nParts[0];		// record status
-	nIconExtra = 24;
+	nIconExtra = 28;
 #ifndef PRO
 	nParts[2] = rect.right - nIconExtra - 24 - 24;			// profile
 #else PRO
@@ -14244,65 +15089,6 @@ void DeleteStatusBar(HWND hWnd)
 		DestroyWindow(v->hWndST);
 
 }
-
-#ifdef PRO
-BOOL CALLBACK FwdSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-	switch(uMsg)
-	{
-	case WM_INITDIALOG:
-		CheckDlgButton(hDlg, IDC_FWD_188, (v->nPacketSizeFlag == FORWARDER_PACKET_188));
-		CheckDlgButton(hDlg, IDC_FWD_188_16, (v->nPacketSizeFlag == FORWARDER_PACKET_204));
-		CheckDlgButton(hDlg, IDC_FWD_204, (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));	
-		CheckDlgButton(hDlg, IDC_FWD_SYNC_INVERT, (v->nPacketOptions & FORWARDER_PACKET_SYNCINVERT));
-		CheckDlgButton(hDlg, IDC_FWD_SYNC_RANDOMIZER, (v->nPacketOptions & FORWARDER_PACKET_RANDOMIZER));
-		CheckDlgButton(hDlg, IDC_FWD_SYNC_INTERLEAVER, (v->nPacketOptions & FORWARDER_PACKET_INTERLEAVE));		
-		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INVERT), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
-		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_RANDOMIZER), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
-		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INTERLEAVER), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
-		break;
-	case WM_CLOSE:
-		EndDialog(hDlg, FALSE);
-		break;
-	case WM_COMMAND:
-		switch(LOWORD(wParam))
-		{
-		case IDOK:
-			if (IsDlgButtonChecked(hDlg, IDC_FWD_188))
-				v->nPacketSizeFlag = FORWARDER_PACKET_188;
-			else if (IsDlgButtonChecked(hDlg, IDC_FWD_188_16))
-				v->nPacketSizeFlag = FORWARDER_PACKET_204;
-			else if (IsDlgButtonChecked(hDlg, IDC_FWD_204))
-				v->nPacketSizeFlag = FORWARDER_PACKET_204_RS;
-			v->nPacketOptions = 0;
-			if (IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_INVERT))
-				v->nPacketOptions |= FORWARDER_PACKET_SYNCINVERT;
-			if (IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_RANDOMIZER))
-				v->nPacketOptions |= FORWARDER_PACKET_RANDOMIZER;
-			if (IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_INTERLEAVER))
-				v->nPacketOptions |= FORWARDER_PACKET_INTERLEAVE;
-			EndDialog(hDlg, TRUE);
-			break;
-		case IDCANCEL:
-			EndDialog(hDlg, FALSE);
-			break;
-		case IDC_FWD_188:
-		case IDC_FWD_188_16:
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INVERT), FALSE);
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_RANDOMIZER), FALSE);
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INTERLEAVER), FALSE);
-			break;
-		case IDC_FWD_204:
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INVERT), TRUE);
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_RANDOMIZER), TRUE);
-			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INTERLEAVER), TRUE);
-			break;
-		}
-		break;
-	}
-	return FALSE;
-}
-#endif PRO
 
 BOOL CALLBACK RokuHD1000Settings(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -14551,6 +15337,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		v->pRGB_14x9 = GetBitmapPtr(MAKEINTRESOURCE(IDB_ASPECT_149), hDC);
 		v->pRGB_16x9 = GetBitmapPtr(MAKEINTRESOURCE(IDB_ASPECT_169), hDC);
 		v->pRGB_AFD =  GetBitmapPtr(MAKEINTRESOURCE(IDB_ASPECT_AFD), hDC);
+		v->pRGB_cue =  GetBitmapPtr(MAKEINTRESOURCE(IDB_VBI_CUE), hDC);
 
 		v->pRGB_MPEGAudio = GetBitmapPtr(MAKEINTRESOURCE(IDB_AUD_MPEG), hDC);
 		v->pRGB_AC3Audio = GetBitmapPtr(MAKEINTRESOURCE(IDB_AUD_AC3), hDC);
@@ -14559,6 +15346,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		v->pRGB_DCIIVideo = GetBitmapPtr(MAKEINTRESOURCE(IDB_VID_DCII), hDC);
 		v->pRGB_MPG4Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_VID_MPEG4), hDC);
 		v->pRGB_H264Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_VID_H264), hDC);
+		v->pRGB_H265Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_VID_H265), hDC);
 #ifdef PRO
 		v->pRGB_VC1Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_VID_VC1), hDC);
 #endif PRO
@@ -14569,6 +15357,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		v->pRGB_BL_DCIIVideo = GetBitmapPtr(MAKEINTRESOURCE(IDB_BVID_DCII), hDC);
 		v->pRGB_BL_MPG4Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_BVID_MPEG4), hDC);
 		v->pRGB_BL_H264Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_BVID_H264), hDC);
+		v->pRGB_BL_H265Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_BVID_H265), hDC);
 #ifdef PRO
 		v->pRGB_BL_VC1Video = GetBitmapPtr(MAKEINTRESOURCE(IDB_BVID_VC1), hDC);
 #endif PRO
@@ -14591,6 +15380,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		GlobalFree(v->pRGB_14x9);
 		GlobalFree(v->pRGB_16x9);
 		GlobalFree(v->pRGB_AFD);
+		GlobalFree(v->pRGB_cue);
 		GlobalFree(v->pRGB_MPEGAudio);
 		GlobalFree(v->pRGB_AC3Audio);
 		GlobalFree(v->pRGB_AACAudio);
@@ -14598,6 +15388,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		GlobalFree(v->pRGB_DCIIVideo);
 		GlobalFree(v->pRGB_MPG4Video);
 		GlobalFree(v->pRGB_H264Video);
+		GlobalFree(v->pRGB_H265Video);
 #ifdef PRO
 		GlobalFree(v->pRGB_VC1Video);
 #endif PRO
@@ -14608,6 +15399,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 		GlobalFree(v->pRGB_BL_DCIIVideo);
 		GlobalFree(v->pRGB_BL_MPG4Video);
 		GlobalFree(v->pRGB_BL_H264Video);
+		GlobalFree(v->pRGB_BL_H265Video);
 #ifdef PRO
 		GlobalFree(v->pRGB_BL_VC1Video);
 #endif PRO
@@ -14617,7 +15409,7 @@ void SetupServiceBitmaps(HWND hDlg, BOOL fLoad)
 void SetupChannelFont(HDC hDC)
 {
 	int nPointSize = 90;
-	HFONT hOldObject, hTempTahoma;
+	HFONT hOldObject, hTempFont;
 
 	if (v->nThumbnailSize == 1)
 		nPointSize = 70;
@@ -14639,12 +15431,12 @@ void SetupChannelFont(HDC hDC)
 	v->logfontChannelFont.lfClipPrecision =  CLIP_DEFAULT_PRECIS;
 	v->logfontChannelFont.lfQuality =        ANTIALIASED_QUALITY;
 	v->logfontChannelFont.lfPitchAndFamily = VARIABLE_PITCH ;
-	lstrcpy(v->logfontChannelFont.lfFaceName, TEXT("Tahoma"));
-	hTempTahoma = CreateFontIndirect(&v->logfontChannelFont);
-	hOldObject = SelectObject(hDC, hTempTahoma);
+	lstrcpy(v->logfontChannelFont.lfFaceName, TEXT("Arial Unicode MS"));
+	hTempFont = CreateFontIndirect(&v->logfontChannelFont);
+	hOldObject = SelectObject(hDC, hTempFont);
 	GetTextExtentPoint32(hDC, "X", 1, &v->textsizeChannelFont);	
 	SelectObject(hDC, hOldObject);
-	DeleteObject(hTempTahoma);
+	DeleteObject(hTempFont);
 }
 
 void SetupFonts(HWND hDlg)
@@ -14665,7 +15457,7 @@ void SetupFonts(HWND hDlg)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 	v->hSourceInfoFont = CreateFont(-MulDiv(9, GetDeviceCaps(hDC, LOGPIXELSY), 72),
 							   0,
 							   0,
@@ -14679,7 +15471,21 @@ void SetupFonts(HWND hDlg)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
+	v->hDetailsFont = CreateFont(-MulDiv(8, GetDeviceCaps(hDC, LOGPIXELSY), 72),
+							   0,
+							   0,
+							   0,
+							   400,
+							   FALSE,
+							   FALSE,
+							   FALSE,
+							   ANSI_CHARSET,
+							   OUT_DEFAULT_PRECIS,
+							   CLIP_DEFAULT_PRECIS,
+							   ANTIALIASED_QUALITY,
+							   FF_DONTCARE | VARIABLE_PITCH,
+							   "Arial Unicode MS");	
 	v->hCourierNew = CreateFont(-MulDiv(9, GetDeviceCaps(hDC, LOGPIXELSY), 72),
 							   0,
 							   0,
@@ -14698,31 +15504,14 @@ void SetupFonts(HWND hDlg)
 	ReleaseDC(hDlg, hDC);
 }
 
-void MouseMoveTooltips(HWND hDlg, WPARAM wParam, LPARAM lParam)
+// The PID that is shown at this place of the PID chart. -1 if there is none there, -2 outside of the chart
+static int GetPIDInChart(HWND hDlg, int x, int y)
 {
-	int x = LOWORD(lParam);
-	int y = HIWORD(lParam);	
 	int xWidth, xStart, yStart, yEnd;
-	TOOLINFO ti;
-	RECT rcBorder, rcParent;
-	char szTemp[128];
-
-	if (v->fPIDChartDisabled == TRUE)
-		return;
-
-	ti.cbSize = sizeof(TOOLINFO);
-	ti.uFlags = TTF_SUBCLASS;
-	ti.hwnd = hDlg;
-	ti.hinst = v->hInstance;
-	ti.uId = 0;
+	int nTextHeight;
 
 	// See if the mouse is inside the PID chart
-	GetWindowRect(GetDlgItem(hDlg, IDC_PIDS_BORDER), &rcBorder);
-	GetWindowRect(v->hWndMainWindow, &rcParent);
-	xWidth = rcBorder.right - rcBorder.left - 22;
-	xStart = rcBorder.left - rcParent.left + 2;
-	yStart = rcBorder.top - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) + 12 + 10;
-	yEnd = yStart + (rcBorder.bottom - rcBorder.top) - 10;
+	nTextHeight = GetPIDChartArea(hDlg, &xStart, &xWidth, &yStart, &yEnd);
 
 	if (x >= xStart && x <= xStart + xWidth && y >= yStart && y <= yEnd)
 	{
@@ -14761,24 +15550,47 @@ void MouseMoveTooltips(HWND hDlg, WPARAM wParam, LPARAM lParam)
 				if (v->pc[i].lnPackets == 0)
 					continue;
 			}
-			if (y >= yStart && y < yStart + 14)
-			{
-				ti.lpszText = szTemp;
-				
-				// Tooltip control will cover the whole window
-				ti.rect.left = x;    
-				ti.rect.top = y;
-				ti.rect.right = x + 100;
-				ti.rect.bottom = y + 100;
-
-				GetPIDTooltipInfo(v->pc[i].nPID, szTemp);
-				SendMessage(v->hWndTT, TTM_ADDTOOL, 0, (LPARAM) (LPTOOLINFO) &ti);
-				break;
-			}
-			yStart += 14;
+			if (y >= yStart && y < yStart + nTextHeight + nTextHeight / 6)
+				return v->pc[i].nPID;
+			yStart += nTextHeight + nTextHeight / 6;
 		}
+		return -1;
 	}
-	else
+	return -2;
+}
+
+void MouseMoveTooltips(HWND hDlg, WPARAM wParam, LPARAM lParam)
+{
+	int x = LOWORD(lParam);
+	int y = HIWORD(lParam);	
+	int nPID;
+	TOOLINFO ti;
+	char szTemp[128];
+
+	if (v->fPIDChartDisabled == TRUE)
+		return;
+
+	ti.cbSize = sizeof(TOOLINFO);
+	ti.uFlags = TTF_SUBCLASS;
+	ti.hwnd = hDlg;
+	ti.hinst = v->hInstance;
+	ti.uId = 0;
+
+	nPID = GetPIDInChart(hDlg, x, y);
+	if (nPID >= 0)
+	{
+		ti.lpszText = szTemp;
+				
+		// Tooltip control will cover the whole window
+		ti.rect.left = x;    
+		ti.rect.top = y;
+		ti.rect.right = x + 100;
+		ti.rect.bottom = y + 100;
+
+		GetPIDTooltipInfo(nPID, szTemp);
+		SendMessage(v->hWndTT, TTM_ADDTOOL, 0, (LPARAM) (LPTOOLINFO) &ti);
+	}
+	else if (nPID == -2)
 		SendMessage(v->hWndTT, TTM_DELTOOL, 0, (LPARAM) (LPTOOLINFO) &ti);
 }
 
@@ -14825,7 +15637,7 @@ void ResizeDialogWindow(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			int nScrollbarTop, nScrollbarHeight, nScrollbarLeft, nScrollbarWidth;
 			HWND hWndVideoFrame = GetDlgItem(v->hDlgSIParser, IDC_VIDEO_FRAME);
 			HWND hWndVideoScroll = GetDlgItem(v->hDlgSIParser, IDC_SCROLL_THUMBNAILS);
-			RECT rcVideoFrame, rcParent, rcVideoScrollClient;
+			RECT rcVideoFrame, rcParent, rcVideoScrollClient, rcStatusBar = {0};
 
 			KillTimer(hDlg, 4);
 
@@ -14834,7 +15646,10 @@ void ResizeDialogWindow(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			GetClientRect(hWndVideoScroll, &rcVideoScrollClient);
 
 			nVideoFrameWidth = rcParent.right - rcVideoFrame.left - 10;
-			nVideoFrameHeight = rcParent.bottom - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION) - 30;		
+			GetClientRect(v->hWndST, &rcStatusBar);
+			nVideoFrameHeight = rcParent.bottom - rcParent.top - GetSystemMetrics(SM_CYMENU) - GetSystemMetrics(SM_CYCAPTION)
+				- GetSystemMetrics(SM_CYBORDER) * 2 - rcStatusBar.bottom
+				- (GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(92)) * 2;	// 92 = SM_CXPADDEDBORDER, which old programs get with the frame
 			SetWindowPos(hWndVideoFrame, NULL, 0, 0, nVideoFrameWidth, nVideoFrameHeight, SWP_NOMOVE);
 
 			nScrollbarTop = 7;
@@ -14937,14 +15752,7 @@ BOOL LoadSource(HWND hWnd)
 		v->ss.fSerialReceiverControlEnabled = FALSE;
 	}
 
-	if (strstr(v->szSourceName, "TSReader_TTBudget.dll") != NULL)
-		v->szSourceName[0] = 0;
-	if (strstr(v->szSourceName, "TSReader_Twinhan2.dll") != NULL)
-		v->szSourceName[0] = 0;
-	if (strstr(v->szSourceName, "TSReader_Twinhan.dll") != NULL)
-		v->szSourceName[0] = 0;
-	if (strstr(v->szSourceName, "TSReader_SkySeeker") != NULL)
-		v->szSourceName[0] = 0;
+	Source_CheckObsolete(hWnd);
 
 	// Check to see if we're running TSReader from a different location
 	if (lstrlen(v->szSourceName))
@@ -14979,14 +15787,22 @@ BOOL LoadSource(HWND hWnd)
 		BOOL fSourceDialogOK;
 		if (lstrlen(v->szSourceName))
 		{
+#ifndef LITE
+			if (CheckAdministratorMode(hWnd) == FALSE)
+			{
+				v->szSourceName[0] = 0;
+				continue;
+			}
+#endif LITE
 			v->hSource = LoadLibrary(v->szSourceName);
 			if (v->hSource == NULL)
 			{
-				if (MessageBox(hWnd, "The source module can't be loaded. Please re-select your source on the following dialog.", gszAppName, MB_OKCANCEL | MB_ICONWARNING) == IDCANCEL)
+				if (Source_CantBeLoaded(hWnd) == IDCANCEL)
 					return FALSE;
 				v->szSourceName[0] = 0;
 				continue;
 			}
+			Source_Loaded();
 			Init = (td_Init)GetProcAddress(v->hSource, "TSReader_Init");
 			DeInit = (td_DeInit)GetProcAddress(v->hSource, "TSReader_DeInit");
 			Start = (td_Start)GetProcAddress(v->hSource, "TSReader_Start");
@@ -15001,6 +15817,7 @@ BOOL LoadSource(HWND hWnd)
 			GetSignalString = (td_GetSignalString)GetProcAddress(v->hSource, "TSReader_GetSignalString");
 			GetSyncLossCount = (td_GetSyncLossCount)GetProcAddress(v->hSource, "TSReader_GetSyncLossCount");
 			GetRetuneCount = (td_GetRetuneCount)GetProcAddress(v->hSource, "TSReader_GetRetuneCount");
+			Source_ProtectFunctions();
 			
 			GetDescription(v->szSourceModuleDescription, NULL, &v->fSourceCanBeStopped, &v->nMaxSourcePIDs, &v->dwSourceCapabilities);
 			SetupProcessorAffinity();
@@ -15399,6 +16216,22 @@ void SetInitialMenuStates(HWND hWnd)
 
 	if (v->fKeepPastEITData)
 		CheckMenuItem(hMenu, ID_SETTINGS_KEEPPASTEITDATA, MF_CHECKED | MF_BYCOMMAND);			
+#ifndef LITE
+	if (v->fAllowPCSleep)
+		CheckMenuItem(hMenu, ID_SETTINGS_ALLOWPCSLEEP, MF_CHECKED | MF_BYCOMMAND);
+	if (!MemorialSplash_IsHidden())
+		CheckMenuItem(hMenu, ID_SETTINGS_SHOWMEMORIAL, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fSelectAllAudioStreams)
+		CheckMenuItem(hMenu, ID_SETTINGS_SELECTALLAUDIOSTREAMS, MF_CHECKED | MF_BYCOMMAND);
+#ifdef PRO
+	if (!Nielsen_Available())
+		DeleteMenu(hMenu, ID_VIEW_NIELSENCODES, MF_BYCOMMAND);
+#endif PRO
+	if (v->fQPSKRMode)
+		CheckMenuItem(hMenu, ID_SETTINGS_QPSKRMODE, MF_CHECKED | MF_BYCOMMAND);
+	if (v->t2mi.nPID)
+		CheckMenuItem(hMenu, ID_SETTINGS_T2MIMODE, MF_CHECKED | MF_BYCOMMAND);
+#endif LITE
 	if (v->fHideWhenMinimized)
 		CheckMenuItem(hMenu, ID_SETTINGS_HIDEWHENMINIMIZED, MF_CHECKED | MF_BYCOMMAND);
 #ifndef LITE
@@ -15454,6 +16287,14 @@ void SetInitialMenuStates(HWND hWnd)
 	CheckThumbnailDisplayOrderMenu(hMenu);
 	if (v->fRealtimeCharting)
 		CheckMenuItem(hMenu, ID_SETTINGS_REALTIMECHARTING, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fNonModalCharts)
+		CheckMenuItem(hMenu, ID_VIEW_CHART_SETTINGS_NONMODALCHARTS, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fProgramUsageVideoFirst)
+		CheckMenuItem(hMenu, ID_VIEW_CHART_SETTINGS_PROGRAMUSAGEVIDEOFIRST, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fScaleCCTEICounters)
+		CheckMenuItem(hMenu, ID_SETTINGS_SCALECCTEICOUNTERS, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fDiscardTEIPackets)
+		CheckMenuItem(hMenu, ID_SETTINGS_DISCARDTEIPACKETS, MF_CHECKED | MF_BYCOMMAND);
 #else LITE
 	CheckMenuRadioItem(hMenu,
 					   ID_SETTINGS_THUMBNAILTHREAD_THUMBNAILSIZE_SMALL,
@@ -15463,6 +16304,8 @@ void SetInitialMenuStates(HWND hWnd)
 #endif LITE
 	if (v->fHideThumbnailIcons)
 		CheckMenuItem(hMenu, ID_SETTINGS_THUMBNAILTHREAD_HIDETHUMBNAILICONS, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fShowESPIDOnThumbnail)
+		CheckMenuItem(hMenu, ID_VIEW_THUMBNAIL_ESPID, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fPlainCADescriptors)
 		CheckMenuItem(hMenu, ID_SETTINGS_PLAINCADESCRIPTORDECODING, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fAlwaysOnTop)
@@ -15672,7 +16515,7 @@ void GetRetuneCommandLineParameters(char * szCommandLine, int nNITIndex)
 				}
 			}
 
-			if (v->ss.nDiSEqCInput >= 1 && v->ss.nDiSEqCInput <= 21)
+			if (v->ss.nDiSEqCInput >= 1 && v->ss.nDiSEqCInput <= MAX_SWITCH_PARAMETERS)
 				SourceHelper_CalculateSwitchParameters(nFrequency, nInputPolarity, v->ss.nDiSEqCInput - 1, &nLOF, &f22KHz, &nOutputPolarity);
 
 			if (v->dwSourceCapabilities & CAPABILITIES_ADV_SATELLITE)
@@ -16056,6 +16899,7 @@ BOOL CALLBACK EPGGridSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM
 			CheckDlgButton(hDlg, IDC_SCHEDULER_NO_DATE_TIME, v->fSchedulerNoDateTime);
 			CheckDlgButton(hDlg, IDC_SCHEDULER_REQUIRES_LOGIN, v->fSchedulerRequiresLogin);
 			CheckDlgButton(hDlg, IDC_EPG_SCHEDULE_WAKE, v->fSchedulerWake);
+			CheckDlgButton(hDlg, IDC_EPG_SCHEDULE_QUIET, v->fSchedulerQuiet);
 
 			SetDlgItemText(hDlg, IDC_SCHEDULER_USERNAME, v->szSchedulerUsername);
 			SetDlgItemText(hDlg, IDC_SCHEDULER_PASSWORD, v->szSchedulerPassword);
@@ -16077,12 +16921,13 @@ BOOL CALLBACK EPGGridSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM
 			GetDlgItemText(hDlg, IDC_SCHEDULER_USERNAME, v->szSchedulerUsername, sizeof(v->szSchedulerUsername));
 			GetDlgItemText(hDlg, IDC_SCHEDULER_PASSWORD, v->szSchedulerPassword, sizeof(v->szSchedulerPassword));
 			GetDlgItemText(hDlg, IDC_SCHEDULER_RECORD_DIRECTORY, v->szSchedulerDirectory, sizeof(v->szSchedulerDirectory));
-			if (v->szSchedulerDirectory[lstrlen(v->szSchedulerDirectory) - 1] != '\\')
+			if (lstrlen(v->szSchedulerDirectory) && v->szSchedulerDirectory[lstrlen(v->szSchedulerDirectory) - 1] != '\\')
 				lstrcat(v->szSchedulerDirectory, "\\");
 			v->fSchedulerNoDateTime = IsDlgButtonChecked(hDlg, IDC_SCHEDULER_NO_DATE_TIME);
 			v->fSchedulerRequiresLogin = IsDlgButtonChecked(hDlg, IDC_SCHEDULER_REQUIRES_LOGIN);
 			v->fEPGUpdateRealtime = IsDlgButtonChecked(hDlg, IDC_EPG_UPDATE_REALTIME);
 			v->fSchedulerWake = IsDlgButtonChecked(hDlg, IDC_EPG_SCHEDULE_WAKE);
+			v->fSchedulerQuiet = IsDlgButtonChecked(hDlg, IDC_EPG_SCHEDULE_QUIET);
 			v->nSchedulerDefaultPreRoll = GetDlgItemInt(hDlg, IDC_EPG_DEFAULT_PREROLL, NULL, FALSE);
 			v->nSchedulerDefaultPostRoll = GetDlgItemInt(hDlg, IDC_EPG_DEFAULT_POSTROLL, NULL, FALSE);
 			EndDialog(hDlg, TRUE);
@@ -16275,8 +17120,11 @@ int CreateChartWindow(HWND hWnd, WNDPROC wndproc, int nParameters, WORD wMenuID)
 	char szClassName[128];
 	ATOM rcreturn;
 	WNDCLASS  wc;
+	BOOL fMaximized;
+	HWND hWndOwner = hWnd;
 
 	nNewChartIndex = CloseExistingChart(hWnd, wMenuID);
+	fMaximized = v->fChartMaximizedFlag;
 
 	// Setup the window classes
 	memset(&wc, 0, sizeof(wc));
@@ -16304,13 +17152,20 @@ int CreateChartWindow(HWND hWnd, WNDPROC wndproc, int nParameters, WORD wMenuID)
 		nX = v->nChartWindowX;
 		nY = v->nChartWindowY;
 	}
+#ifndef LITE
+	// Each type of chart comes back where it was last
+	if (v->fNonModalCharts)
+		hWndOwner = NULL;
+	Charts_SetType(nNewChartIndex, wMenuID);
+	Charts_GetPosition(nNewChartIndex, &nX, &nY, &nWidth, &nHeight, &fMaximized);
+#endif LITE
 	ValidateWindowXY(&nX, &nY);
 	v->hWndChart[nNewChartIndex] = CreateWindow(szClassName,
 						   "CHART",
 						   dwStyle,
 						   nX, nY,
 						   nWidth, nHeight,
-						   hWnd,
+						   hWndOwner,
 						   NULL,
 						   v->hInstance,
 						   &nNewChartIndex);
@@ -16327,7 +17182,7 @@ int CreateChartWindow(HWND hWnd, WNDPROC wndproc, int nParameters, WORD wMenuID)
 	}
 	else
 	{
-		if (v->fChartMaximizedFlag)
+		if (fMaximized)
 			ShowWindow(v->hWndChart[nNewChartIndex], SW_MAXIMIZE);
 		else
 			ShowWindow(v->hWndChart[nNewChartIndex], SW_SHOW);
@@ -16867,58 +17722,7 @@ BOOL CALLBACK PluginSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 }
 
 
-BOOL CALLBACK EmailSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-	switch(uMsg)
-	{
-	case WM_INITDIALOG:
-		{
-			SetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL, v->szEmailDestination);
-			SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_SERVER, v->szSMTPServer);
-			SetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL_FROM, v->szEmailFrom);
-
-			CheckDlgButton(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE, v->fSMTPNeedsAuthentication);
-			SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_USERNAME, v->szSMTPUsername);
-			SetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_PASSWORD, v->szSMTPPassword);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_USERNAME), v->fSMTPNeedsAuthentication);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_PASSWORD), v->fSMTPNeedsAuthentication);
-
-			SetFocus(GetDlgItem(hDlg, IDOK));
-		}
-		break;
-	case WM_COMMAND:
-		switch(LOWORD(wParam))
-		{
-		case IDOK:
-			{
-				GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL, v->szEmailDestination, sizeof(v->szEmailDestination));
-				GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_SERVER, v->szSMTPServer, sizeof(v->szSMTPServer));
-				GetDlgItemText(hDlg, IDC_ARCHIVE_EMAIL_FROM, v->szEmailFrom, sizeof(v->szEmailFrom));
-
-				v->fSMTPNeedsAuthentication = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE);
-				GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_USERNAME, v->szSMTPUsername, sizeof(v->szSMTPUsername));
-				GetDlgItemText(hDlg, IDC_ARCHIVE_SMTP_PASSWORD, v->szSMTPPassword, sizeof(v->szSMTPPassword));
-				
-				EndDialog(hDlg, TRUE);
-			}
-			break;
-		case IDCANCEL:
-			EndDialog(hDlg, FALSE);
-			break;
-		case IDC_ARCHIVE_SMTP_AUTHENTICATE:
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_USERNAME), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE));
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_SMTP_PASSWORD), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_SMTP_AUTHENTICATE));
-			break;
-		}
-		break;
-	case WM_CLOSE:
-		EndDialog(hDlg, FALSE);
-		break;
-	}
-
-	return FALSE;
-}
-
+BOOL CALLBACK EmailSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);		// email.c
 
 BOOL CALLBACK EITServerSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -17234,7 +18038,11 @@ LRESULT APIENTRY MainDlgSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 			for (i = 0; i < 10; i++)
 			{
 				if (hWnd == v->hWndMainDlgSubclass[i])
+				{
+					if (IsWindowUnicode(hWnd))
+						return CallWindowProcW(v->wpSubclassOrigProc[i], hWnd, uMsg, wParam, lParam);
 					return CallWindowProc(v->wpSubclassOrigProc[i], hWnd, uMsg, wParam, lParam); 
+				}
 			}
 		}
 		break;
@@ -17359,7 +18167,7 @@ void AddNetworkToINI(PNITENTRY pNITData, PNETWORKTOINILIST pNetworkToINIList)
 	int nModulationSystem = pNITData->dvbs.nModulation >> 2;
 	int nModulationType = pNITData->dvbs.nModulation & 3;
 	int fADVMux = FALSE;
-	char szINIString[256] = {""};
+	char szINIString[1100] = {""};
 	char szFEC[32] = {""};
 	char cPolarity;
 
@@ -17409,7 +18217,7 @@ void AddNetworkToINI(PNITENTRY pNITData, PNETWORKTOINILIST pNetworkToINIList)
 				 cPolarity,
 				 pNITData->dvbs.nSymbolRate / 10,
 				 szFEC,
-				 pNITData->szNetworkName);
+				 Text_ANSI(pNITData->szNetworkName, pNITData->nNetworkNameCharSet));
 		break;
 	case 2:		// 8PSK
 		if (v->fExportNITINITurbo)
@@ -17422,7 +18230,7 @@ void AddNetworkToINI(PNITENTRY pNITData, PNETWORKTOINILIST pNetworkToINIList)
 					 pNITData->dvbs.nSymbolRate / 10,
 					 nFEC,
 					 nModulation,
-					 pNITData->szNetworkName);
+					 Text_ANSI(pNITData->szNetworkName, pNITData->nNetworkNameCharSet));
 			fADVMux = TRUE;
 		}
 		else
@@ -17441,7 +18249,7 @@ void AddNetworkToINI(PNITENTRY pNITData, PNETWORKTOINILIST pNetworkToINIList)
 					 pNITData->dvbs.nSymbolRate / 10,
 					 nFEC,
 					 nModulation,
-					 pNITData->szNetworkName);
+					 Text_ANSI(pNITData->szNetworkName, pNITData->nNetworkNameCharSet));
 			fADVMux = TRUE;
 		}
 		else
@@ -17544,9 +18352,9 @@ int ExportNITAsINIFiles(HWND hWnd)
 								DWORD dwWritten;
 								char szSATTypeHeader[256];
 
-								wsprintf(szSATTypeHeader, "[SATTYPE]\r\n1=%04d\r\n2=%s\r\n\r\n",
+								wsprintf(szSATTypeHeader, "[SATTYPE]\r\n1=%04d\r\n2=%.200s\r\n\r\n",
 									     nOrbitalLocation,
-										 v->pNITData[nNITIndex]->szNetworkName);
+										 Text_ANSI(v->pNITData[nNITIndex]->szNetworkName, v->pNITData[nNITIndex]->nNetworkNameCharSet));
 								WriteFile(pNetworkToINIList[i].hFile, szSATTypeHeader, lstrlen(szSATTypeHeader), &dwWritten, NULL);
 								CloseHandle(pNetworkToINIList[i].hFile);
 								AddNetworkToINI(v->pNITData[nNITIndex], &pNetworkToINIList[i]);
@@ -17775,6 +18583,55 @@ void ToggleNetworkIgnore(HWND hWnd)
 }
 #endif LITE
 
+// The thumbnail at a position in the SI window
+static BOOL FindThumbnail(int x, int y, int * pnPMTIndex, int * pnESIndex)
+{
+	int nPMTIndex, nESIndex;
+	int nStartPMTIndex = GetPMTOffsetFromThumbnailScrollOffset();
+
+	if (nStartPMTIndex == -1)
+		nStartPMTIndex = 0;
+	for (nPMTIndex = nStartPMTIndex; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	{
+		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
+			break;
+		for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES; nESIndex++)
+		{
+			RECT * prc = &v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail;
+
+			if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
+				break;
+			if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL
+				&& x >= prc->left && x <= prc->right && y >= prc->top && y <= prc->bottom)
+			{
+				*pnPMTIndex = nPMTIndex;
+				*pnESIndex = nESIndex;
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
+#ifndef LITE
+static BOOL IsDecoderDisabled(int nStreamType)
+{
+	switch (nStreamType)
+	{
+	case 0x01:
+	case 0x02:
+		return v->nMaximumMPEGPictures == 0;
+	case 0x80:
+		return v->nMaximumDCIIPictures == 0;
+	case 0x1b:
+		return v->nMaximumH264Pictures == 0;
+	case 0x24:
+		return v->nMaximumH265Pictures == 0;
+	}
+	return FALSE;
+}
+#endif LITE
+
 BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	static BOOL fFirstTime;
@@ -17837,6 +18694,8 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			ResetTableTimingErrors();
 #endif PRO
 			SetupFonts(hDlg);
+			Text_CreateDetailsWindow(hDlg);
+			Text_SetTreeFont(GetDlgItem(hDlg, IDC_SI_TREE));
 			SetupServiceBitmaps(hDlg, TRUE);
 
 			if (Init(&v->ss) == FALSE)
@@ -17894,7 +18753,11 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			for (i = 0; nSubclassItemList[i] != 0; i++)
 			{				
 				v->hWndMainDlgSubclass[i] = GetDlgItem(hDlg, nSubclassItemList[i]);
-				v->wpSubclassOrigProc[i] = (WNDPROC)SetWindowLong(v->hWndMainDlgSubclass[i], GWL_WNDPROC, (LONG)MainDlgSubclassProc); 
+				// The other function would make a window for the characters of Windows of it
+				if (IsWindowUnicode(v->hWndMainDlgSubclass[i]))
+					v->wpSubclassOrigProc[i] = (WNDPROC)SetWindowLongW(v->hWndMainDlgSubclass[i], GWL_WNDPROC, (LONG)MainDlgSubclassProc);
+				else
+					v->wpSubclassOrigProc[i] = (WNDPROC)SetWindowLong(v->hWndMainDlgSubclass[i], GWL_WNDPROC, (LONG)MainDlgSubclassProc); 
 			}	
 		}
 		break;
@@ -17903,12 +18766,18 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			int j;
 
 			for (j = 0; v->hWndMainDlgSubclass[j] != NULL; j++)
-				SetWindowLong(v->hWndMainDlgSubclass[j], GWL_WNDPROC, (LONG)v->wpSubclassOrigProc[j]); 
+			{
+				if (IsWindowUnicode(v->hWndMainDlgSubclass[j]))
+					SetWindowLongW(v->hWndMainDlgSubclass[j], GWL_WNDPROC, (LONG)v->wpSubclassOrigProc[j]);
+				else
+					SetWindowLong(v->hWndMainDlgSubclass[j], GWL_WNDPROC, (LONG)v->wpSubclassOrigProc[j]); 
+			}
 
 			KillTimer(hDlg, 1);
 			KillTimer(hDlg, 2);
 			DeleteObject(v->hPIDFont);
 			DeleteObject(v->hSourceInfoFont);
+			DeleteObject(v->hDetailsFont);
 			DeleteObject(v->hCourierNew);
 			ImageList_Destroy(v->hSIParserImageList);
 			for (j = 0; j < MAX_TS_BUFFERS; j++)
@@ -17997,6 +18866,8 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			break;
 #ifndef LITE
 		case ID_NIT_EXPORT_EXPORT_TO_INI:
+			if (NIT_ExportList(hDlg))	// DVB-C and DVB-T
+				break;
 			if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_EXPORT_NIT_INI), hDlg, ExportNITAsINIDlgProc) == TRUE)
 			{
 				int nMuxes = ExportNITAsINIFiles(hDlg);
@@ -18054,8 +18925,53 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 
 				v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].nBlacklisted = 0;
 				UpdateVideoPix(hDlg);
-				SetDlgItemText(hDlg, IDC_SI_TEXT, FormatESEntry(v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].nESPID));
+				Mixed_SetDetails(hDlg, FormatESEntry(v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].nESPID,
+					 v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].hESTreeItem));
 			}
+			break;
+#ifdef PRO
+		case ID_IDRESPOPUP_NIELSENCODES:
+			Nielsen_Toggle(v->hWndMainWindow, v->nPopupSelectedPMTIndex, v->nPopupSelectedESIndex);
+			break;
+#endif PRO
+		case ID_THUMBNAIL_ENABLEDECODER:
+			switch (v->nDisabledDecoderType)
+			{
+			case 0x01:
+			case 0x02:
+				v->nMaximumMPEGPictures = 4;
+				break;
+			case 0x80:
+				v->nMaximumDCIIPictures = 40;
+				break;
+			case 0x1b:
+				v->nMaximumH264Pictures = 4;
+				break;
+			case 0x24:
+				v->nMaximumH265Pictures = 1;
+				break;
+			}
+			SendMessage(hDlg, WM_USER + 7, 0, 0);
+			break;
+		case ID_THUMBNAIL_REFRESHRATE:
+			SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREADPRIORITY_REFRESHRATE, 0);
+			break;
+		case ID_THUMBNAIL_REFRESHNOW:
+			SendMessage(hDlg, WM_USER + 7, 0, 0);
+			break;
+		case ID_THUMBNAIL_SMALL:
+			SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREAD_THUMBNAILSIZE_SMALL, 0);
+			break;
+		case ID_THUMBNAIL_NORMAL:
+			SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREAD_THUMBNAILSIZE_NORMAL, 0);
+			break;
+		case ID_THUMBNAIL_LARGE:
+			SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREAD_THUMBNAILSIZE_LARGE, 0);
+			break;
+		case ID_IDRCUEPOPUP_IGNORENULLCUEMESSAGES:
+			v->fIgnoreNULLCUEI = !v->fIgnoreNULLCUEI;
+			Mixed_SetDetails(hDlg, FormatESEntry(v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].nESPID,
+					 v->pat.pmt[v->nPopupSelectedPMTIndex].es[v->nPopupSelectedESIndex].hESTreeItem));
 			break;
 		case ID_IDRTDTPOPUP_SETPCTIMETOTHISTIME:
 			SetPCTimeToStreamTime(v->hWndMainWindow);
@@ -18299,8 +19215,12 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				}				
 			}	
 			
-			keybd_event(VK_F24, 0, KEYEVENTF_KEYUP,0);		// prevent hibernation
+			if (!v->fAllowPCSleep)
+				keybd_event(VK_F24, 0, KEYEVENTF_KEYUP,0);		// prevent hibernation
 			v->nPMTTimeoutCounter++;
+#ifndef LITE
+			Switches_Timer(v->hWndMainWindow);
+#endif LITE
 			
 			// Update counter for data stop
 #ifndef LITE
@@ -18370,7 +19290,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 							else
 							{
 								UpdateMainStatusText("Auto exporting XMLTV");
-								XMLTVExport(hDlg, hXMLFile);
+								XMLTV_Export(hDlg, hXMLFile, TRUE);
 							}
 							CloseHandle(hXMLFile);
 						}
@@ -18454,7 +19374,10 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				EnterCriticalSection(&v->csStatusbar);
 				if (v->fStatusDirty)
 				{
-					SendMessage(v->hWndST, SB_SETTEXT, (WPARAM)0, (LPARAM)v->szStatusTextMain);		
+					WCHAR * szWide = Mixed_ToWide(v->szStatusTextMain, -1);
+
+					SendMessage(v->hWndST, SB_SETTEXTW, (WPARAM)0, (LPARAM)(szWide == NULL ? L"" : szWide));
+					LocalFree(szWide);
 					SendMessage(v->hWndST, SB_SETTEXT, (WPARAM)1, (LPARAM)v->szStatusTextSecondary);		
 					v->fStatusDirty = FALSE;
 					v->nStatusNotDirtyCounter = 0;
@@ -18474,6 +19397,8 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 		case 3:		// 1 second delay for autorecord
 			KillTimer(hDlg, 3);
 			v->fAutoRecordFromControlServer = FALSE;
+			if (v->fRecording)
+				break;			// RECORD from the Control Server before the tables were complete: these commands would stop it
 			switch(v->nAutoRecord)
 			{
 			case AUTO_RECORD_PROGRAM:
@@ -18600,6 +19525,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 
 			// Shut the TS source down
 			OutputDebugString("+Stop\n");
+			Source_Suspend(TRUE);
 			if (v->fRunning)
 			{
 				Stop();
@@ -18700,6 +19626,44 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 	case WM_USER + 6:
 		TreeView_DeleteItem(GetDlgItem(v->hDlgSIParser, IDC_SI_TREE), (HTREEITEM)lParam);
 		break;
+#ifndef LITE
+	case WM_USER + 8:		// new SCTE-35 message on PID lParam of the program wParam
+		if (v->fStopping == FALSE && v->fIPDVBMode == FALSE)
+		{
+			HWND hWndTree = GetDlgItem(hDlg, IDC_SI_TREE);
+			HWND hWndText = GetDlgItem(hDlg, IDC_SI_TEXT);
+			TVITEM tvi;
+			int nES, nMessages = SCTE35_CountMessages((int)wParam, (int)lParam);
+
+			for (nES = 0; nES < MAX_ESLIST_ENTRIES && nMessages != 0; nES++)
+			{
+				if (v->pat.pmt[wParam].es[nES].nESPID == (int)lParam && v->pat.pmt[wParam].es[nES].hESTreeItem != NULL)
+				{
+					char szMask[128], szText[128];
+
+					wsprintf(szMask, "ES PID %s <%%d>", v->szOutputPIDFlags);
+					wsprintf(szText, szMask, (int)lParam, nMessages);
+					memset(&tvi, 0, sizeof(tvi));
+					tvi.mask = TVIF_TEXT;
+					tvi.hItem = v->pat.pmt[wParam].es[nES].hESTreeItem;
+					tvi.pszText = szText;
+					TreeView_SetItem(hWndTree, &tvi);
+					break;
+				}
+			}
+			memset(&tvi, 0, sizeof(tvi));
+			tvi.mask = TVIF_PARAM;
+			tvi.hItem = TreeView_GetSelection(hWndTree);
+			if (tvi.hItem != NULL && TreeView_GetItem(hWndTree, &tvi) && tvi.lParam == SI_PARSER_ES + lParam)
+			{
+				int nFirstLine = SendMessage(hWndText, EM_GETFIRSTVISIBLELINE, 0, 0);
+
+				Mixed_SetDetails(hDlg, FormatESEntry((int)lParam, tvi.hItem));
+				SendMessage(hWndText, EM_LINESCROLL, 0, nFirstLine);
+			}
+		}
+		break;
+#endif LITE
 	case WM_USER + 7:
 		{
 			int nES;
@@ -18743,46 +19707,57 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 					PostMessage(v->hWndMainWindow, WM_COMMAND, IDC_SI_PARSER_TO_STRADIS, 0);
 				else
 #endif PRO
-					PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_VLC_1, 0);
+					PostMessage(v->hWndMainWindow, WM_COMMAND, GetDefaultPlayerCommand(), 0);
 			}
 		}
 		break;
 	case WM_LBUTTONDOWN:
 		{
 			int nPMTIndex, nESIndex;
-			int x = LOWORD(lParam);
-			int y = HIWORD(lParam);
-			int nStartPMTIndex = GetPMTOffsetFromThumbnailScrollOffset();
-			
-			if (nStartPMTIndex == -1)
-				nStartPMTIndex = 0;
-			for (nPMTIndex = nStartPMTIndex; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+
+			if (FindThumbnail(LOWORD(lParam), HIWORD(lParam), &nPMTIndex, &nESIndex))
 			{
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES; nESIndex++)
+				HWND hWndTV = GetDlgItem(v->hDlgSIParser, IDC_SI_TREE);
+				TreeView_SelectItem(hWndTV, v->pat.pmt[nPMTIndex].hPMTTreeItem);
+				TreeView_SelectSetFirstVisible(hWndTV, v->pat.pmt[nPMTIndex].hPMTTreeItem);
+			}
+			else if (v->fPIDChartDisabled == FALSE)
+			{
+				int nPID = GetPIDInChart(hDlg, LOWORD(lParam), HIWORD(lParam));
+
+				if (nPID >= 0)
+					MD__PIDClick(nPID);
+			}
+		}
+		break;
+#ifndef LITE
+	case WM_RBUTTONDOWN:
+		{
+			int nPMTIndex, nESIndex;
+
+			if (FindThumbnail(LOWORD(lParam), HIWORD(lParam), &nPMTIndex, &nESIndex))
+			{
+				POINT pt = {LOWORD(lParam), HIWORD(lParam)};
+				HMENU hMenu;
+
+				v->nDisabledDecoderType = v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType;
+				if (IsDecoderDisabled(v->nDisabledDecoderType))
+					hMenu = LoadMenu(v->hInstance, MAKEINTRESOURCE(IDR_ENABLE_DECODER_POPUP));
+				else
 				{
-					if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
-						break;
-					if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)
-					{
-						if (y >= v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.top
-							&& y <= v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.bottom)
-						{
-							if (x >= v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.left
-								&& x <= v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.right)
-							{
-								HWND hWndTV = GetDlgItem(v->hDlgSIParser, IDC_SI_TREE);
-								TreeView_SelectItem(hWndTV, v->pat.pmt[nPMTIndex].hPMTTreeItem);
-								TreeView_SelectSetFirstVisible(hWndTV, v->pat.pmt[nPMTIndex].hPMTTreeItem);
-								nPMTIndex = MAX_PAT_ENTRIES;
-								break;
-							}
-						}
-					}
+					hMenu = LoadMenu(v->hInstance, MAKEINTRESOURCE(IDR_REFRESH_DECODER_POPUP));
+					CheckMenuItem(hMenu, v->nThumbnailSize == 1 ? ID_THUMBNAIL_SMALL : v->nThumbnailSize == 2 ? ID_THUMBNAIL_LARGE : ID_THUMBNAIL_NORMAL,
+						          MF_CHECKED | MF_BYCOMMAND);
+				}
+				if (hMenu != NULL)
+				{
+					ClientToScreen(hDlg, &pt);
+					TrackPopupMenu(GetSubMenu(hMenu, 0), TPM_LEFTALIGN | TPM_LEFTBUTTON, pt.x, pt.y, 0, hDlg, NULL);
+					DestroyMenu(hMenu);
 				}
 			}
 		}
+#endif LITE
 		break;
 	default:
 		break;
@@ -19335,9 +20310,17 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		}
 		break;
 #endif PRO
+	case ID_SETTINGS_CHARSETOPTIONS:
+		Text_OptionsDialog(hWnd);
+		break;
 	case ID_SETTINGS_PLUGINSETTINGS:
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_PLUGIN_SETTINGS), hWnd, PluginSettingsDlgProc);
 		break;
+#ifndef LITE
+	case ID_FILE_RUNCONTROLSERVERSCRIPT:
+		SelectControlServerScript(hWnd);
+		break;
+#endif LITE
 	case ID_FILE_LOADPIDLIST:
 		LoadManualPIDList(hWnd);
 		break;
@@ -19387,6 +20370,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			void Charting__UpdateQuickStyle(int nChartIndex);
 
 			v->nChartStyle = LOWORD(wParam) - ID_VIEW_CHARTSETTINGS_STYLE_NOSTYLE;
+			Charts_ForgetColors();
 			CheckMenuRadioItem(GetMenu(hWnd),
 							   ID_VIEW_CHARTSETTINGS_STYLE_NOSTYLE,
 							   ID_VIEW_CHARTSETTINGS_STYLE_DARKCOLORSWITHNOBORDER,
@@ -19420,9 +20404,72 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 				if (v->pat.pmt[nPMTIndex].hPMTTreeItem != NULL)
 					TreeView_Expand(hWndTV, v->pat.pmt[nPMTIndex].hPMTTreeItem, uOption);
 			}
+			if (v->cat.hCATTreeItem != NULL)
+				TreeView_Expand(hWndTV, v->cat.hCATTreeItem, uOption);
 			SendMessage(hWndTV, WM_SETREDRAW, TRUE, 0);
 		}
 		break;
+#ifndef LITE
+	case ID_FILE_FIND:
+	case ID_FILE_FIND_NEXT:
+		FindInTables(hWnd, LOWORD(wParam) == ID_FILE_FIND_NEXT);
+		break;
+	case ID_FILE_NEXT_MUX:
+	case ID_FILE_PREVIOUS_MUX:
+		StepMux(hWnd, LOWORD(wParam) == ID_FILE_NEXT_MUX ? 1 : -1);
+		break;
+	case ID_FILE_IMPORT_SATCODX:
+		SourceHelper_ImportSatelliteList(hWnd, 2);
+		break;
+	case ID_SETTINGS_PARSEROPTIONS:
+		ParserOptions(hWnd);
+		break;
+	case ID_SETTINGS_SELECTALLAUDIOSTREAMS:
+		ToggleMenuOption(hWnd, ID_SETTINGS_SELECTALLAUDIOSTREAMS, &v->fSelectAllAudioStreams);
+		break;
+#ifdef PRO
+	case ID_VIEW_USERDATA:
+	case ID_VIEW_VIDEOSTARTCODES:
+		VideoData_Show(hWnd, LOWORD(wParam) == ID_VIEW_VIDEOSTARTCODES);
+		break;
+	case ID_VIEW_NIELSENCODES:
+		Nielsen_Toggle(hWnd, v->nSelectedProgram, -1);
+		break;
+#endif PRO
+	case ID_SETTINGS_ALLOWPCSLEEP:
+		ToggleMenuOption(hWnd, ID_SETTINGS_ALLOWPCSLEEP, &v->fAllowPCSleep);
+		break;
+	case ID_SETTINGS_SHOWMEMORIAL:
+		{
+			// Not a setting of the profile: the splash comes before one is loaded
+			BOOL fShow = !MemorialSplash_IsHidden();
+
+			ToggleMenuOption(hWnd, ID_SETTINGS_SHOWMEMORIAL, &fShow);
+			if (!MemorialSplash_SetHidden(!fShow))
+			{
+				CheckMenuItem(GetMenu(hWnd), ID_SETTINGS_SHOWMEMORIAL, MF_BYCOMMAND | (fShow ? MF_UNCHECKED : MF_CHECKED));
+				MessageBox(hWnd, "Unable to save this setting in the registry", gszAppName, MB_ICONSTOP);
+			}
+		}
+		break;
+#ifdef PRO
+	case ID_VIEW_LIVEMOSAIC:
+		LiveMosaic(hWnd);
+		break;
+#endif PRO
+	case ID_PLAYBACK_FFPLAY:
+	case ID_PLAYBACK_POTPLAYER:
+		if (v->fRecording == FALSE)
+		{
+			if (v->fVLCNoWarn == FALSE && v->fVLCControl == FALSE)
+				DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_VLC_WARNING), hWnd, VLCWarningDlgProc);
+			if (v->fVLCControl && CheckPlayerLocation(hWnd, LOWORD(wParam) == ID_PLAYBACK_FFPLAY ? PLAYER_FFPLAY : PLAYER_POTPLAYER) == FALSE)
+				break;
+			v->nStreamTo = LOWORD(wParam) == ID_PLAYBACK_FFPLAY ? STREAM_TO_FFPLAY : STREAM_TO_POTPLAYER;
+		}
+		StreamDecoder(hWnd);
+		break;
+#endif LITE
 	case ID_FILE_CICAMMENU:
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_CAM_MENU), hWnd, CAMMenuDlgProc);
 		break;
@@ -19508,7 +20555,10 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		break;
 	case ID_VIEW_CHART_PROGRAMUSAGESTACKEDBARCHART:
 #ifndef LITE
-		CreateChartWindow(hWnd, ProgramUsageChartWindowProc, FALSE, LOWORD(wParam));
+		if (v->dDisplayMuxRate <= 0.0)
+			MessageBox(hWnd, "This chart is not available as the multiplex bit rate is not known", gszAppName, MB_ICONSTOP);
+		else
+			CreateChartWindow(hWnd, ProgramUsageChartWindowProc, FALSE, LOWORD(wParam));
 #else LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #endif LITE
@@ -19516,12 +20566,57 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #ifdef PRO
 	case ID_VIEW_CHART_PIDUSAGEVBRSTACKEDAREA:
 		if (!v->fRealtimeCharting)
-			MessageBox(hWnd, "This chart requires TSReader operate in real-time charting mode. Please select this mode first", gszAppName, MB_ICONSTOP);
-		else
+		{
+			if (MessageBox(hWnd, "This chart requires TSReader operate in real-time charting mode. Would you like to switch to this mode?", gszAppName, MB_YESNO | MB_ICONQUESTION) != IDYES)
+				break;
+			SendMessage(hWnd, WM_COMMAND, ID_SETTINGS_REALTIMECHARTING, 0);
+		}
+		if (v->fRealtimeCharting)
 			CreateChartWindow(hWnd, PIDUsageVBRStackedAreaWindowProc, TRUE, LOWORD(wParam));
 		break;
 #endif PRO
 
+#ifndef LITE
+	case ID_VIEW_CHART_MUXLASTSECOND:
+		CreateChartWindow(hWnd, MuxLastSecondChartWindowProc, 0, LOWORD(wParam));
+		break;
+	case ID_VIEW_CHART_VIDEOAUDIOTIMING:
+		TimingChart_Show(hWnd, LOWORD(wParam));
+		break;
+	case ID_VIEW_CHART_SETTINGS_NONMODALCHARTS:
+		ToggleMenuOption(hWnd, ID_VIEW_CHART_SETTINGS_NONMODALCHARTS, &v->fNonModalCharts);
+		break;
+	case ID_VIEW_CHART_SETTINGS_PROGRAMUSAGEVIDEOFIRST:
+		ToggleMenuOption(hWnd, ID_VIEW_CHART_SETTINGS_PROGRAMUSAGEVIDEOFIRST, &v->fProgramUsageVideoFirst);
+		break;
+	case ID_EXPORT_SAVEGRAPHASPNG:
+		Charts_SavePNGDialog(hWnd);
+		break;
+	case ID_EXPORT_LOGCCTEI:
+		ErrorLog_Toggle(hWnd);
+		break;
+	case ID_EXPORT_LOGTSBITCOUNTER:
+		BitCounter_Toggle(hWnd);
+		break;
+	case ID_EXPORT_LOGTIMING:
+		TimingLog_Toggle(hWnd);
+		break;
+	case ID_SETTINGS_TSBITCOUNTER:
+		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_TSBITCOUNTER), hWnd, TSBitCounterDlgProc);
+		break;
+	case ID_SETTINGS_SCALECCTEICOUNTERS:
+		ToggleMenuOption(hWnd, ID_SETTINGS_SCALECCTEICOUNTERS, &v->fScaleCCTEICounters);
+		break;
+	case ID_SETTINGS_DISCARDTEIPACKETS:
+		ToggleMenuOption(hWnd, ID_SETTINGS_DISCARDTEIPACKETS, &v->fDiscardTEIPackets);
+		break;
+	case ID_VIEW_MISSINGPIDS:
+		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_PID_LIST), hWnd, MissingPIDsDlgProc);
+		break;
+	case ID_VIEW_PIDGRAPHIC:
+		PIDGraphic_Show(hWnd);
+		break;
+#endif LITE
 	case ID_SETTINGS_IPDVBSETTINGS:
 #ifndef LITE
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_IP_SETTINGS), hWnd, IPSettingsDlgProc);
@@ -19586,7 +20681,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 					RestartTSReader_Stop(hWnd);
 
 					// Switch source if we need to
-					FreeLibrary(v->hSource);
+					Source_Free();
 					SourceHelper_ResetFirstTimeFlag();
 					LoadSource(hWnd);						
 					EnableDisableSourceMenuItems(hWnd);
@@ -19611,9 +20706,17 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #endif LITE
 		break;
+#ifndef LITE
+	case ID_EXPORT_LOGSCTE35:
+		SCTE35_ToggleLog(hWnd);
+		break;
+	case ID_VIEW_SCTE104MESSAGES:
+		SCTE104_Monitor(hWnd);
+		break;
+#endif LITE
 	case ID_EXPORT_XMLTVEXPORT:
 #ifndef LITE
-		StartXMLExport(hWnd, TRUE);
+		XMLTV_ExportDialog(hWnd);
 #else LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #endif LITE
@@ -19671,8 +20774,8 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			SetForegroundWindow(v->hDlgStreamMonitor);
 		else
 		{
-			v->hDlgStreamMonitor = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_STREAM_MONITOR), hWnd, StreamMonitorDlgProc);
-			ShowWindow(v->hDlgStreamMonitor, SW_SHOW);
+			v->hDlgStreamMonitor = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_STREAM_MONITOR), v->fStreamMonitorWindowModal ? hWnd : NULL, StreamMonitorDlgProc);
+			ShowWindow(v->hDlgStreamMonitor, lParam == 1 && v->fRunHidden ? SW_SHOWMINNOACTIVE : SW_SHOW);
 		}
 		break;
 	case ID_EXPORT_SAVEEPGDATA:
@@ -19703,6 +20806,8 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_DESCRIPTOR_USAGE), hWnd, DescriptorUsageDlgProc);
 		break;
 	case ID_RECORD_RECORDALLPROGRAMS:
+		if (!v->fArchiveRunning && lParam == ARCHIVE_ONLY_STOP)
+			break;		// it has already been stopped
 		if (!v->fArchiveRunning)
 		{
 			if (v->nPMTPID != v->nNullPID && v->pat.hPATTreeItem == NULL)
@@ -19757,7 +20862,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	case ID_FORWARD_DLL_BASE + 15:
 		{
 			int nIndex = LOWORD(wParam) - ID_FORWARD_DLL_BASE;
-			ForwarderModuleStartStop(hWnd, nIndex);
+			ForwarderModuleStartStop(hWnd, nIndex, lParam != FORWARDER_COMMAND_QUIET);
 		}
 		break;
 #endif PRO
@@ -19937,6 +21042,14 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	case IDC_SI_PARSER_IP_DVB_MODE:
 		ToggleIPDVBMode(hWnd);
 		break;
+#ifndef LITE
+	case ID_SETTINGS_QPSKRMODE:
+		ToggleMenuOption(hWnd, ID_SETTINGS_QPSKRMODE, &v->fQPSKRMode);
+		break;
+	case ID_SETTINGS_T2MIMODE:
+		ToggleT2MIMode(hWnd);
+		break;
+#endif LITE
 	case IDC_SI_PARSER_EXPORT_NIT:
 		SIParserExportNIT(hWnd);
 		break;
@@ -20048,6 +21161,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			GetSyncLossCount(TRUE);
 		if (GetRetuneCount != NULL)
 			GetRetuneCount(TRUE);
+		Stats_Reset();
 		break;
 #endif LITE
 	case ID_HELP_RESETCONTINUITYCOUNTERS:
@@ -20112,7 +21226,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #endif LITE
 		break;
 	case ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND:
-		ToggleMenuOption(hWnd, ID_SETTINGS_SHOWNONVIDEOPCRICONS, &v->fChartGradientBitmap);
+		ToggleMenuOption(hWnd, ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND, &v->fChartGradientBitmap);
 		break;
 	case ID_SETTINGS_SHOWNONVIDEOPCRICONS:
 		ToggleMenuOption(hWnd, ID_SETTINGS_SHOWNONVIDEOPCRICONS, &v->fShowNonVideoPCR);
@@ -20132,6 +21246,10 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		break;
 	case ID_SETTINGS_THUMBNAILTHREAD_HIDETHUMBNAILICONS:
 		ToggleMenuOption(hWnd, ID_SETTINGS_THUMBNAILTHREAD_HIDETHUMBNAILICONS, &v->fHideThumbnailIcons);
+		UpdateVideoPix(hWnd);
+		break;
+	case ID_VIEW_THUMBNAIL_ESPID:
+		ToggleMenuOption(hWnd, ID_VIEW_THUMBNAIL_ESPID, &v->fShowESPIDOnThumbnail);
 		UpdateVideoPix(hWnd);
 		break;
 	case ID_SETTINGS_REALTIMECHARTING:
@@ -20162,7 +21280,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			ReleaseDC(v->hDlgSIParser, hDC);
 		}
 		CheckThumbnailSizeMenu(GetMenu(hWnd));
-		PostMessage(v->hDlgSIParser, WM_USER + 3, 0, 1);
+		SendMessage(v->hDlgSIParser, WM_USER + 7, 0, 0);	// makes the thumbnails again, in their new size
 #else LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #endif LITE
@@ -20478,10 +21596,10 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 			for (i = 0; i < MAX_FWD_DLLS; i++)
 			{
 				if (v->fwd.fActive[i])
-					ForwarderModuleStartStop(hWnd, i);
+					ForwarderModuleStartStop(hWnd, i, TRUE);
 			}
 
-			if (v->fMonitorRunning)
+			if (IsWindow(v->hDlgStreamMonitor))
 				SendMessage(v->hDlgStreamMonitor, WM_CLOSE, 0, 0);
 			nConnectionCount = GetEITConnectionCount();
 			if (nConnectionCount)
@@ -20494,6 +21612,10 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		}
 #endif PRO
 
+#ifndef LITE
+		Charts_CloseAll();		// non-modal ones don't go with the main window
+		TimingLog_Stop();
+#endif LITE
 		SendMessage(v->hDlgSIParser, WM_CLOSE, 0, 0);
 		if (v->fHideWhenMinimized)
 		{
@@ -20594,42 +21716,23 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 				if (fTuneDialogRequired == TRUE)
 				{
 					CursorNormal();
-					if (TuneDialog(hWnd) == FALSE)
+					BOOL fTuned = TuneDialog(hWnd);
+
+					v->nMuxStep = 0;		// for sources with a dialog of their own
+					if (fTuned == FALSE)
 					{
-						OutputDebugString("TSReader: TuneDialog() returned FALSE - returning to source selection\n");
+						// As 2.8.57: closes the program. Going back to the source selection (2.8.53h) cleared
+						// the source of the profile, and that was saved at the end.
+						OutputDebugString("TSReader: TuneDialog() returned FALSE\n");
 #ifndef LITE
-						if ( (v->dwSourceCapabilities && CAPABILITIES_SERIAL_CONTROL) && (v->ss.fSerialReceiverControlEnabled == TRUE) )
+						if ( (v->dwSourceCapabilities & CAPABILITIES_SERIAL_CONTROL) && (v->ss.fSerialReceiverControlEnabled == TRUE) )
 							SourceHelper_DeInitSerialControl();
 #endif LITE
-
-						// Cancelling the tune dialog takes us back to the source selection
-						// dialog instead of exiting the app. If the user also cancels there,
-						// then we exit.
-						if (v->hSource)
-						{
-							FreeLibrary(v->hSource);
-							v->hSource = NULL;
-						}
-						v->szSourceName[0] = 0;
-						SourceHelper_ResetFirstTimeFlag();
-
-						if (LoadSource(hWnd) == FALSE)
-						{
-							PostMessage(hWnd, WM_CLOSE, 0, 0);
-							fAborted = TRUE;
-							if (v->fQuietFromCommandLine)
-								nTSReaderReturnValue = 1;
-							break;
-						}
-						EnableDisableSourceMenuItems(hWnd);
-						// Plugins keep their PSOURCESTRUCT pointer in a static set
-						// by TSReader_Init. LoadSource only rebinds host-side
-						// function pointers, so we must still call Init on the
-						// fresh plugin before its TuneDialog runs — otherwise it
-						// dereferences a NULL ss and faults at offset ~0x1851
-						// (seen with TSReader_UDPMulticast.dll v2.6.0.41).
-						Init(&v->ss);
-						continue;		// retry with the newly-chosen source
+						PostMessage(hWnd, WM_CLOSE, 0, 0);
+						fAborted = TRUE;
+						if (v->fQuietFromCommandLine)
+							nTSReaderReturnValue = 1;
+						break;
 					}
 					CursorWait(hWnd);
 				}
@@ -20651,10 +21754,12 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						else
 							v->ss.fQuietMode = TRUE;
 					}
-					fLocked = Tune();
+					fLocked = TuneSource(hWnd);
 					wsprintf(szTemp, "TSReader: TuneLoop = %d fLocked = %d v->ss.fQuietMode = %d\n",
 						nTuneLoop, fLocked, v->ss.fQuietMode);
 					OutputDebugString(szTemp);
+					if (!IsWindow(hWnd))
+						return FALSE;			// closed while the source showed a message: it isn't open any more
 					if (fLocked)
 						break;
 					if (!fLocked && v->fQuietFromCommandLine)
@@ -20668,6 +21773,7 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 				if (!fLocked && v->fTuneFromControlServer)
 				{
 					v->fTuneFromControlServer = FALSE;
+					Source_SetTuning(FALSE);
 					return FALSE;
 				}
 			} while (!fLocked);
@@ -20718,7 +21824,11 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 					memcpy(&v->lnStartTime, &ftNow, sizeof(DWORD64));
 				}
 				InvalidateRect(v->hWndST, NULL, TRUE);
+#ifndef LITE
+				CheckThumbnailThreads(hWnd);
+#endif LITE
 			}
+			Source_SetTuning(FALSE);
 		}
 		break;
 #ifdef LITE
@@ -20747,6 +21857,15 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 #define NIIF_NOSOUND 0x10
 #endif NIIF_NOSOUND
 	case WM_USER + 8:
+#ifndef LITE
+		// The network modules ask with this message whether it's the Pro version. The tray icon has the id 1
+		if (wParam == 0)
+		{
+			if (lParam > 0xffff && IsBadWritePtr((void *)lParam, sizeof(DWORD)) == FALSE)
+				*(DWORD *)lParam = 0x50524f;
+			break;
+		}
+#endif LITE
 		{
 			UINT uMouseMsg = (UINT)lParam;
 
@@ -20776,8 +21895,8 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						if (v->pChannelData[v->pat.pmt[v->nSelectedProgram].nProgramNumber] == NULL)
 							wsprintf(szProgram, "%d", v->pat.pmt[v->nSelectedProgram].nProgramNumber);
 						else
-							wsprintf(szProgram, "%d (%s)", v->pat.pmt[v->nSelectedProgram].nProgramNumber, 
-							         v->pChannelData[v->pat.pmt[v->nSelectedProgram].nProgramNumber]->szShortName);
+							wsprintf(szProgram, "%d (%.100s)", v->pat.pmt[v->nSelectedProgram].nProgramNumber, 
+							         Text_ShortNameANSI(v->pat.pmt[v->nSelectedProgram].nProgramNumber));
 
 						lstrcpy(szTruncatedFilename, v->szAutoRecordFile);
 						do
@@ -20848,6 +21967,11 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 	case WM_USER + 14:
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_AUTO_RECORD_NO_PROGRAM), hWnd, AutoRecordNoProgramDlgProc);
 		break;
+	case WM_RECORDING_ERROR:
+		RecordingError(hWnd);
+		break;
+	case WM_SAVE_GRAPH_PNG:
+		return Charts_SavePNG((PGRAPHPNG)lParam);
 #endif LITE
 	default:
 		if (uMsg == v->dwTaskbarRestartMessage)
@@ -20945,6 +22069,11 @@ void InitVariables(HINSTANCE hInstance, int nCmdShow)
 	}
 
 	InitializeCriticalSection(&v->csEIT);
+	InitializeCriticalSection(&v->csStreamMonitorLog);
+#ifndef LITE
+	SCTE_Init();
+	Charts257_Init();
+#endif LITE
 	InitializeCriticalSection(&v->ss.csPIDCounter);
 	InitializeCriticalSection(&v->ss.csTSBuffersInUse);
 	InitializeCriticalSection(&v->csThumbnails);	
@@ -21031,6 +22160,11 @@ void InitVariables(HINSTANCE hInstance, int nCmdShow)
 	v->wChartMenuItems[i++] = ID_VIEW_CHART_PROGRAMUSAGESTACKEDBARCHART;
 	v->wChartMenuItems[i++] = ID_VIEW_CHART_VIDEOCOMPOSITIONCHART;
 	v->wChartMenuItems[i++] = ID_VIEW_CHART_SIGNALCHART;
+#ifndef LITE
+	v->wChartMenuItems[i++] = ID_VIEW_CHART_PIDUSAGEVBRSTACKEDAREA;
+	v->wChartMenuItems[i++] = ID_VIEW_CHART_MUXLASTSECOND;
+	v->wChartMenuItems[i++] = ID_VIEW_CHART_VIDEOAUDIOTIMING;
+#endif LITE
 }
 
 void DeInitVariables()
@@ -21064,6 +22198,7 @@ void DeInitVariables()
 	}
 
 	DeleteCriticalSection(&v->csEIT);
+	DeleteCriticalSection(&v->csStreamMonitorLog);
 	DeleteCriticalSection(&v->ss.csPIDCounter);
 	DeleteCriticalSection(&v->ss.csTSBuffersInUse);
 	DeleteCriticalSection(&v->csThumbnails);			
@@ -21142,15 +22277,60 @@ char * SkipCommandLineSwitch(char * szCmdLinePtr)
 
 char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 {
+	char * szSwitch;
+
 	*fResult = TRUE;
 
 	do
 	{
 		if (*szCmdLinePtr != '-')
 			return szCmdLinePtr;
+		szSwitch = szCmdLinePtr;
 
+#ifndef LITE
+		switch(Switches_Parse(&szCmdLinePtr))
+		{
+		case -1:
+			*fResult = FALSE;
+			return NULL;
+		case 1:
+			continue;
+		}
+#endif LITE
 		switch(*(szCmdLinePtr + 1))
 		{
+#ifndef LITE
+		case '-':	// two dash switches
+			switch(*(szCmdLinePtr + 2))
+			{
+			case 'm':	// T2-MI mode: PID PLP
+				{
+					int nPID = 0, nPLP = -1;
+					int nCount;
+
+					szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
+					nCount = sscanf(szCmdLinePtr, strnicmp(szCmdLinePtr, "0x", 2) == 0 ? "%x %d" : "%d %d", &nPID, &nPLP);
+					if (nCount != 2 || nPID <= 0 || nPID >= 0x1fff || nPLP < 0 || nPLP > 255)
+					{
+						MessageBox(NULL, "Invalid --m switch. Usage is PID (0x prefix for hex) PLP", gszAppName, MB_ICONSTOP);
+						*fResult = FALSE;
+						return NULL;
+					}
+					T2MI_Setup(&v->t2mi, nPID, nPLP, -1);
+					szCmdLinePtr = SkipCommandLineSwitch(SkipCommandLineSwitch(szCmdLinePtr));
+				}
+				break;
+			default:
+				{
+					char szTemp[128];
+					wsprintf(szTemp, "Invalid switch --%c", *(szCmdLinePtr + 2));
+					MessageBox(NULL, szTemp, gszAppName, MB_ICONSTOP);
+				}
+				*fResult = FALSE;
+				return NULL;
+			}
+			break;
+#endif LITE
 		default:
 			{
 				char szTemp[128];
@@ -21262,7 +22442,22 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				szNextSpace = strstr(szCmdLinePtr, " ");
 				if (szNextSpace != NULL)
 					*szNextSpace = '\0';
-				sscanf(szCmdLinePtr, "%d", &v->nControlServerPort);
+				{
+					// -c port or -c n.n.n.n:port
+					char * szColon = strstr(szCmdLinePtr, ":");
+
+					if (szColon != NULL)
+					{
+						*szColon = '\0';
+						v->dwControlServerAddress = inet_addr(szCmdLinePtr);
+						if (v->dwControlServerAddress == INADDR_NONE)
+							v->dwControlServerAddress = inet_addr("127.0.0.1");		// don't open it to the network by mistake
+						sscanf(szColon + 1, "%d", &v->nControlServerPort);
+						szCmdLinePtr = szColon + 1;
+					}
+					else
+						sscanf(szCmdLinePtr, "%d", &v->nControlServerPort);
+				}
 				v->fControlServerEnabled = TRUE;
 				if (szNextSpace != NULL)
 					szCmdLinePtr = szNextSpace + 1;
@@ -21367,6 +22562,12 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 					v->fIgnorePSIP = TRUE;				
 					v->nNetworkPID = 0x0ffe;
 					break;
+				case 's':		// SCTE mode (cable)
+				case 'S':
+					v->fIgnorePSIP = TRUE;
+					v->nNetworkPID = SCTE65_PID;
+					v->nEITPID = 0x1ffe;
+					break;
 				default:
 					v->fForcedNetworkType = TRUE;
 					break;
@@ -21408,7 +22609,17 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 					v->nEITPID = 0x0300;
 					break;
 				case 'b':		// BEV EEPG
-					v->nEITPID = 0x0440;
+					v->nEITPID = 0x0441;
+					break;
+				case 'D':		// Dish Network EEPG, the other PID
+					v->nEITPID = 0x0132;
+					break;
+				case 'M':		// Media Highway 2
+					v->fMediaHighway2 = TRUE;
+					break;
+				case ' ':		// EIT PID, 0x for hexadecimal
+					szCmdLinePtr++;
+					v->nEITPID = strtol(szCmdLinePtr, NULL, 0) & 0x1fff;
 					break;
 				}
 				szNextSpace = strstr(szCmdLinePtr, " ");
@@ -21505,6 +22716,20 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				}
 				sscanf(szCmdLinePtr, "%d", &v->nAutoRecordPIDsOptions);
 				szCmdLinePtr = szNextSpace + 1;
+				if (*szCmdLinePtr == '+')	// a file with a hexadecimal PID in each line
+				{
+					char szPIDFile[MAX_PATH];
+
+					szCmdLinePtr++;
+					if (!Switches_NextArgument(&szCmdLinePtr, szPIDFile, sizeof(szPIDFile)) ||
+						Switches_LoadPIDFile(szPIDFile, v->nAutoRecordPIDsPID, MAX_RECORD_BUFFERS) <= 0)
+					{
+						MessageBox(NULL, "-I PID list file missing", gszAppName, MB_OK | MB_ICONSTOP);
+						*fResult = FALSE;
+						return NULL;
+					}
+					break;
+				}
 				if (*szCmdLinePtr != '\"')
 				{
 					MessageBox(NULL, szInvalidRecordParameters, gszAppName, MB_OK | MB_ICONSTOP);
@@ -21513,7 +22738,7 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				}
 				szCmdLinePtr++;
 				nAutoRecordPIDIndex = 0;
-				while (*szCmdLinePtr != '\"' && nAutoRecordPIDIndex < 16)
+				while (*szCmdLinePtr != '\"' && nAutoRecordPIDIndex < MAX_RECORD_BUFFERS)
 				{
 					if (*szCmdLinePtr == '0' && *(szCmdLinePtr + 1) == 'x')
 						sscanf(szCmdLinePtr + 2, "%x", &v->nAutoRecordPIDsPID[nAutoRecordPIDIndex]);
@@ -21582,7 +22807,11 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				if (lstrlen(szProfileName) == 0)
 					v->fShowProfileBrowser = TRUE;
 				else
+				{
+					// Load the profile now: after the command line it would undo the switches that follow
 					lstrcpy(v->szProfileName, szProfileName);
+					LoadSettings();
+				}
 			}
 			break;
 #endif PRO
@@ -21711,6 +22940,8 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				v->fSplitRecord = FALSE;
 				if (*(szCmdLinePtr + 1) == 'R')
 					v->fSplitRecord = TRUE;
+				v->fSplitSeconds = v->fSplitRecord && szCmdLinePtr[2] == 't';		// -Rt splits by time
+				v->fRecordALPTS = FALSE;
 
 				szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
 
@@ -21725,7 +22956,6 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 					}
 					szNextSpace = strstr(szCmdLinePtr, " ") + 1;
 					szCmdLinePtr = szNextSpace;
-					v->fSplitSeconds = FALSE;
 				}
 
 				nConversionCount = sscanf(szCmdLinePtr, "%d", &v->nAutoRecordProgram);
@@ -21944,13 +23174,72 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 				szCmdLinePtr += nNewOffset;
 			}
 			break;
+		case '4':	// XML character set
+			{
+				int nNewOffset;
+				char szCharSet[MAX_PATH];
+
+				szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
+				GetCommandLineFilename(szCmdLinePtr, szCharSet, &nNewOffset);
+				if (lstrcmpi(szCharSet, "UTF-8") == 0)
+					v->fXMLUTF8 = TRUE;
+				else if (lstrcmpi(szCharSet, "ISO-8859-1") == 0)
+					v->fXMLUTF8 = FALSE;
+				else
+				{
+					MessageBox(NULL, lstrlen(szCharSet) ? "Unsupported export character set" : "No export character set provided", gszAppName, MB_ICONSTOP);
+					*fResult = FALSE;
+					return NULL;
+				}
+				szCmdLinePtr += nNewOffset;
+			}
+			break;
+		case '5':	// EIT language filter
+			{
+				int nNewOffset;
+				char szLanguage[MAX_PATH];
+
+				szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
+				GetCommandLineFilename(szCmdLinePtr, szLanguage, &nNewOffset);
+				if (lstrlen(szLanguage) != 3)
+				{
+					MessageBox(NULL, lstrlen(szLanguage) ? "EIT language filter must be three characters" : "No EIT language filter provided", gszAppName, MB_ICONSTOP);
+					*fResult = FALSE;
+					return NULL;
+				}
+				lstrcpy(v->szEITLanguageFilterLanguage, szLanguage);
+				v->fEITLanguageFilterEnabled = TRUE;
+				szCmdLinePtr += nNewOffset;
+			}
+			break;
 		case 'X':	// XMLTV export
 			{
 				int nNewOffset;
+				BOOL fOptions = szCmdLinePtr[2] == '+';
 
 				v->ss.fQuietMode = v->fAutoXMLExport = TRUE;		
 				v->fAutoXMLFormatAsXMLTV = TRUE;
 				szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
+				if (fOptions)	// -X+ options [remap file] file
+				{
+					int nOptions = atoi(szCmdLinePtr);
+
+					szCmdLinePtr = SkipCommandLineSwitch(szCmdLinePtr);
+					v->fXMLTVExportUTC = (nOptions & XMLTV_FLAG_UTC) != 0;
+					v->fXMLTVExportScript = (nOptions & XMLTV_FLAG_SCRIPT) != 0;
+					v->fXMLTVRemap = (nOptions & XMLTV_FLAG_REMAP) != 0;
+					v->fXMLTVChannelsFirst = (nOptions & XMLTV_FLAG_CHANNELS_FIRST) != 0;
+					if (v->fXMLTVRemap)
+					{
+						if (GetCommandLineFilename(szCmdLinePtr, v->szXMLTVRemapFile, &nNewOffset) == FALSE || !lstrlen(v->szXMLTVRemapFile))
+						{
+							MessageBox(NULL, "Invalid -X remap filename", gszAppName, MB_ICONSTOP);
+							*fResult = FALSE;
+							return NULL;
+						}
+						szCmdLinePtr += nNewOffset;
+					}
+				}
 
 				if (GetCommandLineFilename(szCmdLinePtr, v->szXMLExportFilename, &nNewOffset) == FALSE)
 				{
@@ -21976,6 +23265,15 @@ char * ParseTSReaderCommandLine(char * szCmdLinePtr, BOOL * fResult)
 					szCmdLinePtr += lstrlen(szCmdLinePtr);				
 			}
 			break;
+		}
+		if (szCmdLinePtr == szSwitch)
+		{
+			char szText[256];
+
+			wsprintf(szText, "Unknown command line switch: %.100s", szSwitch);
+			MessageBox(NULL, szText, gszAppName, MB_ICONSTOP);
+			*fResult = FALSE;
+			return NULL;
 		}
 	}
 	while (TRUE);
@@ -22222,6 +23520,14 @@ HWND NEAR InitInstance(int nCmdShow)
 			v->nMainWindowSizeX = 640;
 			v->nMainWindowSizeY = 480;
 		}
+		if (sw.fMainWindow)		// --p
+		{
+			v->nMainWindowPositionX = sw.nMainX;
+			v->nMainWindowPositionY = sw.nMainY;
+			v->nMainWindowSizeX = sw.nMainW;
+			v->nMainWindowSizeY = sw.nMainH;
+			fMaximizedFlag = FALSE;
+		}
 
 		SetWindowPos(v->hWndMainWindow,
 					 HWND_TOP,
@@ -22231,6 +23537,15 @@ HWND NEAR InitInstance(int nCmdShow)
 	}
 #endif LITE
 	v->fMaximizedFlag = fMaximizedFlag;
+#ifndef LITE
+	if (sw.fStartHidden || sw.fMonitorOnly || sw.fEmbeddedHidden)
+	{
+		if (sw.fEmbeddedHidden)
+			SetWindowPos(v->hWndMainWindow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		PostMessage(v->hWndMainWindow, WM_ACTIVATE, 0, 0);		// starts the source
+	}
+	else
+#endif LITE
 	if (v->fRunHidden)
 	{
 		v->fBlockResizeMessage = TRUE;
@@ -22277,6 +23592,37 @@ BOOL CALLBACK BombWarningDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 	return FALSE;
 }
 
+// Where the main loop crashed: the address and the callers go to the debug output (compare with the .map file)
+static LONG LogException(EXCEPTION_POINTERS * pep)
+{
+	char szTemp[1024];
+	char szModule[MAX_PATH] = "?";
+	MEMORY_BASIC_INFORMATION mbi;
+	DWORD dwBase = (DWORD)GetModuleHandle(NULL);
+	DWORD dwSize = ((IMAGE_NT_HEADERS *)(dwBase + ((IMAGE_DOS_HEADER *)dwBase)->e_lfanew))->OptionalHeader.SizeOfCode;
+	DWORD * pStack = (DWORD *)pep->ContextRecord->Esp;
+	int i, n, nFound = 0;
+
+	mbi.AllocationBase = NULL;
+	VirtualQuery(pep->ExceptionRecord->ExceptionAddress, &mbi, sizeof(mbi));
+	if (mbi.AllocationBase != NULL)
+		GetModuleFileName((HMODULE)mbi.AllocationBase, szModule, sizeof(szModule));
+	n = wsprintf(szTemp, "TSReader: Exception %08X in %s offset %X, access %X. TSReaderPro.exe offsets on the stack:",
+		pep->ExceptionRecord->ExceptionCode, szModule, (DWORD)pep->ExceptionRecord->ExceptionAddress - (DWORD)mbi.AllocationBase,
+		pep->ExceptionRecord->NumberParameters > 1 ? pep->ExceptionRecord->ExceptionInformation[1] : 0);
+	for (i = 0; i < 4096 && nFound < 40 && !IsBadReadPtr(&pStack[i], 4); i++)
+	{
+		if (pStack[i] >= dwBase + 0x1000 && pStack[i] < dwBase + 0x1000 + dwSize)
+		{
+			n += wsprintf(szTemp + n, " %X", pStack[i] - dwBase);
+			nFound++;
+		}
+	}
+	lstrcpy(szTemp + n, "\n");
+	OutputDebugString(szTemp);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
 void DoNormalTSReaderWindow(char * szCmdLinePtr)
 {
 	BOOL fBombed = FALSE;
@@ -22294,7 +23640,10 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 				LoadOutputModules();
 #ifndef LITE
 				if (v->fControlServerEnabled)
-					StartControlServer();
+				{
+					if (StartControlServer() == FALSE && !v->fDontShowControlServerWarning)
+						DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_CONTROL_SERVER_FAILED), NULL, ControlServerFailedDlgProc);
+				}
 #ifdef PRO
 				if (v->fEITServerEnabled)
 				{
@@ -22337,9 +23686,13 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 									}
 								}
 								DispatchMessage(&msg);
+								// A plugin with a message loop of its own (PowerVuEmu.dll) takes the WM_QUIT when
+								// the window is closed from there. Nothing would end this loop then.
+								if (!IsWindow(v->hWndMainWindow))
+									break;
 							}
 #ifdef CATCH_ERRORS
-						} __except(EXCEPTION_EXECUTE_HANDLER )
+						} __except(LogException(GetExceptionInformation()))
 						{
 							// main loop crashed
 							fBombed = TRUE;
@@ -22356,7 +23709,7 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 				UnloadOtherModules();
 			}
 		}
-		FreeLibrary(v->hSource);
+		Source_Free();
 	}
 	if (fBombed)
 	{
@@ -22486,8 +23839,6 @@ BOOL CheckHASP()
 
 #endif PRO
 
-// Memorial splash screen for Rod Hewitt KG6TTD (G6TTD), defined in splash.c
-extern void ShowMemorialSplash(HINSTANCE hInstance);
 extern void InstallCrashLogger(void);	// crashlog.c, active only with TSREADER_CRASHLOG set
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLine, int nCmdShow)
@@ -22499,8 +23850,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 
 	InstallCrashLogger();
 
-	// In memory of Rod Hewitt KG6TTD (G6TTD) - shows for 5 seconds, click/key to dismiss
-	ShowMemorialSplash(hInstance);
+	// In memory of Rod Hewitt KG6TTD (G6TTD) - waits for the Continue button. Can be turned off in the Settings menu
+	if (!MemorialSplash_IsHidden())
+	{
+		wsprintf(szTemp, "%s %s", gszAppName, GetTSRVersion(szVersion));
+		ShowMemorialSplash(hInstance, szTemp);
+	}
 
 	nTSReaderReturnValue = 0;
 	wsprintf(szTemp, "%s: Version %s Built %s %s\n", gszAppName, GetTSRVersion(szVersion), __DATE__, __TIME__);
@@ -22541,7 +23896,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 		iccex.dwSize = sizeof(INITCOMMONCONTROLSEX);
 		InitCommonControlsEx(&iccex);
 	}
+#ifdef PRO
+	switch(RemovableDrive_Start(szCmdLinePtr))
+	{
+	case -1:
+		return 1;
+	case 1:
+		while (*szCmdLinePtr == ' ')
+			szCmdLinePtr++;
+		szCmdLinePtr += 2;		// -g
+		while (*szCmdLinePtr == ' ')
+			szCmdLinePtr++;
+		break;
+	}
+#endif PRO
 	InitVariables(hInstance, nCmdShow);
+#ifndef LITE
+	Switches_Init();
+#endif LITE
 	LoadSerialReceiverDLLs();
 	LoadSettings();
 	if (v->fDecimalPIDs)
@@ -22568,15 +23940,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 #ifdef PRO
 	if (lstrlen(v->szProfileName))
 	{
-		LoadSettings();
+		if (v->fDecimalPIDs)
+			lstrcpy(v->szOutputPIDFlags, "%d");
+		else
+			lstrcpy(v->szOutputPIDFlags, "0x%04x");
 		if (v->fHideWhenMinimizedTemporary == TRUE)
 			v->fHideWhenMinimized = TRUE;
 	}
 	if (fOK && v->fShowProfileBrowser == TRUE)
 	{
-		if (ShowProfileBrowser() == FALSE)
+		BOOL fContinue = ShowProfileBrowser();
+
+		if (fContinue == FALSE)
 			goto PreDeInitVariables;
 		LoadSettings();		// profile may have changed
+		if (fContinue != PROFILE_NO_COMMAND_LINE && lstrlen(v->szProfileCommandLine))
+		{
+			static char szProfileCommandLine[sizeof(v->szProfileCommandLine)];	// what the parser returns points into it
+
+			lstrcpy(szProfileCommandLine, v->szProfileCommandLine);
+			szCmdLinePtr = ParseTSReaderCommandLine(szProfileCommandLine, &fOK);
+		}
 		if (v->fDecimalPIDs)
 			lstrcpy(v->szOutputPIDFlags, "%d");
 		else
@@ -22623,8 +24007,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 
 	SaveSettings();
 PreDeInitVariables:
+#ifndef LITE
+	Switches_Exit();
+#endif LITE
 	UnloadSerialReceiverDLLs();
 	DeInitVariables();
+#ifdef PRO
+	RemovableDrive_Stop();
+#endif PRO
 
 	return nTSReaderReturnValue;
 

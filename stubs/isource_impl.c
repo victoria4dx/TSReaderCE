@@ -1,6 +1,8 @@
 /* _ISource replacement implementation using stb_image + GDI.
    Replaces the commercial ImgSource/Pegasus SDK.
-   All image data is 24-bit BGR (bottom-up), matching Windows DIB format. */
+   All image data is 24-bit RGB, the top row first and without padding, as the
+   video decoders write it and as ImgSource had it. GDI wants BGR rows that are
+   padded to 4 bytes, the bottom row first. */
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
@@ -77,47 +79,34 @@ void _ISCloseDest(HISDEST h)
 }
 
 /* ======================================================================
-   Helper: convert stb RGB (top-down) to Windows BGR (bottom-up)
+   Helpers: a row of RGB to BGR or back, and the length of a row in a DIB
    ====================================================================== */
-static BYTE * rgb_topdown_to_bgr_bottomup(unsigned char * stb_data, int w, int h)
+static void swap_row(BYTE * dst, const BYTE * src, int w)
 {
-    BYTE * out = (BYTE *)GlobalAlloc(GPTR, w * h * 3);
-    int row, col;
-    if (!out) return NULL;
-    for (row = 0; row < h; row++)
+    int col;
+    for (col = 0; col < w; col++, dst += 3, src += 3)
     {
-        BYTE * dst_row = out + (h - 1 - row) * w * 3;
-        unsigned char * src_row = stb_data + row * w * 3;
-        for (col = 0; col < w; col++)
-        {
-            dst_row[col * 3 + 0] = src_row[col * 3 + 2]; /* B */
-            dst_row[col * 3 + 1] = src_row[col * 3 + 1]; /* G */
-            dst_row[col * 3 + 2] = src_row[col * 3 + 0]; /* R */
-        }
+        BYTE first = src[0];
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = first;
     }
-    return out;
 }
 
-/* ======================================================================
-   Helper: convert Windows BGR (bottom-up) to stb RGB (top-down)
-   ====================================================================== */
-static unsigned char * bgr_bottomup_to_rgb_topdown(BYTE * bgr, int w, int h)
+static int dib_stride(int w)
 {
-    unsigned char * out = (unsigned char *)malloc(w * h * 3);
-    int row, col;
-    if (!out) return NULL;
-    for (row = 0; row < h; row++)
-    {
-        unsigned char * dst_row = out + row * w * 3;
-        BYTE * src_row = bgr + (h - 1 - row) * w * 3;
-        for (col = 0; col < w; col++)
-        {
-            dst_row[col * 3 + 0] = src_row[col * 3 + 2]; /* R */
-            dst_row[col * 3 + 1] = src_row[col * 3 + 1]; /* G */
-            dst_row[col * 3 + 2] = src_row[col * 3 + 0]; /* B */
-        }
-    }
-    return out;
+    return (w * 3 + 3) & ~3;
+}
+
+static void dib_header(BITMAPINFO * pbmi, int w, int h)
+{
+    ZeroMemory(pbmi, sizeof(*pbmi));
+    pbmi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    pbmi->bmiHeader.biWidth = w;
+    pbmi->bmiHeader.biHeight = h; /* positive = bottom-up */
+    pbmi->bmiHeader.biPlanes = 1;
+    pbmi->bmiHeader.biBitCount = 24;
+    pbmi->bmiHeader.biCompression = BI_RGB;
 }
 
 /* ======================================================================
@@ -131,7 +120,8 @@ void * _ISReadBMPToRGB(HISSRC h, DWORD * pw, DWORD * ph)
     if (!h || !pw || !ph) return NULL;
     data = stbi_load(h->szPath, &w, &h2, &channels, 3);
     if (!data) return NULL;
-    result = rgb_topdown_to_bgr_bottomup(data, w, h2);
+    result = (BYTE *)GlobalAlloc(GPTR, w * h2 * 3); /* the callers free it with GlobalFree */
+    if (result) memcpy(result, data, w * h2 * 3);
     stbi_image_free(data);
     *pw = (DWORD)w;
     *ph = (DWORD)h2;
@@ -148,15 +138,9 @@ void * _ISReadJPGToRGB(HISSRC h, DWORD * pw, DWORD * ph)
    ====================================================================== */
 int _ISWriteRGBToJPG(HISDEST hd, void * pData, int nWidth, int nHeight, int nQuality, int nFlags)
 {
-    unsigned char * rgb;
-    int result;
     (void)nFlags;
     if (!hd || !pData || nWidth <= 0 || nHeight <= 0) return 0;
-    rgb = bgr_bottomup_to_rgb_topdown((BYTE *)pData, nWidth, nHeight);
-    if (!rgb) return 0;
-    result = stbi_write_jpg(hd->szPath, nWidth, nHeight, 3, rgb, nQuality);
-    free(rgb);
-    return result;
+    return stbi_write_jpg(hd->szPath, nWidth, nHeight, 3, pData, nQuality);
 }
 
 /* ======================================================================
@@ -166,18 +150,23 @@ void _ISDrawRGB(HDC hDC, void * pData, int srcW, int srcH,
                 int dstX, int dstY, int dstW, int dstH, void * reserved)
 {
     BITMAPINFO bmi;
+    BYTE * dib;
+    int row, stride = dib_stride(srcW);
     (void)reserved;
     if (!hDC || !pData || srcW <= 0 || srcH <= 0) return;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = srcW;
-    bmi.bmiHeader.biHeight = srcH; /* positive = bottom-up */
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 24;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(hDC, dstX, dstY, dstW, dstH,
-                  0, 0, srcW, srcH,
-                  pData, &bmi, DIB_RGB_COLORS, SRCCOPY);
+    dib = (BYTE *)malloc(stride * srcH);
+    if (!dib) return;
+    for (row = 0; row < srcH; row++)
+        swap_row(dib + (srcH - 1 - row) * stride, (BYTE *)pData + row * srcW * 3, srcW);
+    dib_header(&bmi, srcW, srcH);
+    /* A picture that is larger than its place is cut off on the right and at the bottom, not made smaller */
+    dstW = min(dstW, srcW);
+    dstH = min(dstH, srcH);
+    if (dstW > 0 && dstH > 0)
+        StretchDIBits(hDC, dstX, dstY, dstW, dstH,
+                      0, srcH - dstH, dstW, dstH,
+                      dib, &bmi, DIB_RGB_COLORS, SRCCOPY);
+    free(dib);
 }
 
 /* ======================================================================
@@ -191,10 +180,10 @@ void _ISOverlayRGBTrans(void * pDst, int dstW, int dstH,
     BYTE transB, transG, transR;
     if (!pDst || !pSrc) return;
 
-    /* transColor is 0x00RRGGBB but in BGR buffer it's stored as B,G,R */
-    transR = (BYTE)((transColor >> 16) & 0xFF);
-    transG = (BYTE)((transColor >> 8) & 0xFF);
-    transB = (BYTE)(transColor & 0xFF);
+    /* transColor is a COLORREF: 0x00BBGGRR */
+    transR = GetRValue(transColor);
+    transG = GetGValue(transColor);
+    transB = GetBValue(transColor);
 
     for (row = 0; row < srcH; row++)
     {
@@ -205,10 +194,9 @@ void _ISOverlayRGBTrans(void * pDst, int dstW, int dstH,
             int dstCol = x + col;
             BYTE * sp, *dp;
             if (dstCol < 0 || dstCol >= dstW) continue;
-            sp = (BYTE *)pSrc + (srcH - 1 - row) * srcW * 3 + col * 3;
-            dp = (BYTE *)pDst + (dstH - 1 - dstRow) * dstW * 3 + dstCol * 3;
-            /* Check transparency (BGR order in buffer) */
-            if (sp[0] == transB && sp[1] == transG && sp[2] == transR)
+            sp = (BYTE *)pSrc + row * srcW * 3 + col * 3;
+            dp = (BYTE *)pDst + dstRow * dstW * 3 + dstCol * 3;
+            if (sp[0] == transR && sp[1] == transG && sp[2] == transB)
                 continue;
             if (alpha >= 1.0)
             {
@@ -230,33 +218,9 @@ void _ISOverlayRGBTrans(void * pDst, int dstW, int dstH,
 void _ISResizeRGB(void * pSrc, int srcW, int srcH,
                   void * pDst, int dstW, int dstH)
 {
-    /* Convert BGR bottom-up to RGB top-down, resize, convert back */
-    unsigned char * rgb_src, * rgb_dst;
-    int row, col;
     if (!pSrc || !pDst || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return;
-
-    rgb_src = bgr_bottomup_to_rgb_topdown((BYTE *)pSrc, srcW, srcH);
-    if (!rgb_src) return;
-    rgb_dst = (unsigned char *)malloc(dstW * dstH * 3);
-    if (!rgb_dst) { free(rgb_src); return; }
-
-    stbir_resize_uint8_linear(rgb_src, srcW, srcH, 0,
-                              rgb_dst, dstW, dstH, 0, STBIR_RGB);
-
-    /* Convert back to BGR bottom-up in the destination buffer */
-    for (row = 0; row < dstH; row++)
-    {
-        unsigned char * src_row = rgb_dst + row * dstW * 3;
-        BYTE * dst_row = (BYTE *)pDst + (dstH - 1 - row) * dstW * 3;
-        for (col = 0; col < dstW; col++)
-        {
-            dst_row[col * 3 + 0] = src_row[col * 3 + 2]; /* B */
-            dst_row[col * 3 + 1] = src_row[col * 3 + 1]; /* G */
-            dst_row[col * 3 + 2] = src_row[col * 3 + 0]; /* R */
-        }
-    }
-    free(rgb_src);
-    free(rgb_dst);
+    stbir_resize_uint8_linear((unsigned char *)pSrc, srcW, srcH, 0,
+                              (unsigned char *)pDst, dstW, dstH, 0, STBIR_RGB);
 }
 
 /* ======================================================================
@@ -280,7 +244,7 @@ void _ISDrawTextOnRGB2(void * pImage, int nWidth, int nHeight,
     HFONT hFont, hOldFont;
     BITMAPINFO bmi;
     RECT rc;
-    int row, col;
+    int row, stride = dib_stride(nWidth);
     BYTE * pBits;
 
     if (!pImage || !szText || nWidth <= 0 || nHeight <= 0) return;
@@ -289,13 +253,7 @@ void _ISDrawTextOnRGB2(void * pImage, int nWidth, int nHeight,
     hDC = GetDC(NULL);
     hMemDC = CreateCompatibleDC(hDC);
 
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = nWidth;
-    bmi.bmiHeader.biHeight = nHeight; /* bottom-up */
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 24;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    dib_header(&bmi, nWidth, nHeight);
 
     hBmp = CreateDIBSection(hMemDC, &bmi, DIB_RGB_COLORS, (void **)&pBits, NULL, 0);
     if (!hBmp) { DeleteDC(hMemDC); ReleaseDC(NULL, hDC); return; }
@@ -303,7 +261,8 @@ void _ISDrawTextOnRGB2(void * pImage, int nWidth, int nHeight,
     hOldBmp = (HBITMAP)SelectObject(hMemDC, hBmp);
 
     /* Copy existing image into the DIB so text overlays on it */
-    memcpy(pBits, pImage, nWidth * nHeight * 3);
+    for (row = 0; row < nHeight; row++)
+        swap_row(pBits + (nHeight - 1 - row) * stride, (BYTE *)pImage + row * nWidth * 3, nWidth);
 
     hFont = pLogFont ? CreateFontIndirectA(pLogFont) : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     hOldFont = (HFONT)SelectObject(hMemDC, hFont);
@@ -311,7 +270,7 @@ void _ISDrawTextOnRGB2(void * pImage, int nWidth, int nHeight,
     SetBkMode(hMemDC, TRANSPARENT);
     SetTextColor(hMemDC, (COLORREF)dwColor);
 
-    rc.left = nX; rc.top = nHeight - nY - 20; /* flip Y for bottom-up */
+    rc.left = nX; rc.top = nY;
     rc.right = nWidth - 2; rc.bottom = nHeight;
     DrawTextA(hMemDC, szText, -1, &rc, DT_LEFT | DT_TOP | DT_NOPREFIX);
 
@@ -321,7 +280,8 @@ void _ISDrawTextOnRGB2(void * pImage, int nWidth, int nHeight,
     GdiFlush();
 
     /* Copy back */
-    memcpy(pImage, pBits, nWidth * nHeight * 3);
+    for (row = 0; row < nHeight; row++)
+        swap_row((BYTE *)pImage + row * nWidth * 3, pBits + (nHeight - 1 - row) * stride, nWidth);
 
     SelectObject(hMemDC, hOldBmp);
     DeleteObject(hBmp);
@@ -336,8 +296,9 @@ BYTE * _ISHBITMAPToRGB(HBITMAP hBitmap, int * pWidth, int * pHeight, HDC hDC, vo
 {
     BITMAP bm;
     BITMAPINFO bmi;
-    BYTE * pBits;
+    BYTE * pBits, * dib;
     HDC hMemDC;
+    int row, stride;
     (void)reserved;
 
     if (!hBitmap || !pWidth || !pHeight) return NULL;
@@ -346,20 +307,23 @@ BYTE * _ISHBITMAPToRGB(HBITMAP hBitmap, int * pWidth, int * pHeight, HDC hDC, vo
     *pWidth = bm.bmWidth;
     *pHeight = bm.bmHeight;
 
+    stride = dib_stride(bm.bmWidth);
+    dib = (BYTE *)calloc(bm.bmHeight, stride);
     pBits = (BYTE *)GlobalAlloc(GPTR, bm.bmWidth * bm.bmHeight * 3);
-    if (!pBits) return NULL;
+    if (!dib || !pBits)
+    {
+        free(dib);
+        if (pBits) GlobalFree(pBits);
+        return NULL;
+    }
 
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = bm.bmWidth;
-    bmi.bmiHeader.biHeight = bm.bmHeight; /* bottom-up */
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 24;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
+    dib_header(&bmi, bm.bmWidth, bm.bmHeight);
     hMemDC = hDC ? hDC : GetDC(NULL);
-    GetDIBits(hMemDC, hBitmap, 0, bm.bmHeight, pBits, &bmi, DIB_RGB_COLORS);
+    GetDIBits(hMemDC, hBitmap, 0, bm.bmHeight, dib, &bmi, DIB_RGB_COLORS);
     if (!hDC) ReleaseDC(NULL, hMemDC);
+    for (row = 0; row < bm.bmHeight; row++)
+        swap_row(pBits + row * bm.bmWidth * 3, dib + (bm.bmHeight - 1 - row) * stride, bm.bmWidth);
+    free(dib);
 
     return pBits;
 }

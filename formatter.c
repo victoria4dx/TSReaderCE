@@ -4,8 +4,12 @@
 #include <winsock.h>
 #include <shlobj.h>
 #include "tsreader.h"
+#include "scte35.h"
+#include "es_parse.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "epg_257.h"
+#include "charset_257.h"
 #include "mdinterface.h"
 #include "TSID.h"
 
@@ -1772,7 +1776,11 @@ BOOL QuickFormatNIT(char * szBuffer, int nTransportStreamID, BOOL fLongVersion)
 
 				switch(v->pNITData[nNITIndex]->nType)
 				{
+				case NIT_ISDBT:
+					wsprintf(szBuffer, fLongVersion ? "NIT: %d MHz\r\n" : "%d MHz", v->pNITData[nNITIndex]->nFrequency);
+					break;
 				case NIT_DVBT:
+				case NIT_DVBT2:
 					{
 						if (fLongVersion)
 							lstrcpy(szFormatBuffer, "NIT: %.1f MHz\r\n");
@@ -2055,8 +2063,7 @@ void DecodeComponentDescriptor(char * szBuffer, BYTE * pDescriptor)
 			int language_code = get_bits(BM_USER_THREAD, 24);
 			for (i = 0; i < descriptor_length - 6; i++)
 				text_char[i] = get_bits(BM_USER_THREAD, 8);
-			text_char[i] = 0;
-			wsprintf(szBuffer, "Component: %s %c%c%c (%s)\r\n", text_char, 
+			wsprintf(szBuffer, "Component: %s %c%c%c (%s)\r\n", Text_Descriptor(text_char, i), 
 					 language_code >> 16, language_code >> 8, language_code & 0xff,
 					 DecodeComponentAndStreamContent(stream_content, component_type));
 		}
@@ -2392,8 +2399,8 @@ void DecodeMultilingualComponentDescriptor(char * szBuffer, BYTE * pDescriptor)
 			do
 			{
 				int j;
-				char text_char[128];
-				char szTemp[256];
+				char text_char[256];
+				char szTemp[1025];
 
 				int language_code = get_bits(BM_USER_THREAD, 24);
 				text_description_length = get_bits(BM_USER_THREAD, 8);
@@ -2404,8 +2411,9 @@ void DecodeMultilingualComponentDescriptor(char * szBuffer, BYTE * pDescriptor)
 
 				wsprintf(szTemp, "Multilangual component: %c%c%c %s\r\n",
 						 language_code >> 16, language_code >> 8, language_code & 0xff,
-						 text_char);
-				lstrcat(szBuffer, szTemp);
+						 Text_Descriptor(text_char, j));
+				if (lstrlen(szBuffer) + lstrlen(szTemp) < 4096)
+					lstrcat(szBuffer, szTemp);
 			} while ((descriptor_length -= 4 + text_description_length) > 4);
 		}
 	}	
@@ -3201,11 +3209,11 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 				int nServiceID = pServiceListDescriptor[0] << 8 | pServiceListDescriptor[1];
 				int nServiceType = pServiceListDescriptor[2];
 				char szServiceType[64];
-				char szServiceID[128];
+				char szServiceID[512];
 
 				DecodeServiceType(szServiceType, nServiceType);
 				if (v->pChannelData[nServiceID] != NULL)
-					wsprintf(szServiceID, "%d (%s)", nServiceID, v->pChannelData[nServiceID]->szShortName);
+					wsprintf(szServiceID, "%d (%s)", nServiceID, Text_ShortName(nServiceID));
 				else
 					wsprintf(szServiceID, "%d", nServiceID);
 				wsprintf(szTemp, " Service: %s %s\r\n", szServiceID, szServiceType);
@@ -3334,14 +3342,14 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 			int descriptor_tag = get_bits(BM_USER_THREAD, 8);
 			int descriptor_length = get_bits(BM_USER_THREAD, 8);
 			int nOutIndex = 0;
-			char szBouquetName[128] = {0};
+			char szBouquetName[256] = {0};
 			while (descriptor_length)
 			{
 				szBouquetName[nOutIndex++] = get_bits(BM_USER_THREAD, 8);
 				descriptor_length--;
 			}
 			szBouquetName[nOutIndex] = '\0';
-			wsprintf(szTemp, " Bouquet Name: %s\r\n", szBouquetName);
+			wsprintf(szTemp, " Bouquet Name: %s\r\n", Text_Descriptor(szBouquetName, nOutIndex));
 			lstrcat(v->szSIFormatBuffer, szTemp);
 		}
 		break;
@@ -3356,24 +3364,22 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 			int descriptor_tag = get_bits(BM_USER_THREAD, 8);
 			int descriptor_length = get_bits(BM_USER_THREAD, 8);
 			int service_type = get_bits(BM_USER_THREAD, 8);
-			char szProviderName[128];
-			char szServiceName[128];
+			BYTE bProviderName[256];
+			BYTE bServiceName[256];
 			char szServiceType[64];
 
 			DecodeServiceType(szServiceType, service_type);
 
 			service_provider_name_length = get_bits(BM_USER_THREAD, 8);
 			for (i = 0; i < service_provider_name_length; i++)
-				szProviderName[i] = get_bits(BM_USER_THREAD, 8);
-			szProviderName[i] = '\0';
+				bProviderName[i] = get_bits(BM_USER_THREAD, 8);
 
 			service_name_length = get_bits(BM_USER_THREAD, 8);
 			for (i = 0; i < service_name_length; i++)
-				szServiceName[i] = get_bits(BM_USER_THREAD, 8);
-			szServiceName[i] = '\0';
+				bServiceName[i] = get_bits(BM_USER_THREAD, 8);
 
 			wsprintf(szTemp, " Service Type: %s Provider: %s Service: %s\r\n",
-				     szServiceType, szProviderName, szServiceName);
+				     szServiceType, Text_Descriptor(bProviderName, service_provider_name_length), Text_Descriptor(bServiceName, service_name_length));
 			lstrcat(v->szSIFormatBuffer, szTemp);
 		}
 		break;
@@ -3785,7 +3791,7 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 			while (descriptor_length)
 			{
 				int j;
-				char szNetworkName[128];
+				char szNetworkName[256];
 
 				int lc1 = get_bits(BM_USER_THREAD, 8);
 				int lc2 = get_bits(BM_USER_THREAD, 8);
@@ -3793,10 +3799,9 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 				int network_name_length = get_bits(BM_USER_THREAD, 8);
 				for (j = 0; j < network_name_length; j++)
 					szNetworkName[j] = get_bits(BM_USER_THREAD, 8);
-				szNetworkName[j] = '\0';
 
 				wsprintf(szTemp, " Language code: %c%c%c Network Name: %s\r\n",
-					     lc1, lc2, lc3, szNetworkName);
+					     lc1, lc2, lc3, Text_Descriptor(szNetworkName, network_name_length));
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
 				descriptor_length -= (4 + network_name_length);
@@ -3844,22 +3849,20 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 				int service_provider_name_length = get_bits(BM_USER_THREAD, 8);
 				int service_name_length;
 				int j;
-				char szServiceProviderName[64];
-				char szServiceName[64];
+				char szServiceProviderName[256];
+				char szServiceName[256];
 
 				for (j = 0; j < service_provider_name_length; j++)
 					szServiceProviderName[j] = get_bits(BM_USER_THREAD, 8);
-				szServiceProviderName[j] = '\0';
 
 				service_name_length = get_bits(BM_USER_THREAD, 8);
 				for (j = 0; j < service_name_length; j++)
 					szServiceName[j] = get_bits(BM_USER_THREAD, 8);
-				szServiceName[j] = '\0';
 
 				wsprintf(szTemp, " Language: %c%c%c Service Provider: %s Service: %s\r\n",
 					     lc1, lc2, lc3,
-						 szServiceProviderName,
-						 szServiceName);
+						 Text_Descriptor(szServiceProviderName, service_provider_name_length),
+						 Text_Descriptor(szServiceName, service_name_length));
 				lstrcat(v->szSIFormatBuffer, szTemp);
 
 				descriptor_length -= 5 + service_provider_name_length + service_name_length;
@@ -3991,7 +3994,7 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 			int lc1, lc2, lc3;
 			int text_length;
 			int i;
-			char text_char[128];
+			char text_char[256];
 			char szSelectorBytes[1024] = {""};
 
 			int descriptor_tag = get_bits(BM_USER_THREAD, 8);
@@ -4012,10 +4015,9 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 			text_length = get_bits(BM_USER_THREAD, 8);
 			for (i = 0; i < text_length; i++)
 				text_char[i] = get_bits(BM_USER_THREAD, 8);
-			text_char[i] = '\0';
 
 			wsprintf(szTemp, " Data Broadcast ID: %d Component tag: %d Language: %c%c%c\r\n Text: %s Selector Bytes: %s\r\n",
-				     data_broadcast_id, component_tag, lc1, lc2, lc3, text_char, szSelectorBytes);
+				     data_broadcast_id, component_tag, lc1, lc2, lc3, Text_Descriptor(text_char, text_length), szSelectorBytes);
 			lstrcat(v->szSIFormatBuffer, szTemp);
 		}
 		break;
@@ -4375,14 +4377,14 @@ byte 8 uimsbf
 					int visible_service_flag = get_bits(BM_USER_THREAD, 1);
 					int reserved = get_bits(BM_USER_THREAD, 5);
 					int logical_channel_number = get_bits(BM_USER_THREAD, 10);
-					char szServiceID[128];
+					char szServiceID[512];
 
 					if (logical_channel_number)
 					{
-						char szTemp2[128];
+						char szTemp2[640];
 
 						if (v->pChannelData[service_id] != NULL)
-							wsprintf(szServiceID, "%d (%s)", service_id, v->pChannelData[service_id]->szShortName);
+							wsprintf(szServiceID, "%d (%s)", service_id, Text_ShortName(service_id));
 						else
 							wsprintf(szServiceID, "%d", service_id);
 
@@ -4604,12 +4606,12 @@ byte 8 uimsbf
 					int epg_id = get_bits(BM_USER_THREAD, 16);
 					int lcn = get_bits(BM_USER_THREAD, 16);
 					int unknown = get_bits(BM_USER_THREAD, 8);
-					char szChannelName[64] = {0};
+					char szChannelName[512] = {0};
 
 					descriptor_length -= 9;
 
 					if (v->pChannelData[service_id] != NULL)
-						wsprintf(szChannelName, " (%s)", v->pChannelData[service_id]->szShortName);
+						wsprintf(szChannelName, " (%s)", Text_ShortName(service_id));
 					wsprintf(szTemp, "  lcn %d service_id %d%s\r\n", lcn, service_id, szChannelName);
 					lstrcat(v->szSIFormatBuffer, szTemp);
 				}
@@ -4993,7 +4995,7 @@ char * FormatNITEntry(int nTransportStreamID, BOOL fIncludeHTMLTags)
 		    "%sNetwork Name: %s\r\nNetwork ID: %d (0x%04x)\r\nTransport Stream ID: %d (0x%04x)\r\n"
 			"Original Network ID: %d (0x%04x) Version: %d\r\n",
 			szAnchor,
-			v->pNITData[nTransportStreamID]->szNetworkName,
+			Text_UTF8(v->pNITData[nTransportStreamID]->szNetworkName, v->pNITData[nTransportStreamID]->nNetworkNameCharSet),
 			v->pNITData[nTransportStreamID]->nNetworkID,
 			v->pNITData[nTransportStreamID]->nNetworkID,
 			v->pNITData[nTransportStreamID]->nTransportStreamID,
@@ -5185,6 +5187,11 @@ void GetEITSource(char * szSource, PEITEVENT pEvent)
 		case 0xff:
 			if (v->fSkyEPG)
 				lstrcpy(szSource, "Sky 7 day EPG");
+			else if (v->fMediaHighway2)
+				lstrcpy(szSource, "Media Highway 2");
+			break;
+		case 0xfe:
+			lstrcpy(szSource, "XMLTV");
 			break;
 		default:
 			if (pEvent->nSource >= 0x50 && pEvent->nSource <= 0x5f)
@@ -5203,17 +5210,19 @@ void GetEITSource(char * szSource, PEITEVENT pEvent)
 
 char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 {
-	char szShortName[128] = {0};
-	char szLongName[256] = {0};
-	char szSignalInfo[128] = {0};
+	char szShortName[2048] = {0};		// & becomes &amp;
+	char szLongName[4096] = {0};
 
 	v->szSIFormatBuffer[0] = '\0';
 	if (v->pChannelData[nChannelNumber] != NULL)
 	{
-		lstrcpy(szShortName, v->pChannelData[nChannelNumber]->szShortName);
-		EscapeReplaceXML(szShortName);
-		lstrcpy(szLongName, v->pChannelData[nChannelNumber]->szLongName);
-		EscapeReplaceXML(szLongName);
+		lstrcpy(szShortName, Text_ShortName(nChannelNumber));
+		lstrcpy(szLongName, Text_LongName(nChannelNumber));
+		if (nEITFormat == EIT_FORMAT_XML || fIncludeHTMLTags)
+		{
+			EscapeReplaceXML(szShortName);
+			EscapeReplaceXML(szLongName);
+		}
 
 		switch(nEITFormat)
 		{
@@ -5231,7 +5240,7 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 					wsprintf(szChannelString, "%d", v->pChannelData[nChannelNumber]->nChannelNumber);
 
 				QuickFormatNIT(szQuickNIT, v->pChannelData[nChannelNumber]->nTransportStreamID, FALSE);
-				wsprintf(v->szSIFormatBuffer, "Channel %s\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\n",
+				sprintf(v->szSIFormatBuffer, "Channel %s\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\n",
 						 szChannelString,
 						 szShortName,
 						 szLongName,
@@ -5242,27 +5251,12 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 			break;
 		case EIT_FORMAT_XML:
 			{
-				wsprintf(v->szSIFormatBuffer, 
+				sprintf(v->szSIFormatBuffer, 
 						 " <CHANNEL>\r\n  <SERVICE-NUMBER>%d</SERVICE-NUMBER>\r\n  <SHORT-NAME>%s</SHORT-NAME>\r\n  <LONG-NAME>%s</LONG-NAME>\r\n  <TRANSPORT-STREAM-ID>%d</TRANSPORT-STREAM-ID>\r\n",
 						 v->pChannelData[nChannelNumber]->nChannelNumber,
 						 szShortName,
 						 szLongName,
 						 v->pChannelData[nChannelNumber]->nTransportStreamID);
-			}
-			break;
-		case EIT_FORMAT_XMLTV:
-			{
-				QuickFormatNIT(szSignalInfo, v->pChannelData[nChannelNumber]->nTransportStreamID, FALSE);
-				wsprintf(v->szSIFormatBuffer,
-						 "<channel id=\"%d-%s\">\r\n"
-						 " <display-name lang=\"en\">%s</display-name>\r\n"
-						 " <transport-stream-ID>%d</transport-stream-ID>\r\n"
-						 " <signal-info>%s</signal-info>\r\n"
-						 "</channel>\r\n",
-						 nChannelNumber, szShortName,
-						 szShortName,
-						 v->pChannelData[nChannelNumber]->nTransportStreamID,
-						 szSignalInfo);
 			}
 			break;
 		}
@@ -5283,14 +5277,6 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 			{
 				wsprintf(v->szSIFormatBuffer, 
 						 " <CHANNEL>\r\n  <SERVICE-NUMBER>%d</SERVICE-NUMBER>\r\n",
-						 nChannelNumber);
-			}
-			break;
-		case EIT_FORMAT_XMLTV:
-			{
-				wsprintf(v->szSIFormatBuffer,
-						 "<channel id=\"%d\">\r\n"
-						 "</channel>\r\n",
 						 nChannelNumber);
 			}
 			break;
@@ -5352,7 +5338,7 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 
 			qsort(pSortList, nEITItems, sizeof(EITEVENT), SortEITCompare);
 			
-			for (nEITIndex = 0; nEITIndex < nEITItems; nEITIndex++)
+			for (nEITIndex = 0; nEITIndex < nEITItems && strlen(v->szSIFormatBuffer) < sizeof(v->szSIFormatBuffer) - 4 * sizeof(szTemp); nEITIndex++)
 			{
 				char szStartDate[128] = {0};
 				char szStartTime[128] = {0};
@@ -5377,30 +5363,21 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 
 						if (v->nNetworkPID == 0x0010)
 						{
-							char szEventDescriptionLines[4096] = {0};
+							PEITEVENT pEvent = &pSortList[nEITIndex];
+							char * szShortText = pEvent->szShortEventDescription == NULL ? "" : Text_UTF8(pEvent->szShortEventDescription, pEvent->nShortCharSet);
+							char * szLongText = pEvent->szLongEventDescription == NULL ? "" : Text_UTF8(pEvent->szLongEventDescription, pEvent->nLongCharSet);
 							char szSource[128] = {"n/a"};
 #ifndef LITE
 							GetEITSource(szSource, &pSortList[nEITIndex]);	
 #endif LITE
-							if (pSortList[nEITIndex].szShortEventDescription != NULL)
-								lstrcpy(szEventDescriptionLines, pSortList[nEITIndex].szShortEventDescription);
-							if (pSortList[nEITIndex].szLongEventDescription != NULL)
-							{
-								if (lstrlen(szEventDescriptionLines))
-								{
-									lstrcat(szEventDescriptionLines, "\r\n");
-									lstrcat(szEventDescriptionLines, pSortList[nEITIndex].szLongEventDescription);
-								}
-								else
-									lstrcpy(szEventDescriptionLines, pSortList[nEITIndex].szLongEventDescription);
-							}
-							wsprintf(szTemp, "---------------------------------------------\r\nStarts: %s %s\r\nLength: %02d:%02d:%02d\r\nEIT Source: %s\r\nName: %s\r\n%s",
+							_snprintf(szTemp, sizeof(szTemp) - 1024, "---------------------------------------------\r\nStarts: %s %s\r\nLength: %02d:%02d:%02d\r\nEIT Source: %s\r\nName: %s\r\n%s%s%s",
 									 szStartDate,
 									 szStartTime,
-									 pSortList[nEITIndex].stRunTime.wHour, pSortList[nEITIndex].stRunTime.wMinute, pSortList[nEITIndex].stRunTime.wSecond,
+									 pEvent->stRunTime.wHour, pEvent->stRunTime.wMinute, pEvent->stRunTime.wSecond,
 									 szSource,
-									 pSortList[nEITIndex].szEventName,
-									 szEventDescriptionLines);
+									 Text_UTF8(pEvent->szEventName, pEvent->nNameCharSet),
+									 szShortText, szShortText[0] && szLongText[0] ? "\r\n" : "", szLongText);
+							szTemp[sizeof(szTemp) - 1024] = '\0';
 						}
 						else
 						{
@@ -5409,28 +5386,32 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 							char * pDescription = szNA;
 
 							if (pSortList[nEITIndex].szShortEventDescription != NULL)
-								pDescription = pSortList[nEITIndex].szShortEventDescription;
+								pDescription = Text_UTF8(pSortList[nEITIndex].szShortEventDescription, pSortList[nEITIndex].nShortCharSet);
 
 #ifndef LITE
 							GetEITSource(szSource, &pSortList[nEITIndex]);
 #endif LITE
-							wsprintf(szTemp, "---------------------------------------------\r\nStarts: %s %s\r\nLength: %02d:%02d:%02d\r\nEIT Source: %s\r\nName: %s\r\nDescription: %s\r\n",
+							_snprintf(szTemp, sizeof(szTemp) - 1024, "---------------------------------------------\r\nStarts: %s %s\r\nLength: %02d:%02d:%02d\r\nEIT Source: %s\r\nName: %s\r\nDescription: %s\r\n",
 									 szStartDate,
 									 szStartTime,
 									 pSortList[nEITIndex].stRunTime.wHour, pSortList[nEITIndex].stRunTime.wMinute, pSortList[nEITIndex].stRunTime.wSecond,
 									 szSource,
-									 pSortList[nEITIndex].szEventName,
+									 Text_UTF8(pSortList[nEITIndex].szEventName, pSortList[nEITIndex].nNameCharSet),
 									 pDescription);
+							szTemp[sizeof(szTemp) - 1024] = '\0';
 						}
 					}
 					break;
 				case EIT_FORMAT_XML:
 					{
 						SYSTEMTIME stLocal;
-						char szEventName[1024];
-						char szEventDescription[4096];
-						char szStartLocalDate[128];
-						char szStartLocalTime[128];
+						char * szEventName;
+						char * szShortText;
+						char * szLongText;
+						char * szRatingXML;
+						char szRating[1024];
+						char szStartLocalDate[128] = {0};
+						char szStartLocalTime[128] = {0};
 
 						wsprintf(szStartDate, "%04d-%02d-%02d", pSortList[nEITIndex].stStartTime.wYear, pSortList[nEITIndex].stStartTime.wMonth, pSortList[nEITIndex].stStartTime.wDay);
 						wsprintf(szStartTime, "%02d:%02d:%02d", pSortList[nEITIndex].stStartTime.wHour, pSortList[nEITIndex].stStartTime.wMinute, pSortList[nEITIndex].stStartTime.wSecond);
@@ -5446,20 +5427,16 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 							wsprintf(szStartLocalTime, "%02d:%02d:%02d", stLocal.wHour, stLocal.wMinute, stLocal.wSecond);
 						}
 
-						lstrcpy(szEventName, pSortList[nEITIndex].szEventName);
-						EscapeReplaceXML(szEventName);
-						if (!lstrlen(szEventName))
-							lstrcpy(szEventName, " ");
-						szEventDescription[0] = '\0';
-						if (pSortList[nEITIndex].szShortEventDescription != NULL)
-							lstrcat(szEventDescription, pSortList[nEITIndex].szShortEventDescription);
-						if (pSortList[nEITIndex].szLongEventDescription != NULL)
-							lstrcat(szEventDescription, pSortList[nEITIndex].szLongEventDescription);
-						EscapeReplaceXML(szEventDescription);
-						if (!lstrlen(szEventDescription))
-							lstrcpy(szEventDescription, " ");
+						// The WriteHTMLLine of the export makes UTF-8 of this if that's wanted
+						szEventName = EPG_TextToXML(pSortList[nEITIndex].szEventName, pSortList[nEITIndex].nNameCharSet, FALSE);
+						szShortText = EPG_TextToXML(pSortList[nEITIndex].szShortEventDescription != NULL ? pSortList[nEITIndex].szShortEventDescription : "",
+													pSortList[nEITIndex].nShortCharSet, FALSE);
+						szLongText = EPG_TextToXML(pSortList[nEITIndex].szLongEventDescription != NULL ? pSortList[nEITIndex].szLongEventDescription : "",
+												   pSortList[nEITIndex].nLongCharSet, FALSE);
+						EPG_GetRating(&pSortList[nEITIndex], szRating, sizeof(szRating));
+						szRatingXML = EPG_TextToXML(szRating, 0, FALSE);
 
-						wsprintf(szTemp,
+						_snprintf(szTemp, sizeof(szTemp) - 1,		// wsprintf stops at 1024 characters
 								 "  <EVENT>\r\n"
 								 "     <START-UTC-DATE>%s</START-UTC-DATE>\r\n"
 								 "     <START-UTC-TIME>%s</START-UTC-TIME>\r\n"
@@ -5467,68 +5444,36 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 								 "     <START-LOCAL-TIME>%s</START-LOCAL-TIME>\r\n"
 								 "     <DURATION>%02d:%02d:%02d</DURATION>\r\n"
 								 "     <NAME>%s</NAME>\r\n"
-								 "     <DESCRIPTION>%s</DESCRIPTION>\r\n"
+								 "     <DESCRIPTION>%s%s%s</DESCRIPTION>\r\n"
 								 "     <ID>%d</ID>\r\n"
 								 "     <FREE-CA-MODE>%d</FREE-CA-MODE>\r\n"
-								 "     <RUNNING-STATUS>%d</RUNNING-STATUS>\r\n",
+								 "     <RUNNING-STATUS>%d</RUNNING-STATUS>\r\n"
+								 "     <RATING>%s</RATING>\r\n",
 								 szStartDate, szStartTime,
 								 szStartLocalDate, szStartLocalTime,
 								 pSortList[nEITIndex].stRunTime.wHour, pSortList[nEITIndex].stRunTime.wMinute, pSortList[nEITIndex].stRunTime.wSecond,
-								 szEventName,
-								 szEventDescription,
+								 szEventName[0] ? szEventName : " ",
+								 szShortText[0] || szLongText[0] ? szShortText : " ", szShortText[0] && szLongText[0] ? " " : "", szLongText,
 								 pSortList[nEITIndex].nEventID,
 								 pSortList[nEITIndex].fFreeCAMode,
-								 pSortList[nEITIndex].nRunningStatus);					
-					}
-					break;
-				case EIT_FORMAT_XMLTV:
-					{
-						char szEventName[128];
-						char szEventDescription[4096];
-						char szEventStart[128] = {0};
-						char szEventEnd[128] = {0};
-
-						DWORD64 dwStartTime, dwDuration, dwEndTime;
-						SYSTEMTIME stEndTime;
-						SYSTEMTIME stLocal;
-
-						SystemTimeToTzSpecificLocalTime(NULL, &pSortList[nEITIndex].stStartTime, &stLocal);
-
-						wsprintf(szEventStart, "%04d%02d%02d%02d%02d%02d",
-								 stLocal.wYear, stLocal.wMonth, stLocal.wDay,
-								 stLocal.wHour, stLocal.wMinute, stLocal.wSecond);
-						SystemTimeToFileTime(&stLocal, (FILETIME *)&dwStartTime);
-						dwDuration = (DWORD64)10000000 * (DWORD64)pSortList[nEITIndex].stRunTime.wHour * (DWORD64)60 * (DWORD64)60
-			                       + (DWORD64)10000000 * (DWORD64)pSortList[nEITIndex].stRunTime.wMinute * (DWORD64)60
-								   + (DWORD64)10000000 * (DWORD64)pSortList[nEITIndex].stRunTime.wSecond;
-						dwEndTime = dwStartTime + dwDuration;
-						FileTimeToSystemTime((FILETIME *)&dwEndTime, &stEndTime);
-						wsprintf(szEventEnd, "%04d%02d%02d%02d%02d%02d",
-								 stEndTime.wYear, stEndTime.wMonth, stEndTime.wDay,
-								 stEndTime.wHour, stEndTime.wMinute, stEndTime.wSecond);
-
-						lstrcpy(szEventName, pSortList[nEITIndex].szEventName);
-						EscapeReplaceXML(szEventName);
-						if (!lstrlen(szEventName))
-							lstrcpy(szEventName, " ");
-						szEventDescription[0] = '\0';
-						if (pSortList[nEITIndex].szShortEventDescription != NULL)
-							lstrcat(szEventDescription, pSortList[nEITIndex].szShortEventDescription);
-						if (pSortList[nEITIndex].szLongEventDescription != NULL)
-							lstrcat(szEventDescription, pSortList[nEITIndex].szLongEventDescription);
-						EscapeReplaceXML(szEventDescription);
-						if (!lstrlen(szEventDescription))
-							lstrcpy(szEventDescription, " ");
-
-						wsprintf(szTemp,
-							     "<programme start=\"%s\" stop=\"%s\" channel=\"%d-%s\">\r\n"
-								 " <title>%s</title>\r\n"
-								 " <desc>%s|%s</desc>\r\n"
-								 "</programme>",
-								 szEventStart, szEventEnd, nChannelNumber, szShortName,
-								 szEventName,
-								 szEventDescription,
-								 szSignalInfo);
+								 pSortList[nEITIndex].nRunningStatus,
+								 szRatingXML);
+						szTemp[sizeof(szTemp) - 1] = '\0';
+						lstrcat(v->szSIFormatBuffer, szTemp);
+						if (szShortText[0])
+						{
+							_snprintf(szTemp, sizeof(szTemp) - 1, "     <SHORT-DESCRIPTION>%s</SHORT-DESCRIPTION>\r\n", szShortText);
+							szTemp[sizeof(szTemp) - 1] = '\0';
+							lstrcat(v->szSIFormatBuffer, szTemp);
+						}
+						szTemp[0] = '\0';		// this is added below
+						if (szLongText[0])
+							_snprintf(szTemp, sizeof(szTemp) - 1, "     <LONG-DESCRIPTION>%s</LONG-DESCRIPTION>\r\n", szLongText);
+						szTemp[sizeof(szTemp) - 1] = '\0';
+						LocalFree(szRatingXML);
+						LocalFree(szEventName);
+						LocalFree(szShortText);
+						LocalFree(szLongText);					
 					}
 					break;
 				}
@@ -5551,11 +5496,24 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 							lstrcat(szTemp2, "Dish Short Event ");
 						if (pSortList[nEITIndex].nFlags & EIT_FLAG_COMPRESSED_LONG_EVENT)
 							lstrcat(szTemp2, "Dish Extended Event ");
+						if (pSortList[nEITIndex].nFlags & EIT_FLAG_MHW2_SUMMARY)
+							lstrcat(szTemp2, "Media Highway 2 Summary ");
 						lstrcat(szTemp2, "\r\n");
 						lstrcat(szTemp, szTemp2);
 					}
 				}
 				lstrcat(v->szSIFormatBuffer, szTemp);
+#ifndef LITE
+				if (pSortList[nEITIndex].nCategory)
+				{
+					char * szCategory = EPG_TextToXML(MHW2_GetCategory(pSortList[nEITIndex].nCategory), 0, FALSE);
+
+					sprintf(szTemp, nEITFormat == EIT_FORMAT_XML ? "     <CATEGORY>%s</CATEGORY>\r\n" : "Category: %s\r\n",
+						    nEITFormat == EIT_FORMAT_XML ? szCategory : MHW2_GetCategory(pSortList[nEITIndex].nCategory));
+					lstrcat(v->szSIFormatBuffer, szTemp);
+					LocalFree(szCategory);
+				}
+#endif LITE
 
 				{
 					for (i = 0; i < MAX_EIT_EXTRA_DESCRIPTORS; i++)
@@ -5578,8 +5536,6 @@ char * FormatEITEntry(int nChannelNumber, int nEITFormat, BOOL fIncludeHTMLTags)
 								lstrcat(v->szSIFormatBuffer, szTemp);
 								DecodeMPEG2Descriptor(pSortList[nEITIndex].pExtraDescriptors[i], FALSE);
 							}
-							break;
-						case EIT_FORMAT_XMLTV:
 							break;
 						}
 					}
@@ -6315,7 +6271,7 @@ char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode)
 	{
 		int nLCN = GetLogicalChannelNumber(v->pat.pmt[nPMTIndex].nProgramNumber);
 		int i;
-		char szTemp[200];
+		char szTemp[1024];
 		char szLogicalChannelNumber[64] = {0};
 
 		if (nLCN != 0)
@@ -6329,7 +6285,7 @@ char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode)
 				 v->pat.pmt[nPMTIndex].nVersionNumber);
 		if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 		{
-			wsprintf(szTemp, "Service name: %s\r\n", v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+			wsprintf(szTemp, "Service name: %s\r\n", Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 			lstrcat(v->szSIFormatBuffer, szTemp);
 		}
 		if (nLCN & 0xffff0000)
@@ -6390,6 +6346,15 @@ void FormatAACAudioParse(PPARSEDAACAUDIO pAAC, char * szOutput)
 	char * szSBR = szUnknown;
 	char * szObjectType = szUnknown;
 	char * szHeaderType = szUnknown;
+
+	if (pAAC->stream_header != AAC_STREAM_HEADER_NONE)
+	{
+		wsprintf(szOutput, "AAC: Type %s Sampling Frequency: %d Hz\r\nAAC: Profile: %s Channels: %s\r\n",
+				 GetAACHeaderType(pAAC), pAAC->stream_samplerate, GetAACHeaderProfile(pAAC), GetAACChannelConfiguration(pAAC->stream_channels));
+		szOutput += lstrlen(szOutput);
+	}
+	if (pAAC->channels == 0)
+		return;		// the audio hasn't been decoded
 
 	switch(pAAC->sbr)
 	{
@@ -6456,11 +6421,63 @@ void FormatAACAudioParse(PPARSEDAACAUDIO pAAC, char * szOutput)
 			 pAAC->num_front_channels, pAAC->num_side_channels, pAAC->num_back_channels, pAAC->num_lfe_channels);
 }
 
+void GetAFDFormat(DWORD dwAFD, char * szFormat);
+
+static void AppendAFDDescription(int nPMTIndex, int nESIndex, char * szOutput)
+{
+	if (v->pat.pmt[nPMTIndex].es[nESIndex].nTeletextServices & VBI_SERVICE_AFD)
+	{
+		char szAFDFormat[128] = {0};
+
+		GetAFDFormat(v->pat.pmt[nPMTIndex].es[nESIndex].dwAFDData, szAFDFormat);
+		wsprintf(szOutput + lstrlen(szOutput), "AFD descriptor: %s\r\n", szAFDFormat);
+	}
+}
+
 void FormatH264VideoParse(int nPMTIndex, int nESIndex, char * szOutput)
 {
 	PPARSEDH264VIDEO pH264 = (PPARSEDH264VIDEO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
 	
 	wsprintf(szOutput, "H.264 Video: Resolution %d x %d Interlaced: %d\r\n", pH264->horizontal_size_value, pH264->vertical_size_value, pH264->interlaced);
+	if (pH264->profile_idc != 0)	// zero when it only came from the decoder
+	{
+		const char * szProfile = GetH264ProfileName(pH264->profile_idc);
+
+		FormatVideoRateAndAspect(szOutput + lstrlen(szOutput), "H.264", pH264->frame_rate, pH264->aspect_ratio_idc, pH264->sar_width, pH264->sar_height);
+		if (szProfile != NULL)
+			wsprintf(szOutput + lstrlen(szOutput), "H.264 Profile: %s\r\n", szProfile);
+		else
+			wsprintf(szOutput + lstrlen(szOutput), "H.264 Profile: %d\r\n", pH264->profile_idc);
+	}
+	AppendAFDDescription(nPMTIndex, nESIndex, szOutput);
+}
+
+void FormatH265VideoParse(int nPMTIndex, int nESIndex, char * szOutput)
+{
+	PPARSEDH265VIDEO pH265 = (PPARSEDH265VIDEO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
+
+	wsprintf(szOutput, "H.265 Video: Resolution %d x %d Interlaced: %d Progressive: %d\r\n"
+					   "H.265 Video: Luma Bit Depth: %d Chroma Bit Depth: %d\r\n"
+					   "H.265 Video: Chroma Type: %s\r\n",
+			 pH265->horizontal_size_value, pH265->vertical_size_value,
+			 (pH265->interlaced_progressive >> 1) & 1, pH265->interlaced_progressive & 1,
+			 pH265->bit_depth_luma_minus8 + 8, pH265->bit_depth_chroma_minus8 + 8,
+			 GetH265ChromaFormat(pH265->chroma_format_idc));
+	FormatVideoRateAndAspect(szOutput + lstrlen(szOutput), "H.265", pH265->frame_rate, pH265->aspect_ratio_idc, pH265->sar_width, pH265->sar_height);
+	wsprintf(szOutput + lstrlen(szOutput), "H.265 Video: Color Primaries: %s\r\n"
+					   "H.265 Video: Transfer Characteristics: %s\r\n"
+					   "H.265 Video: Matrix Coefficients: %s\r\n",
+			 GetH265ColourPrimaries(pH265->colour_primaries),
+			 GetH265TransferCharacteristics(pH265->transfer_characteristics),
+			 GetH265MatrixCoefficients(pH265->matrix_coefficients));
+	AppendAFDDescription(nPMTIndex, nESIndex, szOutput);
+}
+
+void FormatEAC3Parse(PPARSEDEAC3AUDIO pEAC3, char * szOutput)
+{
+	wsprintf(szOutput, "EAC3: Channels %d%s Sampling Frequency %d Hz\r\nEAC3: Dialogue normalization -%d dB%s\r\n",
+			 pEAC3->channels, pEAC3->lfeon ? ".1" : "", pEAC3->samplerate,
+			 pEAC3->dialnorm ? pEAC3->dialnorm : 31, pEAC3->dialnorm ? "" : " (actually 0)");
 }
 
 void FormatMPEG4VideoParse(int nPMTIndex, int nESIndex, char * szOutput)
@@ -6637,7 +6654,7 @@ void FormatMPEGVideoParse(int nPMTIndex, int nESIndex, char * szOutput)
 	GetMPEG2VideoAspectRation(pMPEG->aspect_ratio_information, szAspectRatio);
 	GetMPEG2FrameRate(pMPEG->frame_rate_code, szFrameRate);
 	GetMPEG2ChromaFormat(pMPEG->chroma_format, szChromaFormat);
-	sprintf(szOutput, "MPEG Video: Bitrate %.3f Mbps Resolution %d x %d%s\r\nMPEG Video: Framerate %s fps Aspect Ratio %s Chroma Format %s\r\n",
+	sprintf(szOutput, "MPEG Video: Bitrate %.3f Mbps Resolution %d x %d%s\r\nMPEG Video: Framerate %s fps Aspect Ratio %s\r\nMPEG Video: Chroma Format %s\r\n",
 		     (double)bit_rate / 1000.0 / 1000.0,
 			 horizontal_size,
 			 vertical_size,
@@ -6966,7 +6983,8 @@ void FormatAC3Parse(PPARSEDAC3AUDIO pAC3, char * szOutput)
 #endif LITE
 }
 
-char * FormatESEntry(int nESPID)
+// A PID can be in several programs, and in one more than once: hItem is the one in the tree
+char * FormatESEntry(int nESPID, HTREEITEM hItem)
 {
 	int nPMTIndex, nESIndex;
 
@@ -6980,7 +6998,8 @@ char * FormatESEntry(int nESPID)
 		{
 			if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
 				break;
-			if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == nESPID)
+			if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == nESPID
+				&& (hItem == NULL || v->pat.pmt[nPMTIndex].es[nESIndex].hESTreeItem == hItem))
 			{
 				char szStreamTypeEnglish[64];
 				DecodeStreamType(v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType, szStreamTypeEnglish, nPMTIndex, nESIndex);
@@ -7006,7 +7025,7 @@ char * FormatESEntry(int nESPID)
 
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData != NULL)
 				{
-					char szParseDecode[256] = {0};
+					char szParseDecode[1024] = {0};
 
 					switch(v->pat.pmt[nPMTIndex].es[nESIndex].nParseType)
 					{
@@ -7027,6 +7046,12 @@ char * FormatESEntry(int nESPID)
 					case PARSE_ES_TYPE_H264_VIDEO:
 						FormatH264VideoParse(nPMTIndex, nESIndex, szParseDecode);
 						break;
+					case PARSE_ES_TYPE_H265_VIDEO:
+						FormatH265VideoParse(nPMTIndex, nESIndex, szParseDecode);
+						break;
+					case PARSE_ES_TYPE_EAC3_AUDIO:
+						FormatEAC3Parse((PPARSEDEAC3AUDIO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData, szParseDecode);
+						break;
 					case PARSE_ES_TYPE_MPEG4_VIDEO:
 						FormatMPEG4VideoParse(nPMTIndex, nESIndex, szParseDecode);
 						break;
@@ -7040,6 +7065,10 @@ char * FormatESEntry(int nESPID)
 					if (lstrlen(szParseDecode))
 						lstrcat(v->szSIFormatBuffer, szParseDecode);
 				}
+#ifndef LITE
+				if (v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x86)
+					SCTE35_FormatStream(nPMTIndex, nESPID, v->szSIFormatBuffer, sizeof(v->szSIFormatBuffer) - 64 * 1024);	// leaves room for the descriptors
+#endif LITE
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors)
 				{
 					char szTemp[128];
@@ -7076,11 +7105,11 @@ void GetTSIDName(char * szTSIDName, int nTransportStreamID)
 {
 	int i;
 
-	for (i = 0; tsid[i].nNTSCTSID != 0; i++)
+	for (i = 0; tsid[i].nTSID != 0; i++)
 	{
-		if (tsid[i].nNTSCTSID + 1 == nTransportStreamID)
+		if (tsid[i].nTSID == nTransportStreamID)
 		{
-			wsprintf(szTSIDName, "NTSC: %02d ATSC: %02d %s", tsid[i].nNTSCChannel, tsid[i].nATSCChannel, tsid[i].szLocale);
+			wsprintf(szTSIDName, "VCh: %d RFCh: %d %s", tsid[i].nVirtualChannel, tsid[i].nRFChannel, tsid[i].szStation);
 			return;
 		}
 	}
@@ -7104,11 +7133,11 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 				wsprintf(szTemp, "<A HREF=\"#nit_%d\">%s</A>", v->pChannelData[nChannelNumber]->nTransportStreamID, szQuickNIT);
 				lstrcpy(szQuickNIT, szTemp);
 			}
-			wsprintf(v->szSIFormatBuffer, "<A NAME=\"sdt_%d\"></A>SDT Channel %d\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\nOriginal Network ID: %d (0x%04x)\r\n",
+			sprintf(v->szSIFormatBuffer, "<A NAME=\"sdt_%d\"></A>SDT Channel %d\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\nOriginal Network ID: %d (0x%04x)\r\n",
 					 v->pChannelData[nChannelNumber]->nChannelNumber,
 					 v->pChannelData[nChannelNumber]->nChannelNumber,
-					 v->pChannelData[nChannelNumber]->szShortName,
-					 v->pChannelData[nChannelNumber]->szLongName,
+					 Text_ShortName(nChannelNumber),
+					 Text_LongName(nChannelNumber),
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 szQuickNIT,
@@ -7122,10 +7151,10 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 
 			FormatATSCModulationMode(szModulationMode, v->pChannelData[nChannelNumber]->nModulationMode);
 			GetTSIDName(szTSIDName, v->pChannelData[nChannelNumber]->nTransportStreamID);
-			wsprintf(v->szSIFormatBuffer, "<A NAME=\"sdt_%d\"></A>Channel %d\r\nService Name: %s\r\nTSID: %d (0x%04x) %s\r\nChannel Number: %d.%d\r\nCarrier Frequency: %d\r\nModulation Mode: %s\r\nSource ID: %d\r\n",
+			sprintf(v->szSIFormatBuffer, "<A NAME=\"sdt_%d\"></A>Channel %d\r\nService Name: %s\r\nTSID: %d (0x%04x) %s\r\nChannel Number: %d.%d\r\nCarrier Frequency: %d\r\nModulation Mode: %s\r\nSource ID: %d\r\n",
 					 v->pChannelData[nChannelNumber]->nChannelNumber,
 					 v->pChannelData[nChannelNumber]->nChannelNumber,
-					 v->pChannelData[nChannelNumber]->szShortName,
+					 Text_ShortName(nChannelNumber),
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 szTSIDName,
@@ -7154,12 +7183,12 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 				lstrcpy(szFromTableDescription, "current mux");
 			else
 				lstrcpy(szFromTableDescription, "another mux");
-			wsprintf(v->szSIFormatBuffer, "Channel %s\r\nOn Table_ID: 0x%02x (%s)\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\n",
+			sprintf(v->szSIFormatBuffer, "Channel %s\r\nOn Table_ID: 0x%02x (%s)\r\nService Name: %s\r\nProvider Name: %s\r\nTransport Stream ID: %d (0x%04x) %s\r\n\r\n",
 					 szChannelString,
 					 v->pChannelData[nChannelNumber]->nFromTable,
 					 szFromTableDescription,
-					 v->pChannelData[nChannelNumber]->szShortName,
-					 v->pChannelData[nChannelNumber]->szLongName,
+					 Text_ShortName(nChannelNumber),
+					 Text_LongName(nChannelNumber),
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 szQuickNIT);
@@ -7171,9 +7200,9 @@ char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode)
 
 			FormatATSCModulationMode(szModulationMode, v->pChannelData[nChannelNumber]->nModulationMode);
 			GetTSIDName(szTSIDName, v->pChannelData[nChannelNumber]->nTransportStreamID);
-			wsprintf(v->szSIFormatBuffer, "Channel %d\r\nService Name: %s\r\nTSID: %d (0x%04x) %s\r\nChannel Number: %d.%d\r\nCarrier Frequency: %d\r\nModulation Mode: %s\r\nSource ID: %d\r\n",
+			sprintf(v->szSIFormatBuffer, "Channel %d\r\nService Name: %s\r\nTSID: %d (0x%04x) %s\r\nChannel Number: %d.%d\r\nCarrier Frequency: %d\r\nModulation Mode: %s\r\nSource ID: %d\r\n",
 					 v->pChannelData[nChannelNumber]->nChannelNumber,
-					 v->pChannelData[nChannelNumber]->szShortName,
+					 Text_ShortName(nChannelNumber),
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 v->pChannelData[nChannelNumber]->nTransportStreamID,
 					 szTSIDName,
@@ -7226,13 +7255,39 @@ char * FormatPAT(BOOL fIncludeHTMLTags, int nExportSITables)
 {
 	int i;
 	//int nNITIndex;
-	char szTemp[256] = {0};
+	char szTemp[1024] = {0};
 
 	wsprintf(v->szSIFormatBuffer, "PAT Version Number: %d\r\nTransport Stream ID: %d (0x%04x)\r\n",
 			 v->pat.nVersionNumber,
 		     v->pat.nTransportStreamID,
 			 v->pat.nTransportStreamID);
 
+#ifndef LITE
+	if (v->t2mi.nPID)
+	{
+		int nPLP, nCount = 0;
+
+		wsprintf(szTemp, "DVB T2-MI Mode from PID %s PLP %d Packets lost: %d\r\n",
+				 FormatTooltipPID(v->t2mi.nPID), v->t2mi.nPLP, v->t2mi.nPacketsLost);
+		lstrcat(v->szSIFormatBuffer, szTemp);
+		for (nPLP = 0; nPLP < 256; nPLP++)
+			nCount += v->t2mi.bPLPSeen[nPLP];
+		if (nCount > 1)
+		{
+			lstrcat(v->szSIFormatBuffer, "PLPs in this T2-MI stream:");
+			for (nPLP = 0; nPLP < 256; nPLP++)
+			{
+				if (v->t2mi.bPLPSeen[nPLP])
+				{
+					wsprintf(szTemp, " %d", nPLP);
+					lstrcat(v->szSIFormatBuffer, szTemp);
+				}
+			}
+			lstrcat(v->szSIFormatBuffer, "\r\n");
+		}
+		szTemp[0] = '\0';
+	}
+#endif LITE
 	if (QuickFormatNIT(szTemp, v->pat.nTransportStreamID, TRUE) == TRUE)
 		lstrcat(v->szSIFormatBuffer, szTemp);
 
@@ -7272,7 +7327,7 @@ char * FormatPAT(BOOL fIncludeHTMLTags, int nExportSITables)
 				wsprintf(szTemp, "PMT PID %d (0x%04x) - Network ", v->pat.pmt[i].nPMTPID, v->pat.pmt[i].nPMTPID);
 		}
 		if (v->pChannelData[v->pat.pmt[i].nProgramNumber] != NULL)
-			lstrcat(szTemp, v->pChannelData[v->pat.pmt[i].nProgramNumber]->szShortName);
+			lstrcat(szTemp, Text_ShortName(v->pat.pmt[i].nProgramNumber));
 		if (fIncludeHTMLTags && v->pat.pmt[i].nProgramNumber && (nExportSITables & 0x20) && v->pEvents[v->pat.pmt[i].nProgramNumber] != NULL)
 		{
 			char szTemp2[128];

@@ -557,7 +557,7 @@ BOOL CALLBACK GPSSignalExportDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM
 									   CLIP_DEFAULT_PRECIS,
 									   ANTIALIASED_QUALITY,
 									   FF_DONTCARE | VARIABLE_PITCH,
-									   "Arial");						
+									   "Arial Unicode MS");						
 			ReleaseDC(hDlg, hDC);
 
 			SetFocus(GetDlgItem(hDlg, IDOK));

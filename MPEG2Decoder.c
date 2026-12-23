@@ -35,6 +35,23 @@ void save_ppm(int width, int height, uint8_t * buf, int num, char * szDebugName)
 #endif _DEBUG
 
 #define SIZE_TO_LIBMPEG2 4096
+// How the picture is to be shown (see GetNewThumbnailSize): from the AFD or the WSS signal, otherwise from the
+// aspect ratio in the sequence header, which libmpeg2 has already turned into the shape of the pixels
+static int GetActiveFormat(const mpeg2_sequence_t * pSequence, int nPMTIndex, int nESIndex)
+{
+	int nServices = v->pat.pmt[nPMTIndex].es[nESIndex].nTeletextServices;
+	BOOL fWide = pSequence->pixel_width != pSequence->pixel_height
+		&& (__int64)pSequence->pixel_width * pSequence->display_width * 9 == (__int64)pSequence->pixel_height * pSequence->display_height * 16;
+
+	if (nServices & VBI_SERVICE_AFD)
+	{
+		int nFormat = v->pat.pmt[nPMTIndex].es[nESIndex].dwAFDData;
+
+		return nFormat == 8 && fWide ? 10 : nFormat;
+	}
+	return (nServices & VBI_SERVICE_WSS_169) || fWide ? 10 : -1;
+}
+
 DWORD WINAPI MPEG2DecoderThread(LPVOID lpv)
 {
 	PESPARSERINFO esparserinfo = (PESPARSERINFO)lpv;
@@ -165,7 +182,8 @@ DWORD WINAPI MPEG2DecoderThread(LPVOID lpv)
 							int nDestHeight, nDestWidth;
 							int nSourceHeight = info->sequence->height;
 
-							GetNewThumbnailSize(&nSourceHeight, &nDestHeight, &nDestWidth);
+							GetNewThumbnailSize(&nSourceHeight, info->sequence->width, &nDestHeight, &nDestWidth,
+								                GetActiveFormat(info->sequence, v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]));
 							GenerateSizedThumbnail(info->display_fbuf->buf[0], nDestWidth, nDestHeight, info->sequence->width, nSourceHeight,
 								                   v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
 

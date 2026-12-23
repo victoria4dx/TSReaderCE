@@ -24,6 +24,10 @@ typedef struct _tagH264Decode
 
 typedef int (* td_H264) (HANDLE hInPipe, PH264DECODE hd);
 
+static void IgnoreUserData(BYTE * pData, int user_data_len, int nESParsePMTIndex, int nESParseESIndex, int nES)
+{
+}
+
 //DWORD WINAPI H264DecoderThread_DEBUG(LPVOID lpv)
 DWORD WINAPI H264DecoderThread(LPVOID lpv)
 {
@@ -31,6 +35,7 @@ DWORD WINAPI H264DecoderThread(LPVOID lpv)
 	H264DECODE hd = {0};
 	HMODULE hDLL;
 	int (* H264) (HANDLE hInPipe, PH264DECODE hd);
+	int nPictureSize = 1920 * 1088;
 
 	{
 		char szTemp[128];
@@ -46,11 +51,17 @@ DWORD WINAPI H264DecoderThread(LPVOID lpv)
 	}
 	H264 = (td_H264)GetProcAddress(hDLL, "ForVid");
 
-	hd.pY = LocalAlloc(LMEM_FIXED, 1920 * 1088);
-	hd.pU = LocalAlloc(LMEM_FIXED, (1920 * 1088) / 2);
-	hd.pV = LocalAlloc(LMEM_FIXED, (1920 * 1088) / 2);
+	// The DLL copies the whole picture without knowing the size of these buffers
+	{
+		PPARSEDH264VIDEO pH264 = (PPARSEDH264VIDEO)v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData;
+		if (pH264 != NULL)
+			nPictureSize = max(nPictureSize, (pH264->horizontal_size_value + 64) * (pH264->vertical_size_value + 64));
+	}
+	hd.pY = LocalAlloc(LMEM_FIXED, nPictureSize);
+	hd.pU = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
+	hd.pV = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
 	hd.hWndST = v->hWndST;
-	hd.UserFunction = QuickParseUserData;
+	hd.UserFunction = IgnoreUserData;	// DecodeH264Video() has already looked at it
 	hd.maximum_pictures = v->nMaximumH264Pictures;
 	
 	EnterCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
@@ -73,7 +84,7 @@ DWORD WINAPI H264DecoderThread(LPVOID lpv)
 		int nSourceHeight = hd.y;
 
 		YUVtoRGB(pImage, hd.pY, hd.pU, hd.pV, hd.x, hd.y); 
-		GetNewThumbnailSize(&nSourceHeight, &nDestHeight, &nDestWidth);
+		GetNewThumbnailSize(&nSourceHeight, hd.x, &nDestHeight, &nDestWidth, -1);
 		GenerateSizedThumbnail(pImage, nDestWidth, nDestHeight, hd.x, nSourceHeight,
 			                   v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
 

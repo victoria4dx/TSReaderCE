@@ -15,6 +15,8 @@ void IPDVBModeOff(HWND hDlg);
 
 Extern_IPData ipdata[5];
 Extern_Descriptor_Decode DescriptorDecode[5];
+static Extern_PID_Click PIDClick[5];
+static Extern_Source_Restart SourceRestart[5];
 
 CRITICAL_SECTION csDecrypt;
 BYTE * pKeys;
@@ -128,7 +130,7 @@ void MD__Unload_External_Dll(int Nummer)
 			Sleep(100);
 
 			DestroyMenu(Ext_Dll[Nummer].Extern_Menu);
-			FreeLibrary(Ext_Dll[Nummer].Externe_DLL);
+			// Not unloaded: a thread of the plugin may still run, and it would crash. TSReader is about to exit, or the plugin was only tried
 			Ext_Dll[Nummer].Externe_DLL=NULL;
 			
 			wsprintf(szTemp,"MDAPI DLL %s unloaded",Ext_Dll[Nummer].Name);
@@ -154,6 +156,9 @@ void MD__Unload_External_Dll(int Nummer)
 			Ext_Dll[Nummer].Name[0]=0x00;
 			Ext_Dll[Nummer].HotKey=0x00;
 			ipdata[Nummer] = NULL;
+			DescriptorDecode[Nummer] = NULL;
+			PIDClick[Nummer] = NULL;
+			SourceRestart[Nummer] = NULL;
 			Ext_Dll[Nummer].Extern_Src_Restart_Function = NULL;
 		}
 	}
@@ -223,6 +228,8 @@ int MD__Load_External_Dll(HINSTANCE hInstance)
 				Ext_Dll[External_Dll_Count].Extern_Src_Restart_Function =(Extern_Src_Restart)GetProcAddress(Ext_Dll[External_Dll_Count].Externe_DLL,"Src_Restart");
 				ipdata[External_Dll_Count] = (Extern_IPData)GetProcAddress(Ext_Dll[External_Dll_Count].Externe_DLL,"On_IP_Data_Receive");
 				DescriptorDecode[External_Dll_Count] = (Extern_Descriptor_Decode)GetProcAddress(Ext_Dll[External_Dll_Count].Externe_DLL,"On_Descriptor_Decode");
+				PIDClick[External_Dll_Count] = (Extern_PID_Click)GetProcAddress(Ext_Dll[External_Dll_Count].Externe_DLL,"On_PID_Click");
+				SourceRestart[External_Dll_Count] = (Extern_Source_Restart)GetProcAddress(Ext_Dll[External_Dll_Count].Externe_DLL,"On_Source_Restart");
 
 				wsprintf(szTemp,"MDAPI DLL %s loaded",Ext_Dll[External_Dll_Count].Name);
 				Write_Log(szTemp);
@@ -249,7 +256,15 @@ int MD__Load_External_Dll(HINSTANCE hInstance)
 				if (Ext_Dll[External_Dll_Count].Extern_Init)
 					External_Dll_Count++;
 				else
+				{
+					// None of its functions may be called any more
 					FreeLibrary(Ext_Dll[External_Dll_Count].Externe_DLL);
+					memset(&Ext_Dll[External_Dll_Count], 0, sizeof(Ext_Dll[External_Dll_Count]));
+					ipdata[External_Dll_Count] = NULL;
+					DescriptorDecode[External_Dll_Count] = NULL;
+					PIDClick[External_Dll_Count] = NULL;
+					SourceRestart[External_Dll_Count] = NULL;
+				}
 			}
 			/*else
 			{
@@ -1006,6 +1021,36 @@ void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength)
 
 		LocalFree(pClusters);
 		LocalFree(pKeys);
+	}
+}
+
+// These are for plug-ins that were made for TSReader 2.8.57
+void MD__SourceRestart()
+{
+	int i;
+
+	for (i = 0; i < 5; i++)
+	{
+		if (SourceRestart[i] != NULL)
+			SourceRestart[i]();
+	}
+}
+
+void MD__PIDClick(int nPID)
+{
+	int i, n;
+
+	for (i = 0; i < 5; i++)
+	{
+		if (PIDClick[i] == NULL)
+			continue;
+		if (nPID != -1)
+			PIDClick[i](nPID);
+		else
+		{
+			for (n = 0; n < MAX_ESLIST_ENTRIES && v->nHighlightPIDs[n] != -1; n++)
+				PIDClick[i](v->nHighlightPIDs[n]);
+		}
 	}
 }
 

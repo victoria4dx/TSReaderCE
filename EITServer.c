@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <limits.h>
 #include "TSReader.h"
+#include "charset_257.h"
 
 extern PVARIABLES v;
 
@@ -114,14 +115,14 @@ DWORD WINAPI EITServerThread(LPVOID pvarg)
 			|| (memcmp(&pCurrent->stStartTime, &stPrior, sizeof(SYSTEMTIME)) != 0) )
 		{
 			memcpy(&stPrior, &pCurrent->stStartTime, sizeof(SYSTEMTIME));
-			SendRemoteEPGData(nConnectionNumber, v->pChannelData[v->EITConnection[nConnectionNumber].nChannel]->szShortName);
+			SendRemoteEPGData(nConnectionNumber, Text_ShortNameANSI(v->EITConnection[nConnectionNumber].nChannel));
 			SendRemoteEPGData(nConnectionNumber, "\r\n");
 			
-			if (SendRemoteEPGData(nConnectionNumber, pCurrent->szEventName) == FALSE)
+			if (SendRemoteEPGData(nConnectionNumber, Text_ANSI(pCurrent->szEventName, pCurrent->nNameCharSet)) == FALSE)
 				break; 
 			if (SendRemoteEPGData(nConnectionNumber, "\r\n") == FALSE)
 				break; 
-			if (SendRemoteEPGData(nConnectionNumber, pCurrent->szShortEventDescription) == FALSE)
+			if (SendRemoteEPGData(nConnectionNumber, pCurrent->szShortEventDescription == NULL ? "" : Text_ANSI(pCurrent->szShortEventDescription, pCurrent->nShortCharSet)) == FALSE)
 				break; 
 			if (SendRemoteEPGData(nConnectionNumber, "\r\n") == FALSE)
 				break; 

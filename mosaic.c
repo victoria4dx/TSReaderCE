@@ -50,6 +50,9 @@ void GetThumbnailMaxWidthAndHeight(int * nMaxWidth, int * nMaxHeight)
 			case 0x02:	// MPEG-2
 			case 0x10:	// MPEG-4
 			case 0x1b:	// H264
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 			case 0x80:	// DCII
 			case 0xea:	// VC1
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)
@@ -84,6 +87,9 @@ int GetVideoThumbnailCount()
 			case 0x02:	// MPEG-2
 			case 0x10:	// MPEG-4
 			case 0x1b:	// H264
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 			case 0x80:	// DCII
 			case 0xea:	// VC1
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)
@@ -159,6 +165,9 @@ void PaintVideoMosaic(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			case 0x02:	// MPEG-2
 			case 0x10:	// MPEG-4
 			case 0x1b:	// H264
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 			case 0x80:	// DCII
 			case 0xea:	// VC1
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)

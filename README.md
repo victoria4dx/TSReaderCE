@@ -1,6 +1,6 @@
-# TSReaderPro - MPEG Transport Stream Analyzer
+# TSReader CE - MPEG Transport Stream Analyzer
 
-**Version 2.8.53h-memorial**
+**Version 2.8.58**
 
 TSReader is a Windows application for analysing MPEG Transport Streams.
 Originally developed circa 2004-2008 with Visual C++ 6.0 by Rod Hewitt
@@ -10,7 +10,8 @@ Visual Studio (2022 / 2026) using CMake.
 > **In memory of Rod Hewitt KG6TTD (G6TTD)** — passed away March 2025.
 > This project continues his work under a memorial build. The running
 > application shows a splash screen at startup with memorial text and
-> a link to donate via PayPal to help cover hosting costs.
+> a link to donate via PayPal to help cover hosting costs. It can be turned
+> off with the check box in it or with *Settings > Show memorial at startup*.
 
 The codebase originally shipped in three editions (Lite, Standard, Pro).
 This modernisation project focuses exclusively on the **Pro edition** —
@@ -103,6 +104,23 @@ tune-dialog changes in place.
 
 ## Recent Changes
 
+- **Renamed to TSReader CE, version `2.8.58`** (`FILEVERSION` 2,8,58,0).
+  The program file, the registry key (`HKCU\Software\TSReaderPro`) and the
+  default folder keep their names, so settings, shortcuts and scheduled
+  recordings go on working.
+- **The memorial splash can be turned off**: check box in the splash, and
+  *Settings > Show memorial at startup*. The setting is
+  `HideMemorialSplash` in `HKCU\Software\TSReaderPro` and counts for all
+  profiles.
+- **Modern Windows controls**: the manifest is embedded in the program.
+  The toolbar of the profile browser (`-L`) is there again.
+- **Features of TSReader 2.8.57** that the public source didn't have; see
+  `re/FEATURE_GAP_2.8.57.md`.
+- **Tested with real satellite tuners** (StreamReader and TBS modules) and fixed
+  on the way: TBS tuners no longer report "Failed to lock signal" although data
+  arrives; no continuity errors at the start any more; the control server command
+  `TUNE` no longer crashes or hangs, and answers
+  `699 Source is still being tuned` when the first tuning takes longer than 60 s.
 - **Version bumped** to `2.8.53h-memorial` (`FILEVERSION` 2,8,53,6).
   `TSReader_SourceHelper.dll` is now built from the in-repo source as
   a first-class CMake target, with 14 stub functions filling in the
@@ -202,6 +220,8 @@ TSReader/
 **No source plugins** — Ensure the `Sources\` subfolder with plugin DLLs is in the same directory as the executable.
 
 **Splash photo not showing** — Ensure `rod_splash.png` is in the install directory (next to `TSReaderPro.exe`). The splash falls back to text-only if the image cannot be loaded.
+
+**Where it crashed** — A crash of the main loop writes the module, the address and the callers to the debug output (visible with DebugView). Look the offsets up in `build\Release\TSReaderPro.map`.
 
 **Clean rebuild:**
 

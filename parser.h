@@ -9,6 +9,7 @@ BOOL ParsePMTPacket(BYTE * pSectionPointer, int nPacketLength, int nCurrentProgr
 void ParseIPPacket(BYTE * pSectionPointer, int nPacketLength, int nPID, int nBufferNumber);
 BOOL ParsePATPacket(BYTE * pSectionPointer, int nPacketLength);
 BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength);
+void ParseSCTE65Packet(BYTE * pSectionPointer, int nPacketLength);
 BOOL ParseCATPacket(BYTE * pSectionPointer, int nPacketLength);
 void ParseDCIINetworkPacket(BYTE * pSectionPointer, int nPacketLength);
 void ParseDVBRSTPacket(BYTE * pSectionPointer, int nPacketLength);

@@ -7,6 +7,12 @@
 #include "bcdmux.h"
 #include "resource.h"
 #include "reed-solomon.h"
+#include "util.h"
+#include "charset_257.h"
+#include "switches_257.h"
+#include "forwarder_257.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -17,11 +23,16 @@ DWORD dwMulticastAddress;
 DWORD dwMulticastAddressMask; 
 
 // Forward declarations
-void BuildOutputPAT(BYTE * pat, int nPMTIndex);
+int BuildTSSection(BYTE * pInput, int nInputLength, BYTE * pOutput, int nMaxOutput, int nPID);
+BOOL myGetSaveFileName(OPENFILENAME * pofn);
 
 // Declarations
-#define MAX_FORWARD_PID_STREAMS 32
-#define MAX_FORWARD_PACKET_SIZE 188 * 7
+#define MAX_FORWARD_PID_STREAMS 64
+#define PACKETS_IN_BLOCK 7
+#define MAX_FORWARD_PACKET_SIZE (188 * PACKETS_IN_BLOCK)
+#define ENCAPSULATION_UDP 0
+#define ENCAPSULATION_RTP 1
+#define ENCAPSULATION_RTP_2022_4 2
 #define MAX_FORWARDER_SOCKETS 8
  
 // Internal structs
@@ -29,8 +40,9 @@ typedef struct _tagForwarderProgram
 {
 	BOOL fEnabled;
 	
-	int nPort;
 	int nOutputByteCounter;
+	int nErrors;
+	int nPMTPackets, nPMTContinuity;
 	int nSAPMessageLength;
 
 	double dAllBytesWritten;
@@ -38,12 +50,12 @@ typedef struct _tagForwarderProgram
 	char szDestination[MAX_PATH];
 
 	BYTE pat[188];
+	BYTE pmt[188 * 8];
 	BYTE bOutputBuffer[MAX_FORWARD_PACKET_SIZE];
 	BYTE bSAPMessage[1024];
 
 	SOCKET sock[MAX_FORWARDER_SOCKETS];
 	struct sockaddr_in server[MAX_FORWARDER_SOCKETS];
-	struct sockaddr_in client;
 
 } FORWARDERPROGRAM, *PFORWARDERPROGRAM;
 
@@ -52,14 +64,20 @@ typedef struct _tagForwarder
 	BOOL fSAPEnabled;
 	BOOL fMuxEnabled;
 	BOOL fMuxDropNULLs;
+	BOOL fDropPIDList, fNULLPIDList;
 	BOOL fThreadTerminated;
 	BOOL fIncludeCATables;
 
 	int nListSelectedProgram;
 	int nListSelectedPMT;
 	int nPipeBytes;
-	int nMuxPort;
 	int nMulticastTTL;
+	int nEncapsulation;
+	int nPositions;
+	DWORD dwPosition[PACKETS_IN_BLOCK];
+	DWORD dwStreamPackets;
+	DWORD dwRTPSource;
+	WORD wRTPSequence;
 
 	HWND hWndStatus;
 	HFONT hSmallTextFont;
@@ -69,10 +87,10 @@ typedef struct _tagForwarder
 	HPEN hGreenPen;
 
 	CRITICAL_SECTION csPipeBytes;
+	CRITICAL_SECTION csPrograms;		// the thread and the control server
 
 	SOCKET SAPsock;
 	struct sockaddr_in SAPserver;
-	struct sockaddr_in SAPclient;
 
 	char szInterfaceAddress[MAX_PATH];
 	char szSAPGroupName[MAX_PATH];
@@ -85,14 +103,27 @@ typedef struct _tagForwarder
 
 PFORWARDER forwarder;
 
-void LoadForwarderSettings()
+static CRITICAL_SECTION csForwarder;	// the forwarder isn't freed while the control server uses it
+static CRITICAL_SECTION csForwardData;	// data isn't written while a forwarder stops
+
+static void InitializeForwarderLocks()
 {
+	static LONG lState;
+
+	if (InterlockedCompareExchange(&lState, 1, 0) == 0)
+	{
+		InitializeCriticalSection(&csForwarder);
+		InitializeCriticalSection(&csForwardData);
+		InterlockedExchange(&lState, 2);
+	}
+	while (lState != 2)
+		Sleep(1);
+}
+
+HKEY Forwarder_OpenKey(BOOL * fNew)
+{
+	HKEY hKey;
 	DWORD dwDisposition;
-	DWORD dwDataSize;
-	DWORD dwType;
-	LONG lKey;
-	HKEY hkMainReg;
-	char szTemp[128] = {0};
 	char szKeyName[MAX_PATH];
 
 	lstrcpy(szKeyName, gszKeyName);
@@ -102,21 +133,25 @@ void LoadForwarderSettings()
 		lstrcat(szKeyName, v->szProfileName);
 	}
 	lstrcat(szKeyName, "\\Forwarder");
+	if (RegCreateKeyEx(v->hRegistryRoot, szKeyName, 0, gszAppName, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, &dwDisposition) != ERROR_SUCCESS)
+		return NULL;
+	if (fNew != NULL)
+		*fNew = dwDisposition == REG_CREATED_NEW_KEY;
+	return hKey;
+}
 
-	lKey = RegCreateKeyEx(v->hRegistryRoot,
-		                  szKeyName,
-						  0,
-						  gszAppName,
-					      REG_OPTION_NON_VOLATILE,
-						  KEY_ALL_ACCESS,
-						  NULL,
-						  &hkMainReg,
-						  &dwDisposition);
-	if (lKey == ERROR_SUCCESS)
+void LoadForwarderSettings()
+{
+	DWORD dwDataSize;
+	DWORD dwType;
+	BOOL fNew;
+	HKEY hkMainReg = Forwarder_OpenKey(&fNew);
+
+	if (hkMainReg != NULL)
 	{
 		int nPMTIndex;
 
-		if (dwDisposition != REG_CREATED_NEW_KEY)
+		if (!fNew)
 		{
 			// Load channel settings
 			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
@@ -154,6 +189,12 @@ void LoadForwarderSettings()
 			RegQueryValueEx(hkMainReg, "MuxDropNULLs", NULL, &dwType, (BYTE *)&forwarder->fMuxDropNULLs, &dwDataSize);		
 			dwDataSize = sizeof(forwarder->nMulticastTTL);
 			RegQueryValueEx(hkMainReg, "MulticastTTL", NULL, &dwType, (BYTE *)&forwarder->nMulticastTTL, &dwDataSize);		
+			dwDataSize = sizeof(forwarder->nEncapsulation);
+			RegQueryValueEx(hkMainReg, "MuxEncapsulation", NULL, &dwType, (BYTE *)&forwarder->nEncapsulation, &dwDataSize);
+			dwDataSize = sizeof(forwarder->fDropPIDList);
+			RegQueryValueEx(hkMainReg, "DropPIDList", NULL, &dwType, (BYTE *)&forwarder->fDropPIDList, &dwDataSize);
+			dwDataSize = sizeof(forwarder->fNULLPIDList);
+			RegQueryValueEx(hkMainReg, "NULLPIDList", NULL, &dwType, (BYTE *)&forwarder->fNULLPIDList, &dwDataSize);
 		}
 		else
 		{
@@ -164,7 +205,6 @@ void LoadForwarderSettings()
 					break;
 				if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
 				{
-					forwarder->fp[nPMTIndex]->fEnabled = TRUE;
 					forwarder->fp[nPMTIndex]->fEnabled = FALSE;
 					wsprintf(forwarder->fp[nPMTIndex]->szDestination, "224.0.0.%d:1234", nPMTIndex);
 				}
@@ -176,29 +216,10 @@ void LoadForwarderSettings()
 
 void SaveForwarderSettings()
 {
-	LONG lKey;
 	HKEY hkMainReg;
-	DWORD dwDisposition;
-	char szKeyName[MAX_PATH];
 
-	lstrcpy(szKeyName, gszKeyName);
-	if (lstrlen(v->szProfileName))
-	{
-		lstrcat(szKeyName, "-");
-		lstrcat(szKeyName, v->szProfileName);
-	}
-	lstrcat(szKeyName, "\\Forwarder");
-
-	lKey = RegCreateKeyEx(v->hRegistryRoot,
-		                  szKeyName,
-						  0,
-						  gszAppName,
-					      REG_OPTION_NON_VOLATILE,
-						  KEY_ALL_ACCESS,
-						  NULL,
-						  &hkMainReg,
-						  &dwDisposition);
-	if (lKey == ERROR_SUCCESS)
+	hkMainReg = Forwarder_OpenKey(NULL);
+	if (hkMainReg != NULL)
 	{
 		int nPMTIndex;
 
@@ -207,7 +228,7 @@ void SaveForwarderSettings()
 		{
 			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
 				break;
-			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0 && forwarder->fp[nPMTIndex] != NULL)
 			{
 				char szValueName[128];
 
@@ -227,6 +248,9 @@ void SaveForwarderSettings()
 		RegSetValueEx(hkMainReg, "MuxEnabled", 0, REG_DWORD, (BYTE *)&forwarder->fMuxEnabled, sizeof(DWORD));
 		RegSetValueEx(hkMainReg, "MuxDropNULLs", 0, REG_DWORD, (BYTE *)&forwarder->fMuxDropNULLs, sizeof(DWORD));
 		RegSetValueEx(hkMainReg, "MulticastTTL", 0, REG_DWORD, (BYTE *)&forwarder->nMulticastTTL, sizeof(DWORD));
+		RegSetValueEx(hkMainReg, "MuxEncapsulation", 0, REG_DWORD, (BYTE *)&forwarder->nEncapsulation, sizeof(DWORD));
+		RegSetValueEx(hkMainReg, "DropPIDList", 0, REG_DWORD, (BYTE *)&forwarder->fDropPIDList, sizeof(DWORD));
+		RegSetValueEx(hkMainReg, "NULLPIDList", 0, REG_DWORD, (BYTE *)&forwarder->fNULLPIDList, sizeof(DWORD));
 
 		RegCloseKey(hkMainReg);
 	}
@@ -247,7 +271,7 @@ void GetForwarderChannelListDispInfo(LV_DISPINFO *pnmv)
 				if (lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName))
 				{
 					lstrcat(pnmv->item.pszText, " ");
-					lstrcat(pnmv->item.pszText, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+					Text_Copy(pnmv->item.pszText + lstrlen(pnmv->item.pszText), pnmv->item.cchTextMax - lstrlen(pnmv->item.pszText), Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 				}
 			}
 			break;
@@ -258,10 +282,17 @@ void GetForwarderChannelListDispInfo(LV_DISPINFO *pnmv)
 				pnmv->item.pszText[0] = '\0';
 			break;
 		case 2:
-			lstrcpy(pnmv->item.pszText, forwarder->fp[nPMTIndex]->szDestination);
+			lstrcpyn(pnmv->item.pszText, forwarder->fp[nPMTIndex]->szDestination, pnmv->item.cchTextMax);
 			break;
 		}
 	}
+}
+
+static void EnableMuxFilters(HWND hDlg, BOOL fEnable)
+{
+	EnableWindow(GetDlgItem(hDlg, IDC_FORWARDER_MUX_NO_NULLS), fEnable);
+	EnableWindow(GetDlgItem(hDlg, IDC_FORWARDER_MUX_DROP_PIDS), fEnable);
+	EnableWindow(GetDlgItem(hDlg, IDC_FORWARDER_MUX_NULL_PIDS), fEnable);
 }
 
 BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -329,25 +360,45 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 				HWND hCombo = GetDlgItem(hDlg, IDC_INTERFACE_ADDRESS);
 				int  nAdapter = 0; 
 				char szHostname[MAX_PATH] = {0}; 
+				char * szSelect = lstrlen(sw.szForwardAddress) ? sw.szForwardAddress : forwarder->szInterfaceAddress;	// -f +address
+				void (* GetFriendlyName)(char * szAddress, char * szName) = NULL;
+				HMODULE hDLL = LoadLibrary("TSReader_GetNetworkFriendlyName.dll");
 
-				SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)"127.0.0.1");
+				if (hDLL != NULL)
+					GetFriendlyName = (void *)GetProcAddress(hDLL, "TSReader_GetNetworkFriendlyName");
+				SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)"127.0.0.1 (Loopback Adapter)");
+				if (lstrcmp(szSelect, "127.0.0.1") == 0)
+					SendMessage(hCombo, CB_SETCURSEL, 0, 0);
 
 				gethostname(szHostname, sizeof(szHostname)); 
 				pHost = gethostbyname(szHostname); 
-				while (pHost->h_addr_list[nAdapter]) 
+				while (pHost != NULL && pHost->h_addr_list[nAdapter]) 
 				{
 					int nItem;
-					char szTemp[128];
+					char szTemp[128], szName[256] = {0}, szItem[512];
 
 					wsprintf(szTemp, "%d.%d.%d.%d", 
 						(BYTE)pHost->h_addr_list[nAdapter][0],
 						(BYTE)pHost->h_addr_list[nAdapter][1],
 						(BYTE)pHost->h_addr_list[nAdapter][2],
 						(BYTE)pHost->h_addr_list[nAdapter][3]);
-					nItem = SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)szTemp);
-					if (lstrcmp(szTemp, forwarder->szInterfaceAddress) == 0)
+					if (GetFriendlyName != NULL)
+						GetFriendlyName(szTemp, szName);
+					szName[sizeof(szName) - 1] = '\0';
+					lstrcpy(szItem, szTemp);
+					if (lstrlen(szName))
+						wsprintf(&szItem[lstrlen(szItem)], " (%s)", szName);
+					nItem = SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)szItem);
+					if (lstrcmp(szTemp, szSelect) == 0)
 						SendMessage(hCombo, CB_SETCURSEL, nItem, 0);
 					nAdapter++;
+				}
+				if (hDLL != NULL)
+					FreeLibrary(hDLL);
+				if (SendMessage(hCombo, CB_GETCURSEL, 0, 0) == CB_ERR && lstrlen(szSelect))
+				{
+					// Another address, for example one that's down at the moment
+					SendMessage(hCombo, CB_SETCURSEL, SendMessage(hCombo, CB_ADDSTRING, 0, (LPARAM)szSelect), 0);
 				}
 			}
 
@@ -358,6 +409,18 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			SetDlgItemText(hDlg, IDC_FORWARDER_MUX_DESTINATION, forwarder->szMuxDestination);
 			CheckDlgButton(hDlg, IDC_FORWARDER_MUX_NO_NULLS, forwarder->fMuxDropNULLs);
 			SetDlgItemInt(hDlg, IDC_FORWARDER_MULTICAST_TTL, forwarder->nMulticastTTL, FALSE);
+			CheckDlgButton(hDlg, IDC_FORWARDER_MUX_DROP_PIDS, forwarder->fDropPIDList);
+			CheckDlgButton(hDlg, IDC_FORWARDER_MUX_NULL_PIDS, forwarder->fNULLPIDList);
+			if (forwarder->nEncapsulation < ENCAPSULATION_UDP || forwarder->nEncapsulation > ENCAPSULATION_RTP_2022_4)
+				forwarder->nEncapsulation = ENCAPSULATION_UDP;
+			CheckRadioButton(hDlg, IDC_FORWARDER_ENCAPSULATION_UDP, IDC_FORWARDER_ENCAPSULATION_2022, IDC_FORWARDER_ENCAPSULATION_UDP + forwarder->nEncapsulation);
+			EnableMuxFilters(hDlg, forwarder->nEncapsulation == ENCAPSULATION_UDP);
+			if (ListView_GetItemCount(hWndForwarderChannelList) == 0)
+			{
+				// No programs: only the mux can be forwarded
+				EnableWindow(hWndForwarderChannelList, FALSE);
+				EnableWindow(GetDlgItem(hDlg, IDC_FORWARDER_INCLUDE_CA), FALSE);
+			}
 
 			SetFocus(GetDlgItem(hDlg, IDOK));
 
@@ -406,7 +469,16 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 					if (nItem == CB_ERR)
 						forwarder->szInterfaceAddress[0] = '\0';
 					else
-						SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_GETLBTEXT, nItem, (LPARAM)forwarder->szInterfaceAddress);
+					{
+						char szItem[512];
+						char * szName;
+
+						SendDlgItemMessage(hDlg, IDC_INTERFACE_ADDRESS, CB_GETLBTEXT, nItem, (LPARAM)szItem);
+						szName = strstr(szItem, " (");
+						if (szName != NULL)
+							*szName = '\0';
+						lstrcpyn(forwarder->szInterfaceAddress, szItem, sizeof(forwarder->szInterfaceAddress));
+					}
 					forwarder->fIncludeCATables = IsDlgButtonChecked(hDlg, IDC_FORWARDER_INCLUDE_CA);
 					forwarder->fSAPEnabled = IsDlgButtonChecked(hDlg, IDC_FORWARDER_SAP_ENABLED);
 					GetDlgItemText(hDlg, IDC_FORWARDER_SAP_GROUP, forwarder->szSAPGroupName, sizeof(forwarder->szSAPGroupName));
@@ -420,6 +492,10 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 						break;
 					}
 					forwarder->fMuxDropNULLs = IsDlgButtonChecked(hDlg, IDC_FORWARDER_MUX_NO_NULLS);
+					forwarder->fDropPIDList = IsDlgButtonChecked(hDlg, IDC_FORWARDER_MUX_DROP_PIDS);
+					forwarder->fNULLPIDList = IsDlgButtonChecked(hDlg, IDC_FORWARDER_MUX_NULL_PIDS);
+					forwarder->nEncapsulation = IsDlgButtonChecked(hDlg, IDC_FORWARDER_ENCAPSULATION_2022) ? ENCAPSULATION_RTP_2022_4 :
+												IsDlgButtonChecked(hDlg, IDC_FORWARDER_ENCAPSULATION_RTP) ? ENCAPSULATION_RTP : ENCAPSULATION_UDP;
 					forwarder->nMulticastTTL = GetDlgItemInt(hDlg, IDC_FORWARDER_MULTICAST_TTL, NULL, FALSE);
 					if (forwarder->nMulticastTTL < 1 || forwarder->nMulticastTTL > 255)
 						forwarder->nMulticastTTL = 1;
@@ -429,6 +505,11 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 				break;
 			case IDCANCEL:
 				EndDialog(hDlg, FALSE);
+				break;
+			case IDC_FORWARDER_ENCAPSULATION_UDP:
+			case IDC_FORWARDER_ENCAPSULATION_RTP:
+			case IDC_FORWARDER_ENCAPSULATION_2022:
+				EnableMuxFilters(hDlg, LOWORD(wParam) == IDC_FORWARDER_ENCAPSULATION_UDP);
 				break;
 			case IDC_FORWARDER_CHANNEL_ENABLED:
 				forwarder->fp[forwarder->nListSelectedPMT]->fEnabled = IsDlgButtonChecked(hDlg, IDC_FORWARDER_CHANNEL_ENABLED);
@@ -440,7 +521,18 @@ BOOL CALLBACK ForwarderSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			switch(LOWORD(wParam))
 			{
 			case IDC_FORWARDER_CHANNEL_DESTINATION:
-				GetDlgItemText(hDlg, IDC_FORWARDER_CHANNEL_DESTINATION, forwarder->fp[forwarder->nListSelectedPMT]->szDestination, sizeof(forwarder->fp[forwarder->nListSelectedPMT]->szDestination));
+				if (forwarder->nListSelectedPMT != -1)
+				{
+					PFORWARDERPROGRAM fp = forwarder->fp[forwarder->nListSelectedPMT];
+					BOOL fWasEmpty = fp->szDestination[0] == '\0';
+
+					GetDlgItemText(hDlg, IDC_FORWARDER_CHANNEL_DESTINATION, fp->szDestination, sizeof(fp->szDestination));
+					if (fWasEmpty && fp->szDestination[0] && !fp->fEnabled)
+					{
+						fp->fEnabled = TRUE;		// the first destination of a program enables it
+						CheckDlgButton(hDlg, IDC_FORWARDER_CHANNEL_ENABLED, TRUE);
+					}
+				}
 				ListView_RedrawItems(GetDlgItem(hDlg, IDC_FORWARDER_CHANNEL_LIST), forwarder->nListSelectedProgram, forwarder->nListSelectedProgram);
 				break;
 			}
@@ -488,8 +580,8 @@ int ReadFromForwarderPipe(HANDLE hPipe, BYTE * pBuffer, int nLength)
 
 	while (nLength)
 	{
-		ReadFile(hPipe, pBuffer, nLength, &dwRead, NULL);
-		if (dwRead == 0)
+		dwRead = 0;
+		if (!ReadFile(hPipe, pBuffer, nLength, &dwRead, NULL) || dwRead == 0)
 			return 0;
 		pBuffer += dwRead;
 		nLength -= dwRead;
@@ -498,28 +590,114 @@ int ReadFromForwarderPipe(HANDLE hPipe, BYTE * pBuffer, int nLength)
 	return nRequestedLength;
 }
 
-void GenerateForwarderPATs()
-{
-	int nPMTIndex;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
-			{
-				BuildOutputPAT(forwarder->fp[nPMTIndex]->pat, nPMTIndex);
-			}
-		}
-	}
-}
-
-void AddPMTEntryToForwarderPIDList(int nPID, int nPMTIndex)
+// TRUE if the PID is one of those that are dropped or replaced by NULL packets. An empty list has no effect
+static BOOL IsFilteredPID(int nPID)
 {
 	int i;
 
+	if (!(v->nPacketOptions & FORWARDER_PACKET_INVERSE))
+		return (v->bPIDForwarderDropList[nPID >> 3] >> (nPID & 7)) & 1;
+	if ((v->bPIDForwarderDropList[nPID >> 3] >> (nPID & 7)) & 1)
+		return FALSE;
+	for (i = 0; i < sizeof(v->bPIDForwarderDropList); i++)
+	{
+		if (v->bPIDForwarderDropList[i])
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void MakeNULLPacket(BYTE * pPacket)
+{
+	memset(pPacket, 0xff, 188);
+	pPacket[0] = 0x47;
+	pPacket[1] = 0x1f;
+	pPacket[3] = 0x10;
+}
+
+static BYTE * Put32(BYTE * p, DWORD dwValue)
+{
+	*p++ = (BYTE)(dwValue >> 24);
+	*p++ = (BYTE)(dwValue >> 16);
+	*p++ = (BYTE)(dwValue >> 8);
+	*p++ = (BYTE)dwValue;
+	return p;
+}
+
+static BYTE * Put16(BYTE * p, int nValue)
+{
+	*p++ = (BYTE)(nValue >> 8);
+	*p++ = (BYTE)nValue;
+	return p;
+}
+
+static void BuildForwarderPAT(int nPMTIndex)
+{
+	BYTE * pat = forwarder->fp[nPMTIndex]->pat;
+	BYTE * p = pat;
+
+	memset(pat, 0xff, 188);
+	p = Put32(p, 0x47400010);
+	*p++ = 0;			// pointer
+	*p++ = 0;			// table ID
+	p = Put16(p, 0xb00d);	// flags and length
+	p = Put16(p, v->pat.nTransportStreamID);
+	*p++ = 0xc1 | ((v->pat.nVersionNumber & 0x1f) << 1);
+	*p++ = 0;
+	*p++ = 0;
+	p = Put16(p, v->pat.pmt[nPMTIndex].nProgramNumber);
+	p = Put16(p, 0xe000 | (v->pat.pmt[nPMTIndex].nPMTPID & 0x1fff));
+	Put32(p, SourceHelper_CRC_Calc(&pat[5], 12));
+}
+
+// A program that was added by hand has no PMT in the stream
+static void BuildForwarderPMT(int nPMTIndex)
+{
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+	BYTE section[1024 + 8];
+	BYTE * p = section;
+	int nESIndex, nLength = 13 + v->pat.pmt[nPMTIndex].nProgramInfoLength;
+
+	fp->nPMTPackets = 0;
+	for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES && v->pat.pmt[nPMTIndex].es[nESIndex].nESPID; nESIndex++)
+		nLength += 5 + v->pat.pmt[nPMTIndex].es[nESIndex].nDescriptorsLength;
+	if (nLength > 1021)
+		return;
+
+	*p++ = 2;
+	p = Put16(p, 0xb000 | nLength);
+	p = Put16(p, v->pat.pmt[nPMTIndex].nProgramNumber);
+	*p++ = 0xc3;
+	*p++ = 0;
+	*p++ = 0;
+	p = Put16(p, 0xe000 | (v->pat.pmt[nPMTIndex].nPCRPID & 0x1fff));
+	p = Put16(p, 0xf000 | v->pat.pmt[nPMTIndex].nProgramInfoLength);
+	if (v->pat.pmt[nPMTIndex].nProgramInfoLength)
+	{
+		memcpy(p, v->pat.pmt[nPMTIndex].pProgramInfo, v->pat.pmt[nPMTIndex].nProgramInfoLength);
+		p += v->pat.pmt[nPMTIndex].nProgramInfoLength;
+	}
+	for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES && v->pat.pmt[nPMTIndex].es[nESIndex].nESPID; nESIndex++)
+	{
+		int nDescriptorsLength = v->pat.pmt[nPMTIndex].es[nESIndex].nDescriptorsLength;
+
+		*p++ = v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType;
+		p = Put16(p, 0xe000 | v->pat.pmt[nPMTIndex].es[nESIndex].nESPID);
+		p = Put16(p, 0xf000 | nDescriptorsLength);
+		if (nDescriptorsLength)
+			memcpy(p, v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors, nDescriptorsLength);
+		p += nDescriptorsLength;
+	}
+	Put32(p, SourceHelper_CRC_Calc(section, nLength - 1));
+	fp->nPMTPackets = BuildTSSection(section, nLength + 3, fp->pmt, sizeof(fp->pmt), v->pat.pmt[nPMTIndex].nPMTPID & 0x1fff);
+}
+
+static void AddForwarderPID(int nPID, int nPMTIndex)
+{
+	int i;
+
+	if (nPID <= 0 || nPID >= 0x1fff)	// the PAT is made here, and 0x1fff means that there's no PCR
+		return;
 	for (i = 0; i < MAX_FORWARD_PID_STREAMS; i++)
 	{
 		if (forwarder->nForwardPIDs[nPID][i] == nPMTIndex + 1)
@@ -531,144 +709,159 @@ void AddPMTEntryToForwarderPIDList(int nPID, int nPMTIndex)
 			return;
 		}
 	}
-	MessageBox(v->hWndMainWindow, "OUT OF ROOM in AddPMTEntryToForwarderPIDList - tell support@tsreader.co.uk", gszAppName, MB_ICONSTOP);
+	OutputDebugString("TSReader: Forwarder: too many programs with the same PID\n");
 }
 
-void BuildForwarderPIDList()
+static void AddForwarderCAPIDs(BYTE * pDescriptors, int nLength, int nPMTIndex)
+{
+	int i;
+
+	for (i = 0; pDescriptors != NULL && i + 6 <= nLength; i += 2 + pDescriptors[i + 1])
+	{
+		if (pDescriptors[i] == 9)
+			AddForwarderPID(((pDescriptors[i + 4] << 8) + pDescriptors[i + 5]) & 0x1fff, nPMTIndex);
+	}
+}
+
+static void BuildForwarderPIDList(int nPMTIndex)
 {
 	// This initializes the nForwardPIDs[] list
 	// Each nForwardPIDs entry that's being recorded
 	// contains a pointer +1 to the PMT index (forwarder->fp too)
 	// so when we receive data from the main thread we can tell
 	// really quick which program this recording goes to
-	int nPMTIndex;
+	int i;
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	for (i = 0; i < MAX_ESLIST_ENTRIES && v->pat.pmt[nPMTIndex].es[i].nESPID; i++)
 	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
-			{
-				int nESIndex;
-				BOOL fAlreadyGotPCR = FALSE;
+		AddForwarderPID(v->pat.pmt[nPMTIndex].es[i].nESPID, nPMTIndex);
+		if (forwarder->fIncludeCATables)
+			AddForwarderCAPIDs(v->pat.pmt[nPMTIndex].es[i].pDescriptors, v->pat.pmt[nPMTIndex].es[i].nDescriptorsLength, nPMTIndex);
+	}
+	AddForwarderPID(v->pat.pmt[nPMTIndex].nPCRPID, nPMTIndex);
+	if (v->pat.pmt[nPMTIndex].nPMTPID != -2)
+		AddForwarderPID(v->pat.pmt[nPMTIndex].nPMTPID, nPMTIndex);
 
-				for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES; nESIndex++)
-				{
-					if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
-						break;
-					if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == v->pat.pmt[nPMTIndex].nPCRPID)
-						fAlreadyGotPCR = TRUE;
-					AddPMTEntryToForwarderPIDList(v->pat.pmt[nPMTIndex].es[nESIndex].nESPID, nPMTIndex);
-					if (forwarder->fIncludeCATables)
-					{
-						// Check for a CA descriptors at the ES level
-						BYTE * pDescriptorData = v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors;
-						int nDescriptorsLength = v->pat.pmt[nPMTIndex].es[nESIndex].nDescriptorsLength;
-
-						if (pDescriptorData)
-						{
-							int nCurrentIndex = 0;
-							do
-							{
-								if (pDescriptorData[nCurrentIndex] == 9)
-								{
-									// CA descriptor - add the PID to our list
-									int nECMPID = ((pDescriptorData[nCurrentIndex + 4] << 8) + pDescriptorData[nCurrentIndex + 5]) & 0x1fff;
-									AddPMTEntryToForwarderPIDList(nECMPID, nPMTIndex);
-								}
-								nCurrentIndex += (BYTE)pDescriptorData[nCurrentIndex + 1]; // descriptor length
-								nCurrentIndex += 2;	// descriptor tag and length
-							} while (nCurrentIndex < nDescriptorsLength);
-						}
-					}
-				}
-
-				// Plus the PCR if it's on a seperate PID
-				if (!fAlreadyGotPCR)
-					AddPMTEntryToForwarderPIDList(v->pat.pmt[nPMTIndex].nPCRPID, nPMTIndex);
-				
-				// Plus the PMT 
-				AddPMTEntryToForwarderPIDList(v->pat.pmt[nPMTIndex].nPMTPID, nPMTIndex);
-
-				// Additional CA stuff
-				if (forwarder->fIncludeCATables)
-				{
-					int nDescriptorIndex;
-					BYTE * pDescriptorData = v->pat.pmt[nPMTIndex].pProgramInfo;
-					int nDescriptorsLength = v->pat.pmt[nPMTIndex].nProgramInfoLength;
-					int nCurrentIndex = 0;
-
-					// The CAT itself
-					AddPMTEntryToForwarderPIDList(0x0001, nPMTIndex);
-
-					// The EMM PIDs indexed by the CAT
-					for (nDescriptorIndex = 0; nDescriptorIndex < MAX_CAT_DESCRIPTORS; nDescriptorIndex++)
-					{
-						if (v->cat.pDescriptor[nDescriptorIndex] == NULL)
-							break;
-						if (v->cat.pDescriptor[nDescriptorIndex][0] == 9)
-						{
-							int nEMMPID = ((v->cat.pDescriptor[nDescriptorIndex][4] << 8) + v->cat.pDescriptor[nDescriptorIndex][5]) & 0x1fff;
-							AddPMTEntryToForwarderPIDList(nEMMPID, nPMTIndex);
-						}
-					}
-
-					// Check the PMT for CA descriptors in case the ECM is indexed there
-					if (pDescriptorData != NULL)
-					{
-						do
-						{
-							if (pDescriptorData[nCurrentIndex] == 9)
-							{
-								int nECMPID = ((pDescriptorData[nCurrentIndex + 4] << 8) + pDescriptorData[nCurrentIndex + 5]) & 0x1fff;
-								AddPMTEntryToForwarderPIDList(nECMPID, nPMTIndex);
-							}
-
-							nCurrentIndex += (BYTE)pDescriptorData[nCurrentIndex + 1]; // descriptor length
-							nCurrentIndex += 2;	// descriptor tag and length
-						} while (nCurrentIndex < nDescriptorsLength);
-					}
-				}
-			}
-		}
+	if (forwarder->fIncludeCATables)
+	{
+		// The CAT itself, the EMM PIDs in it and the ECM PIDs in the PMT
+		AddForwarderPID(0x0001, nPMTIndex);
+		for (i = 0; i < MAX_CAT_DESCRIPTORS && v->cat.pDescriptor[i] != NULL; i++)
+			AddForwarderCAPIDs(v->cat.pDescriptor[i], 2 + v->cat.pDescriptor[i][1], nPMTIndex);
+		AddForwarderCAPIDs(v->pat.pmt[nPMTIndex].pProgramInfo, v->pat.pmt[nPMTIndex].nProgramInfoLength, nPMTIndex);
 	}
 }
 
-void WriteForwarderBlockBuffer(int nPMTIndex, BYTE * pData, int nLength)
+static void RemoveFromForwarderPIDList(int nPMTIndex)
 {
-	if (nLength + forwarder->fp[nPMTIndex]->nOutputByteCounter > MAX_FORWARD_PACKET_SIZE)
+	int nPID, i, nOut;
+
+	for (nPID = 0; nPID < 8192; nPID++)
 	{
-		int nSocket;
-		int nOutputBytes = forwarder->fp[nPMTIndex]->nOutputByteCounter;
+		BYTE * pList = forwarder->nForwardPIDs[nPID];
 
-		for (nSocket = 0; nSocket < MAX_FORWARDER_SOCKETS; nSocket++)\
+		for (i = nOut = 0; i < MAX_FORWARD_PID_STREAMS && pList[i]; i++)
 		{
-			int nSend;
-
-			if (forwarder->fp[nPMTIndex]->sock[nSocket] == 0)
-				break;
-			nSend = sendto(forwarder->fp[nPMTIndex]->sock[nSocket],
-						   forwarder->fp[nPMTIndex]->bOutputBuffer,
-						   nOutputBytes,
-						   0,
-						   (struct sockaddr *)&forwarder->fp[nPMTIndex]->server[nSocket],
-						   sizeof(forwarder->fp[nPMTIndex]->server[nSocket]) );
-			if (nSend != nOutputBytes)
-			{
-#ifdef _DEBUG
-				OutputDebugString(".");
-#endif _DEBUG
-			}
+			if (pList[i] != nPMTIndex + 1)
+				pList[nOut++] = pList[i];
 		}
-		forwarder->fp[nPMTIndex]->nOutputByteCounter = 0;
+		while (nOut < i)
+			pList[nOut++] = 0;
 	}
-	memcpy(&forwarder->fp[nPMTIndex]->bOutputBuffer[forwarder->fp[nPMTIndex]->nOutputByteCounter],
-		   pData,
-		   nLength);
-	forwarder->fp[nPMTIndex]->nOutputByteCounter += nLength;
-	forwarder->fp[nPMTIndex]->dAllBytesWritten += nLength;
+}
+
+// RTP (RFC 2250) for the mux. The second kind leaves out the NULL packets of the stream and has the position of
+// each packet behind the data, so the receiver can put them in again; the layout is the one of 2.8.57
+static int BuildRTPPacket(BYTE * pOutput, BYTE * pData, int nLength)
+{
+	LARGE_INTEGER lnCounter, lnFrequency;
+	BYTE * p = pOutput;
+	int i;
+
+	QueryPerformanceFrequency(&lnFrequency);
+	QueryPerformanceCounter(&lnCounter);
+	*p++ = 0x80;
+	*p++ = 33;			// MPEG-2 transport stream
+	p = Put16(p, forwarder->wRTPSequence++);
+	p = Put32(p, (DWORD)(lnCounter.QuadPart / lnFrequency.QuadPart * 90000 + lnCounter.QuadPart % lnFrequency.QuadPart * 90000 / lnFrequency.QuadPart));
+	p = Put32(p, forwarder->dwRTPSource);
+	memcpy(p, pData, nLength);
+	p += nLength;
+	if (forwarder->nEncapsulation == ENCAPSULATION_RTP_2022_4)
+	{
+		p = Put32(p, 0x8f000000);
+		for (i = 0; i < PACKETS_IN_BLOCK; i++)
+			p = Put32(p, i < forwarder->nPositions ? forwarder->dwPosition[i] : 0);
+		forwarder->nPositions = 0;
+	}
+	return p - pOutput;
+}
+
+static void SendForwarderBlock(int nPMTIndex)
+{
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+	BYTE bRTP[MAX_FORWARD_PACKET_SIZE + 64];
+	BYTE * pOutput = fp->bOutputBuffer;
+	int nLength = fp->nOutputByteCounter;
+	int nSocket;
+
+	if (nLength == 0)
+		return;
+	if (nPMTIndex == MAX_PAT_ENTRIES && forwarder->nEncapsulation != ENCAPSULATION_UDP)
+	{
+		nLength = BuildRTPPacket(bRTP, fp->bOutputBuffer, nLength);
+		pOutput = bRTP;
+	}
+	for (nSocket = 0; nSocket < MAX_FORWARDER_SOCKETS && fp->sock[nSocket]; nSocket++)
+	{
+		if (sendto(fp->sock[nSocket], pOutput, nLength, 0, (struct sockaddr *)&fp->server[nSocket], sizeof(fp->server[nSocket])) != nLength)
+			fp->nErrors++;
+	}
+	fp->nOutputByteCounter = 0;
+}
+
+static void WriteForwarderPacket(int nPMTIndex, BYTE * pPacket)
+{
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+
+	memcpy(&fp->bOutputBuffer[fp->nOutputByteCounter], pPacket, 188);
+	fp->nOutputByteCounter += 188;
+	fp->dAllBytesWritten += 188;
+	if (fp->nOutputByteCounter + 188 > MAX_FORWARD_PACKET_SIZE)
+		SendForwarderBlock(nPMTIndex);
+}
+
+static void ForwardMuxPacket(BYTE * pPacket, int nPID)
+{
+	switch(forwarder->nEncapsulation)
+	{
+	case ENCAPSULATION_UDP:
+		if (forwarder->fMuxDropNULLs && nPID == 0x1fff)
+			return;
+		if ((forwarder->fDropPIDList || forwarder->fNULLPIDList) && IsFilteredPID(nPID))
+		{
+			BYTE bNULL[188];
+
+			if (forwarder->fDropPIDList)
+				return;
+			MakeNULLPacket(bNULL);
+			WriteForwarderPacket(MAX_PAT_ENTRIES, bNULL);
+			return;
+		}
+		break;
+	case ENCAPSULATION_RTP_2022_4:
+		forwarder->dwStreamPackets++;
+		if (nPID == 0x1fff)
+			return;
+		forwarder->dwPosition[forwarder->nPositions++] = forwarder->dwStreamPackets;
+		break;
+	}
+	WriteForwarderPacket(MAX_PAT_ENTRIES, pPacket);
+}
+
+static void NextContinuity(BYTE * pPacket)
+{
+	pPacket[3] = (pPacket[3] & 0xf0) | ((pPacket[3] + 1) & 0x0f);
 }
 
 void ForwardPIDData(BYTE * pPacket, int nPID)
@@ -677,457 +870,281 @@ void ForwardPIDData(BYTE * pPacket, int nPID)
 	int i;
 
 	if (forwarder->fMuxEnabled)
-	{
-		if (!(forwarder->fMuxDropNULLs && nPID == 0x1fff))
-			WriteForwarderBlockBuffer(MAX_PAT_ENTRIES, pPacket, 188);
-	}
+		ForwardMuxPacket(pPacket, nPID);
 
 	if (nPID == 0x1fff)
 		return;
 
-	if (nPID == 0)
+	if (nPID == sw.nPATPID)
 	{
 		// Received a PAT so output the appropriate PAT for each
 		// recording stream
 		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 		{
-			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-				break;
-			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+			PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+
+			if (fp == NULL || !fp->fEnabled)
+				continue;
+			WriteForwarderPacket(nPMTIndex, fp->pat);
+			NextContinuity(fp->pat);
+			for (i = 0; i < fp->nPMTPackets; i++)
 			{
-				if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
-				{
-					int nCurrentContinuity = forwarder->fp[nPMTIndex]->pat[3] & 0x0f;
-					WriteForwarderBlockBuffer(nPMTIndex, forwarder->fp[nPMTIndex]->pat, 188);
-					nCurrentContinuity++;
-					nCurrentContinuity &= 0x0f;
-					forwarder->fp[nPMTIndex]->pat[3] &= 0xf0;
-					forwarder->fp[nPMTIndex]->pat[3] |= nCurrentContinuity;
-				}
+				fp->pmt[i * 188 + 3] = (fp->pmt[i * 188 + 3] & 0xf0) | fp->nPMTContinuity;
+				fp->nPMTContinuity = (fp->nPMTContinuity + 1) & 0x0f;
+				WriteForwarderPacket(nPMTIndex, &fp->pmt[i * 188]);
 			}
 		}
+		return;
 	}
-	else
+
+	for (i = 0; i < MAX_FORWARD_PID_STREAMS && forwarder->nForwardPIDs[nPID][i]; i++)
 	{
-		for (i = 0; i < MAX_FORWARD_PID_STREAMS; i++)
-		{
-			if (forwarder->nForwardPIDs[nPID][i] == 0)
-				return;
-			nPMTIndex = forwarder->nForwardPIDs[nPID][i] - 1;
-			if (nPMTIndex < 0)
-				continue;
-			if (forwarder->fp[nPMTIndex]->fEnabled)
-				WriteForwarderBlockBuffer(nPMTIndex, pPacket, 188);
-		}
+		nPMTIndex = forwarder->nForwardPIDs[nPID][i] - 1;
+		if (forwarder->fp[nPMTIndex] != NULL && forwarder->fp[nPMTIndex]->fEnabled)
+			WriteForwarderPacket(nPMTIndex, pPacket);
 	}
 }
 
-void BuildIndividualSocket(int nPMTIndex, char * szDestination)
+static DWORD ForwarderInterface()
 {
-	BOOL fFlag = TRUE;
-	int nRet;
-	int nTransmitUDPBufferSize = 256 * 1024;
-	int nSocket;
-	int nPort;
-	char * szColon;
-	struct ip_mreq stIpMreq;
-	char szNewDestination[MAX_PATH];
+	return lstrlen(forwarder->szInterfaceAddress) ? inet_addr(forwarder->szInterfaceAddress) : htonl(INADDR_ANY);
+}
 
-	lstrcpy(szNewDestination, szDestination);
-	szColon = strstr(szNewDestination, ":");
-	if (szColon == NULL)
+static BOOL IsMulticast(struct sockaddr_in * pAddress)
+{
+	return (pAddress->sin_addr.s_addr & dwMulticastAddressMask) == dwMulticastAddress;
+}
+
+static SOCKET OpenForwarderSocket(struct sockaddr_in * pServer)
+{
+	int nTransmitUDPBufferSize = 256 * 1024;
+	struct sockaddr_in client;
+	SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (s == INVALID_SOCKET)
+	{
+		OutputDebugString("TSReader: Forwarder: socket() failed\n");
+		return 0;
+	}
+	memset(&client, 0, sizeof(client));
+	client.sin_family = AF_INET;
+	client.sin_addr.s_addr = ForwarderInterface();
+	if (bind(s, (struct sockaddr *)&client, sizeof(client)) != 0)
+		OutputDebugString("TSReader: Forwarder: bind() failed\n");
+	if (setsockopt(s, SOL_SOCKET, SO_SNDBUF, (char *)&nTransmitUDPBufferSize, sizeof(nTransmitUDPBufferSize)) == SOCKET_ERROR)
+		OutputDebugString("TSReader: Forwarder: setsockopt(SO_SNDBUF) failed\n");
+	if (IsMulticast(pServer))
+	{
+		struct ip_mreq stIpMreq;
+
+		stIpMreq.imr_multiaddr = pServer->sin_addr;
+		stIpMreq.imr_interface.s_addr = client.sin_addr.s_addr;
+		if (setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char *)&stIpMreq, sizeof(stIpMreq)) == SOCKET_ERROR)
+			OutputDebugString("TSReader: Forwarder: setsockopt(IP_ADD_MEMBERSHIP) failed\n");
+		if (setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, (char *)&forwarder->nMulticastTTL, sizeof(forwarder->nMulticastTTL)) == SOCKET_ERROR)
+			OutputDebugString("TSReader: Forwarder: setsockopt(IP_MULTICAST_TTL) failed\n");
+		if (stIpMreq.imr_interface.s_addr != htonl(INADDR_ANY))
+			setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, (char *)&stIpMreq.imr_interface, sizeof(stIpMreq.imr_interface));
+	}
+	return s;		// leaves the group when it's closed
+}
+
+static void BuildIndividualSocket(int nPMTIndex, char * szDestination)
+{
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+	struct sockaddr_in server;
+	char * szColon = strrchr(szDestination, ':');
+	int nPort, nSocket;
+
+	if (szColon == NULL || (nPort = atoi(szColon + 1)) <= 0 || nPort > 0xffff)
 		return;
 	*szColon = '\0';
-	sscanf(szColon + 1, "%d", &nPort);
-	if (nPort == 0)
-		return;
-
-	for (nSocket = 0; nSocket < MAX_FORWARDER_SOCKETS; nSocket++)
-	{
-		if (forwarder->fp[nPMTIndex]->sock[nSocket] == 0)
-			break;
-	}
+	for (nSocket = 0; nSocket < MAX_FORWARDER_SOCKETS && fp->sock[nSocket]; nSocket++)
+		;
 	if (nSocket == MAX_FORWARDER_SOCKETS)
 		return;		// out of space
 
-	forwarder->fp[nPMTIndex]->sock[nSocket] = socket(AF_INET, SOCK_DGRAM, 0);
-	if ((int)forwarder->fp[nPMTIndex]->sock[nSocket] < 0)
+	memset(&server, 0, sizeof(server));
+	server.sin_family = AF_INET;
+	server.sin_port = htons((u_short)nPort);
+	server.sin_addr.s_addr = inet_addr(szDestination);
+	if (server.sin_addr.s_addr == INADDR_NONE)
 	{
-		OutputDebugString("TSReader: Forwarder: socket() failed\n");
-		return;
-	}
+		HOSTENT * pHost = gethostbyname(szDestination);
 
-	memset(&forwarder->fp[nPMTIndex]->client, 0, sizeof(forwarder->fp[nPMTIndex]->client));
-	forwarder->fp[nPMTIndex]->client.sin_family = AF_INET;
-	if (lstrlen(forwarder->szInterfaceAddress))	
-		forwarder->fp[nPMTIndex]->client.sin_addr.s_addr = inet_addr(forwarder->szInterfaceAddress);
-	else
-		forwarder->fp[nPMTIndex]->client.sin_addr.s_addr = htonl(INADDR_ANY);
-	forwarder->fp[nPMTIndex]->client.sin_port = htons(0);
-	
-	nRet = bind(forwarder->fp[nPMTIndex]->sock[nSocket], (struct sockaddr *)&forwarder->fp[nPMTIndex]->client, sizeof(forwarder->fp[nPMTIndex]->client));
-	if (nRet < 0)
-	{
-		OutputDebugString("TSReader: Forwarder: bind() failed\n");
-		//return FALSE;
-	}
-
-	memset(&forwarder->fp[nPMTIndex]->server[nSocket], 0, sizeof(forwarder->fp[nPMTIndex]->server[nSocket]));
-	forwarder->fp[nPMTIndex]->server[nSocket].sin_family = AF_INET;
-//	if (nPMTIndex == MAX_PAT_ENTRIES)
-//	{
-//		lstrcpy(forwarder->fp[nPMTIndex]->szDestination, forwarder->szMuxDestination);
-//		forwarder->fp[nPMTIndex]->nPort = forwarder->nMuxPort;
-//	}
-	forwarder->fp[nPMTIndex]->server[nSocket].sin_addr.s_addr = inet_addr(szNewDestination);
-	forwarder->fp[nPMTIndex]->server[nSocket].sin_port = htons(nPort);
-
-	nRet = setsockopt(forwarder->fp[nPMTIndex]->sock[nSocket], SOL_SOCKET, SO_SNDBUF, (char *)&nTransmitUDPBufferSize, sizeof(nTransmitUDPBufferSize));
-	if (nRet == SOCKET_ERROR)
-	{
-		OutputDebugString("TSReader: Forwarder: setsockopt(SO_SNDBUF) failed\n");
-		return;
-	}
-
-	if ((forwarder->fp[nPMTIndex]->server[nSocket].sin_addr.s_addr & dwMulticastAddressMask) == dwMulticastAddress)
-	{
-		stIpMreq.imr_multiaddr.s_addr = inet_addr(szNewDestination); // group addr 
-		if (lstrlen(forwarder->szInterfaceAddress))
-			stIpMreq.imr_interface.s_addr = inet_addr(forwarder->szInterfaceAddress);
-		else
-			stIpMreq.imr_interface.s_addr = INADDR_ANY; // use default 
-		nRet = setsockopt(forwarder->fp[nPMTIndex]->sock[nSocket], IPPROTO_IP, IP_ADD_MEMBERSHIP, (char FAR *)&stIpMreq, sizeof (struct ip_mreq));
-		if (nRet == SOCKET_ERROR)
+		if (pHost == NULL || pHost->h_addrtype != AF_INET || pHost->h_addr_list[0] == NULL)
 		{
-			OutputDebugString("TSReader: Forwarder: setsockopt(IP_ADD_MEMBERSHIP) failed\n");
+			OutputDebugString("TSReader: Forwarder: unknown destination\n");
 			return;
 		}
+		memcpy(&server.sin_addr, pHost->h_addr_list[0], sizeof(server.sin_addr));
+	}
+	fp->server[nSocket] = server;
+	fp->sock[nSocket] = OpenForwarderSocket(&server);
+}
 
-		// Set the multicast TTL
-		nRet = setsockopt(forwarder->fp[nPMTIndex]->sock[nSocket], IPPROTO_IP, IP_MULTICAST_TTL, (char *)&forwarder->nMulticastTTL, sizeof(forwarder->nMulticastTTL));
-		if (nRet == SOCKET_ERROR)
-		{
-			OutputDebugString("TSReader: Forwarder: setsockopt(IP_MULTICAST_TTL) failed\n");
-			return;
-		}
+static void BuildSockets(int nPMTIndex, char * szDestination)
+{
+	char szCopy[MAX_PATH];
+	char * sz;
+
+	lstrcpyn(szCopy, szDestination, sizeof(szCopy));
+	for (sz = szCopy; sz != NULL; )
+	{
+		char * szNext = strchr(sz, ',');
+
+		if (szNext != NULL)
+			*szNext++ = '\0';
+		while (*sz == ' ')
+			sz++;
+		BuildIndividualSocket(nPMTIndex, sz);
+		sz = szNext;
 	}
 }
 
-void BuildSockets(int nPMTIndex, char * szDestination)
+static void CloseSockets(int nPMTIndex)
 {
-	char szDestinationCopy[MAX_PATH];
-	char * szCurrentInputDestination = szDestinationCopy;
-
-	lstrcpy(szDestinationCopy, szDestination);
-	do
-	{
-		char * szNextComma = strstr(szCurrentInputDestination, ",");
-		char szCurrentDestination[MAX_PATH];
-		
-		if (szNextComma == NULL)
-		{
-			if (lstrlen(szCurrentInputDestination) == 0)
-				break;
-		}
-		else
-		{
-			*szNextComma = '\0';
-		}
-		lstrcpy(szCurrentDestination, szCurrentInputDestination);
-		BuildIndividualSocket(nPMTIndex, szCurrentDestination);
-		if (szNextComma == NULL)
-			break;
-		szCurrentInputDestination = szNextComma + 1;
-	} while (*szCurrentInputDestination != '\0');
-}
-
-void OpenForwarderSockets()
-{
-	int nPMTIndex;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
-			{
-				BuildSockets(nPMTIndex, forwarder->fp[nPMTIndex]->szDestination); 
-			}
-		}
-	}
-	if (forwarder->fMuxEnabled)
-		BuildSockets(MAX_PAT_ENTRIES, forwarder->szMuxDestination);
-}
-
-void ShutdownIndividualSocket(int nPMTIndex)
-{
-	BOOL fCloseSocket = TRUE;
-	int nRet;
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
 	int nSocket;
 
 	for (nSocket = 0; nSocket < MAX_FORWARDER_SOCKETS; nSocket++)
 	{
-		if (forwarder->fp[nPMTIndex]->sock[nSocket] == 0)
-			break;
-		if ((forwarder->fp[nPMTIndex]->server[nSocket].sin_addr.s_addr & dwMulticastAddressMask) == dwMulticastAddress)
-		{
-			struct ip_mreq stIpMreq;
-
-			stIpMreq.imr_multiaddr.s_addr = forwarder->fp[nPMTIndex]->server[nSocket].sin_addr.s_addr; // group addr  
-			if (lstrlen(forwarder->szInterfaceAddress))
-				stIpMreq.imr_interface.s_addr = inet_addr(forwarder->szInterfaceAddress);
-			else
-				stIpMreq.imr_interface.s_addr = INADDR_ANY; // use default 
-			nRet = setsockopt(forwarder->fp[nPMTIndex]->sock[nSocket], IPPROTO_IP, IP_DROP_MEMBERSHIP, (char *)&stIpMreq, sizeof(stIpMreq));
-			if (nRet == SOCKET_ERROR)
-			{
-				OutputDebugString("TSReader: Forwarder: setsockopt() IP_DROP_MEMBERSHIP failed\n");
-				fCloseSocket = FALSE;
-			}
-		}
-		if (fCloseSocket == TRUE)
-			closesocket(forwarder->fp[nPMTIndex]->sock[nSocket]);
+		if (fp->sock[nSocket])
+			closesocket(fp->sock[nSocket]);
+		fp->sock[nSocket] = 0;
 	}
 }
 
-void ShutdownForwarderSockets()
+// ------------------------------------------------------------------------------------
+// Session announcements
+
+// An SDP description of the first destination behind the SAP header (RFC 2974)
+static void BuildSAPMessage(int nPMTIndex)
 {
-	int nPMTIndex;
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+	BOOL fMux = nPMTIndex == MAX_PAT_ENTRIES;
+	int nProgram = fMux ? 0 : v->pat.pmt[nPMTIndex].nProgramNumber;
+	char szName[256], szAddress[64], szTTL[16] = {0};
+	char * szText;
+	BYTE * p = fp->bSAPMessage;
+	int nLength;
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
-				ShutdownIndividualSocket(nPMTIndex);
-		}
-	}
-	if (forwarder->fMuxEnabled)
-		ShutdownIndividualSocket(MAX_PAT_ENTRIES);
-}
-
-void BuildIndividualSAPMessage(int nPMTIndex)
-{
-	int i;
-	char szTemp[1024];
-	char szToolName[128];
-	char szChannelName[256] = {""};
-
-	static char szApplicationType[] = {"application/sdp"};
-	static char szSDPMask[] = {"v=0\r\n"
-				               "o=- %d 26 IN IP4 224.0.0.255\r\n"
-							   "s=%s\r\n"
-							   "t=0 0\r\n"
-							   "c=IN IP4 %s /1\r\n"
-							   "m=video %d udp 33\r\n"
-							   "a=tool:%s\r\n"
-							   "a=type:broadcast\r\n"
-							   "a=x-plgroup:%s\r\n"};
-
-	set_buf(BM_USER_THREAD, forwarder->fp[nPMTIndex]->bSAPMessage, sizeof(forwarder->fp[nPMTIndex]->bSAPMessage), TRUE);
-	set_bits(BM_USER_THREAD, 1, 3);		// version number
-	set_bits(BM_USER_THREAD, 0, 1);		// address type: IPV4
-	set_bits(BM_USER_THREAD, 0, 1);		// reserved
-	set_bits(BM_USER_THREAD, 0, 1);		// message-type: announcement
-	set_bits(BM_USER_THREAD, 0, 1);		// payload not encrypted
-	set_bits(BM_USER_THREAD, 0, 1);		// compression: not compressed
-	set_bits(BM_USER_THREAD, 0, 8);		// authentication length
-	set_bits(BM_USER_THREAD, 0xfcfd, 16);		// message identifier hash
-	set_bits(BM_USER_THREAD, 0x61, 8);		// originating source 1
-	set_bits(BM_USER_THREAD, 0x6d, 8);		// originating source 2
-	set_bits(BM_USER_THREAD, 0x5f, 8);		// originating source 3
-	set_bits(BM_USER_THREAD, 0x6f, 8);		// originating source 4
-	for (i = 0; i < sizeof(szApplicationType); i++)
-		set_bits(BM_USER_THREAD, szApplicationType[i], 8);		// 
-	
-	wsprintf(szToolName, "%s", gszAppName, GetTSRVersion(NULL));
-	if (nPMTIndex == MAX_PAT_ENTRIES)
-		lstrcpy(szChannelName, "Entire Mux");
+	fp->nSAPMessageLength = 0;
+	if (fp->sock[0] == 0)
+		return;
+	if (fMux)
+		lstrcpy(szName, "Entire Mux");
+	else if (v->pChannelData[nProgram] != NULL && lstrlen(v->pChannelData[nProgram]->szShortName))
+		Text_Copy(szName, sizeof(szName), Text_ShortName(nProgram));		// SDP is UTF-8
 	else
-	{
-		if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
-		{
-			if (lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName))
-				lstrcpy(szChannelName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
-		}
-	}
-	if (!lstrlen(szChannelName))
-		wsprintf(szChannelName, "Program %d", v->pat.pmt[nPMTIndex].nProgramNumber);
-	wsprintf(szTemp, szSDPMask,
-			 v->pat.pmt[nPMTIndex].nProgramNumber,     
-			 szChannelName,
-			 forwarder->fp[nPMTIndex]->szDestination,
-			 forwarder->fp[nPMTIndex]->nPort,
-			 szToolName,
-			 forwarder->szSAPGroupName);
-	for (i = 0; i < lstrlen(szTemp); i++)
-		set_bits(BM_USER_THREAD, szTemp[i], 8);
-	forwarder->fp[nPMTIndex]->nSAPMessageLength = get_byte_pos(BM_USER_THREAD);
+		wsprintf(szName, "Program %d", nProgram);
+	lstrcpyn(szAddress, inet_ntoa(fp->server[0].sin_addr), sizeof(szAddress));
+	if (IsMulticast(&fp->server[0]))
+		wsprintf(szTTL, "/%d", forwarder->nMulticastTTL);
+
+	p = Put16(p, 0x2000);				// version 1, IPv4, not encrypted or compressed, no authentication
+	p = Put16(p, 0xfc00 + nPMTIndex);	// receivers tell the messages apart by this hash
+	p = Put32(p, 0x616d5f6f);			// originating source
+	lstrcpy((char *)p, "application/sdp");
+	p += lstrlen((char *)p) + 1;
+	szText = (char *)p;
+	nLength = _snprintf(szText, sizeof(fp->bSAPMessage) - (p - fp->bSAPMessage) - 1,
+						"v=0\r\no=- %d 26 IN IP4 224.0.0.255\r\ns=%s\r\nt=0 0\r\nc=IN IP4 %s%s\r\nm=video %d %s\r\n"
+						"a=tool:%s\r\na=type:broadcast\r\na=x-plgroup:%.200s\r\n",
+						nProgram, szName, szAddress, szTTL, ntohs(fp->server[0].sin_port),
+						fMux && forwarder->nEncapsulation != ENCAPSULATION_UDP ? "RTP/AVP 33" : "udp mpeg",
+						gszAppName, forwarder->szSAPGroupName);
+	if (nLength > 0)
+		fp->nSAPMessageLength = p - fp->bSAPMessage + nLength;
 }
 
-void SAPSetup()
+static void SendSAPMessage(int nPMTIndex, BOOL fDelete)
 {
-	int nRet;
-	int nPMTIndex;
-	struct ip_mreq stIpMreq;
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
 
+	if (forwarder->SAPsock == 0 || fp == NULL || fp->nSAPMessageLength == 0)
+		return;
+	if (fDelete)
+		fp->bSAPMessage[0] |= 0x04;
+	sendto(forwarder->SAPsock, fp->bSAPMessage, fp->nSAPMessageLength, 0, (struct sockaddr *)&forwarder->SAPserver, sizeof(forwarder->SAPserver));
+	if (fDelete)
+		fp->nSAPMessageLength = 0;
+}
+
+static void SAPSetup()
+{
 	if (!forwarder->fSAPEnabled)
 		return;
-
-	forwarder->SAPsock = socket(AF_INET, SOCK_DGRAM, 0);
-	if ((int)forwarder->SAPsock < 0)
-	{
-		OutputDebugString("TSReader: Forwarder: socket() failed\n");
-		return;
-	}
-
-	memset(&forwarder->SAPclient, 0, sizeof(forwarder->SAPclient));
-	forwarder->SAPclient.sin_family = AF_INET;
-	if (lstrlen(forwarder->szInterfaceAddress))	
-		forwarder->SAPclient.sin_addr.s_addr = inet_addr(forwarder->szInterfaceAddress);
-	else	
-		forwarder->SAPclient.sin_addr.s_addr = htonl(INADDR_ANY);
-	forwarder->SAPclient.sin_port = htons(0);
-	nRet = bind(forwarder->SAPsock, (struct sockaddr *)&forwarder->SAPclient, sizeof(forwarder->SAPclient));
-	if (nRet < 0)
-	{
-		OutputDebugString("TSReader: Forwarder: bind() failed\n");
-		//return FALSE;
-	}
-
 	memset(&forwarder->SAPserver, 0, sizeof(forwarder->SAPserver));
 	forwarder->SAPserver.sin_family = AF_INET;
 	forwarder->SAPserver.sin_addr.s_addr = inet_addr(gszSAPAddress);
 	forwarder->SAPserver.sin_port = htons(9875);
-
-	stIpMreq.imr_multiaddr.s_addr = inet_addr(gszSAPAddress); // group addr 
-	if (lstrlen(forwarder->szInterfaceAddress))
-		stIpMreq.imr_interface.s_addr = inet_addr(forwarder->szInterfaceAddress);
-	else
-		stIpMreq.imr_interface.s_addr = INADDR_ANY; // use default 
-	nRet = setsockopt(forwarder->SAPsock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char FAR *)&stIpMreq, sizeof (struct ip_mreq));
-	if (nRet == SOCKET_ERROR)
-	{
-		OutputDebugString("TSReader: Forwarder: setsockopt() failed\n");
-		return;
-	}
-
-	// Build the SAP messages
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-			continue;
-		if (forwarder->fp[nPMTIndex]->fEnabled)
-			BuildIndividualSAPMessage(nPMTIndex);
-	}	
-	if (forwarder->fMuxEnabled)
-		BuildIndividualSAPMessage(MAX_PAT_ENTRIES);
+	forwarder->SAPsock = OpenForwarderSocket(&forwarder->SAPserver);
 }
 
-void SAPShutdown()
+static void SAPShutdown()
 {
-	BOOL fCloseSocket = TRUE;
-	int nRet;
-	int nPMTIndex;
-	struct ip_mreq stIpMreq;
-
-	if (!forwarder->fSAPEnabled)
+	if (forwarder->SAPsock == 0)
 		return;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-			continue;
-		if (forwarder->fp[nPMTIndex]->fEnabled)
-		{
-			forwarder->fp[nPMTIndex]->bSAPMessage[0] |= 0x04;
-			sendto(forwarder->SAPsock,
-							   forwarder->fp[nPMTIndex]->bSAPMessage,
-							   forwarder->fp[nPMTIndex]->nSAPMessageLength,
-							   0,
-							   (struct sockaddr *)&forwarder->SAPserver,
-							   sizeof(forwarder->SAPserver) );
-		}
-	}
-	if (forwarder->fMuxEnabled)
-	{
-		forwarder->fp[MAX_PAT_ENTRIES]->bSAPMessage[0] |= 0x04;
-		sendto(forwarder->SAPsock,
-						   forwarder->fp[MAX_PAT_ENTRIES]->bSAPMessage,
-						   forwarder->fp[MAX_PAT_ENTRIES]->nSAPMessageLength,
-						   0,
-						   (struct sockaddr *)&forwarder->SAPserver,
-						   sizeof(forwarder->SAPserver) );
-	}
 	Sleep(500);
-
-	stIpMreq.imr_multiaddr.s_addr = inet_addr(gszSAPAddress); // group addr  
-	if (lstrlen(forwarder->szInterfaceAddress))
-		stIpMreq.imr_interface.s_addr = inet_addr(forwarder->szInterfaceAddress);
-	else
-		stIpMreq.imr_interface.s_addr = INADDR_ANY; // use default 
-	nRet = setsockopt(forwarder->SAPsock, IPPROTO_IP, IP_DROP_MEMBERSHIP, (char *)&stIpMreq, sizeof(stIpMreq));
-	if (nRet == SOCKET_ERROR)
-	{
-		OutputDebugString("TSReader: Forwarder: setsockopt() IP_DROP_MEMBERSHIP failed\n");
-		fCloseSocket = FALSE;
-	}
-	if (fCloseSocket == TRUE)
-		closesocket(forwarder->SAPsock);
+	closesocket(forwarder->SAPsock);
+	forwarder->SAPsock = 0;
 }
 
-void SendSAP()
+static void SendSAP()
 {
 	int nPMTIndex;
 
-	if (!forwarder->fSAPEnabled)
-		return;
+	for (nPMTIndex = 0; nPMTIndex <= MAX_PAT_ENTRIES; nPMTIndex++)
+		SendSAPMessage(nPMTIndex, FALSE);
+}
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-			continue;
-		if (forwarder->fp[nPMTIndex]->fEnabled)
-		{
-			sendto(forwarder->SAPsock,
-							   forwarder->fp[nPMTIndex]->bSAPMessage,
-							   forwarder->fp[nPMTIndex]->nSAPMessageLength,
-							   0,
-							   (struct sockaddr *)&forwarder->SAPserver,
-							   sizeof(forwarder->SAPserver) );
-		}
-	}
-	if (forwarder->fMuxEnabled)
-	{
-		sendto(forwarder->SAPsock,
-						   forwarder->fp[MAX_PAT_ENTRIES]->bSAPMessage,
-						   forwarder->fp[MAX_PAT_ENTRIES]->nSAPMessageLength,
-						   0,
-						   (struct sockaddr *)&forwarder->SAPserver,
-						   sizeof(forwarder->SAPserver) );
-	}
+// ------------------------------------------------------------------------------------
+
+static void StartForwarderProgram(int nPMTIndex)
+{
+	PFORWARDERPROGRAM fp = forwarder->fp[nPMTIndex];
+
+	fp->nOutputByteCounter = 0;
+	BuildForwarderPIDList(nPMTIndex);
+	BuildForwarderPAT(nPMTIndex);
+	if (v->pat.pmt[nPMTIndex].nPMTPID == -2)
+		BuildForwarderPMT(nPMTIndex);
+	BuildSockets(nPMTIndex, fp->szDestination);
+	BuildSAPMessage(nPMTIndex);
+}
+
+static void StopForwarderProgram(int nPMTIndex)
+{
+	SendSAPMessage(nPMTIndex, TRUE);
+	CloseSockets(nPMTIndex);
+	RemoveFromForwarderPIDList(nPMTIndex);
 }
 
 DWORD WINAPI UDPForwarderThread(LPVOID lpv)
 {
 	BYTE tspacket[188];
 	DWORD dwLastTick;
+	int nPMTIndex;
 
-	forwarder->fThreadTerminated = FALSE;
-	BuildForwarderPIDList();
-	GenerateForwarderPATs();
-	OpenForwarderSockets();
+	EnterCriticalSection(&forwarder->csPrograms);
 	SAPSetup();
+	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	{
+		if (forwarder->fp[nPMTIndex] != NULL && forwarder->fp[nPMTIndex]->fEnabled)
+			StartForwarderProgram(nPMTIndex);
+	}
+	if (forwarder->fMuxEnabled)
+	{
+		LARGE_INTEGER lnCounter;
+
+		QueryPerformanceCounter(&lnCounter);
+		forwarder->dwRTPSource = lnCounter.LowPart * 2654435761U ^ GetCurrentProcessId();
+		forwarder->wRTPSequence = (WORD)(forwarder->dwRTPSource >> 7);
+		BuildSockets(MAX_PAT_ENTRIES, forwarder->szMuxDestination);
+		BuildSAPMessage(MAX_PAT_ENTRIES);
+	}
+	LeaveCriticalSection(&forwarder->csPrograms);
 	
 	dwLastTick = GetTickCount() - 10000;
 	while (ReadFromForwarderPipe(v->hForwarderReadPipe, tspacket, 188) != 0)
@@ -1135,55 +1152,128 @@ DWORD WINAPI UDPForwarderThread(LPVOID lpv)
 		BOOL fSleep = FALSE;
 		int nPID = (tspacket[1] << 8 | tspacket[2]) & 0x1fff;
 		
+		EnterCriticalSection(&forwarder->csPrograms);
 		ForwardPIDData(tspacket, nPID);
+		LeaveCriticalSection(&forwarder->csPrograms);
 		EnterCriticalSection(&forwarder->csPipeBytes);
 		forwarder->nPipeBytes -= 188;
-		if (forwarder->nPipeBytes == 0)
+		if (forwarder->nPipeBytes <= 0)
 			fSleep = TRUE;
 		LeaveCriticalSection(&forwarder->csPipeBytes);
 		if (fSleep)
-		{
 			Sleep(25);
-			if (GetTickCount() >= dwLastTick + 2500)
-			{
-				dwLastTick = GetTickCount();
-				SendSAP();
-			}
-		}		
+		if (GetTickCount() - dwLastTick >= 2500)
+		{
+			dwLastTick = GetTickCount();
+			EnterCriticalSection(&forwarder->csPrograms);
+			SendSAP();
+			LeaveCriticalSection(&forwarder->csPrograms);
+		}
 	}
 
+	EnterCriticalSection(&forwarder->csPrograms);
+	for (nPMTIndex = 0; nPMTIndex <= MAX_PAT_ENTRIES; nPMTIndex++)
+	{
+		if (forwarder->fp[nPMTIndex] != NULL)
+		{
+			SendSAPMessage(nPMTIndex, TRUE);
+			CloseSockets(nPMTIndex);
+		}
+	}
 	SAPShutdown();
-	ShutdownForwarderSockets();
+	LeaveCriticalSection(&forwarder->csPrograms);
 
-	forwarder->fThreadTerminated = TRUE;
 	OutputDebugString("TSReader: UDPForwarderThread() exit\n");
+	forwarder->fThreadTerminated = TRUE;
 	return 0;
 }
 
-
-void AllocateOrDeAllocateForwarderProgramBuffers(BOOL fAllocate)
+static void AllocateForwarderPrograms()
 {
 	int nPMTIndex;
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES && v->pat.pmt[nPMTIndex].nPMTPID; nPMTIndex++)
 	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-			continue;
-		if (fAllocate)
+		if (v->pat.pmt[nPMTIndex].nProgramNumber)
 			forwarder->fp[nPMTIndex] = LocalAlloc(LPTR, sizeof(FORWARDERPROGRAM));
-		else
-			LocalFree(forwarder->fp[nPMTIndex]);
 	}
-
-	if (fAllocate)
-		forwarder->fp[MAX_PAT_ENTRIES] = LocalAlloc(LPTR, sizeof(FORWARDERPROGRAM));
-	else
-		LocalFree(forwarder->fp[MAX_PAT_ENTRIES]);
+	forwarder->fp[MAX_PAT_ENTRIES] = LocalAlloc(LPTR, sizeof(FORWARDERPROGRAM));
 }
 
-void DrawForwardingStream(int nPMTIndex, int nSocket, HDC hDC, int * nCurrentY, int nColumn2, int nColumn3, SIZE * sizeText, RECT * rc)
+static void FreeForwarder()
+{
+	int nPMTIndex;
+
+	for (nPMTIndex = 0; nPMTIndex <= MAX_PAT_ENTRIES; nPMTIndex++)
+	{
+		if (forwarder->fp[nPMTIndex] != NULL)
+			LocalFree(forwarder->fp[nPMTIndex]);
+	}
+	LocalFree(forwarder);
+	forwarder = NULL;
+}
+
+BOOL Forwarder_SetProgram(int nProgram, char * szDestination)
+{
+	PFORWARDERPROGRAM fp;
+	BOOL fResult = FALSE;
+	int nPMTIndex;
+
+	InitializeForwarderLocks();
+	EnterCriticalSection(&csForwarder);
+	if (v->fForwarderEnabled && forwarder != NULL)
+	{
+		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES && v->pat.pmt[nPMTIndex].nPMTPID; nPMTIndex++)
+		{
+			if (v->pat.pmt[nPMTIndex].nProgramNumber == nProgram)
+				break;
+		}
+		fp = nPMTIndex < MAX_PAT_ENTRIES ? forwarder->fp[nPMTIndex] : NULL;
+		if (fp != NULL && fp->fEnabled == (szDestination == NULL))
+		{
+			EnterCriticalSection(&forwarder->csPrograms);
+			if (szDestination != NULL)
+			{
+				lstrcpyn(fp->szDestination, szDestination, sizeof(fp->szDestination));
+				StartForwarderProgram(nPMTIndex);
+				fp->fEnabled = TRUE;
+			}
+			else
+			{
+				fp->fEnabled = FALSE;
+				StopForwarderProgram(nPMTIndex);
+			}
+			LeaveCriticalSection(&forwarder->csPrograms);
+			fResult = TRUE;
+		}
+	}
+	LeaveCriticalSection(&csForwarder);
+	return fResult;
+}
+
+BOOL Forwarder_Status(int nIndex, char * szText, int nSize)
+{
+	BOOL fResult = FALSE;
+
+	InitializeForwarderLocks();
+	EnterCriticalSection(&csForwarder);
+	if (v->fForwarderEnabled && forwarder != NULL && forwarder->fp[nIndex] != NULL)
+	{
+		PFORWARDERPROGRAM fp = forwarder->fp[nIndex];
+
+		if (nIndex == MAX_PAT_ENTRIES ? forwarder->fMuxEnabled : fp->fEnabled)
+		{
+			_snprintf(szText, nSize - 1, "%d %s %.0f %d", nIndex == MAX_PAT_ENTRIES ? 0 : v->pat.pmt[nIndex].nProgramNumber,
+					  nIndex == MAX_PAT_ENTRIES ? forwarder->szMuxDestination : fp->szDestination, fp->dAllBytesWritten, fp->nErrors);
+			szText[nSize - 1] = '\0';
+			fResult = TRUE;
+		}
+	}
+	LeaveCriticalSection(&csForwarder);
+	return fResult;
+}
+
+void DrawForwardingStream(int nPMTIndex, int nSocket, HDC hDC, int * nCurrentY, int nColumn2, int nColumn3, int nColumn4, SIZE * sizeText, RECT * rc)
 {
 	char szDestinationAddr[128];
 	char szTemp[1024];
@@ -1200,11 +1290,11 @@ void DrawForwardingStream(int nPMTIndex, int nSocket, HDC hDC, int * nCurrentY, 
 			if (lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName))
 			{
 				lstrcat(szTemp, " ");
-				lstrcat(szTemp, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+				lstrcat(szTemp, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
 			}
 		}
 	}
-	TextOut(hDC, 3, *nCurrentY, szTemp, lstrlen(szTemp));
+	Mixed_TextOut(hDC, 3, *nCurrentY, szTemp, -1);
 
 	wsprintf(szDestinationAddr, "%d.%d.%d.%d",
 	         forwarder->fp[nPMTIndex]->server[nSocket].sin_addr.S_un.S_un_b.s_b1,
@@ -1221,6 +1311,8 @@ void DrawForwardingStream(int nPMTIndex, int nSocket, HDC hDC, int * nCurrentY, 
 	else			
 		sprintf(szTemp, "%.1f MB", forwarder->fp[nPMTIndex]->dAllBytesWritten/ 1024.0 / 1024.0);
 	TextOut(hDC, nColumn3, *nCurrentY, szTemp, lstrlen(szTemp));
+	wsprintf(szTemp, "%d", forwarder->fp[nPMTIndex]->nErrors);
+	TextOut(hDC, nColumn4, *nCurrentY, szTemp, lstrlen(szTemp));
 	
 	MoveToEx(hDC, 1, *nCurrentY + sizeText->cy + 1, NULL);
 	LineTo(hDC, rc->right - 1, *nCurrentY + sizeText->cy + 1);
@@ -1252,7 +1344,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 									   CLIP_DEFAULT_PRECIS,
 									   ANTIALIASED_QUALITY,
 									   FF_DONTCARE | VARIABLE_PITCH,
-									   "Arial");	
+									   "Arial Unicode MS");	
 			forwarder->hSmallBoldTextFont = CreateFont(-MulDiv(95, GetDeviceCaps(hDC, LOGPIXELSY), 720),
 									   0,
 									   0,
@@ -1266,7 +1358,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 									   CLIP_DEFAULT_PRECIS,
 									   ANTIALIASED_QUALITY,
 									   FF_DONTCARE | VARIABLE_PITCH,
-									   "Arial");	
+									   "Arial Unicode MS");	
 			ReleaseDC(hWnd, hDC);
 
 			if (lstrlen(v->szProfileName))
@@ -1311,7 +1403,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 		{
 			int nPMTIndex;
 			int nCurrentY = 1;
-			int nColumn2, nColumn3;
+			int nColumn2, nColumn3, nColumn4;
 			HDC hDC, hRealDC;
 			HBITMAP memBM;
 			PAINTSTRUCT ps;
@@ -1320,11 +1412,13 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 			static char szChannel[] = {"Program"};
 			static char szDestination[] = {"Destination"};
 			static char szSent[] = {"Data Sent"};
+			static char szErrors[] = {"Errors"};
 						
 			GetClientRect(hWnd, &rc);
 
-			nColumn2 = rc.right / 2;
-			nColumn3 = nColumn2 + (rc.right / 4);
+			nColumn2 = rc.right * 2 / 5;
+			nColumn3 = rc.right * 7 / 10;
+			nColumn4 = rc.right * 7 / 8;
 			hRealDC = BeginPaint(hWnd, &ps);
 			hDC = CreateCompatibleDC(hRealDC);
 			memBM = CreateCompatibleBitmap (hRealDC, rc.right, rc.bottom);
@@ -1339,6 +1433,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 			TextOut(hDC, 3, nCurrentY, szChannel, lstrlen(szChannel));
 			TextOut(hDC, nColumn2, nCurrentY, szDestination, lstrlen(szDestination));
 			TextOut(hDC, nColumn3, nCurrentY, szSent, lstrlen(szSent));
+			TextOut(hDC, nColumn4, nCurrentY, szErrors, lstrlen(szErrors));
 			MoveToEx(hDC, 1, nCurrentY + sizeText.cy, NULL);
 			LineTo(hDC, rc.right - 1, nCurrentY + sizeText.cy);
 			nCurrentY += sizeText.cy + 2;
@@ -1351,7 +1446,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 					break;
 				if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
 					continue;
-				if (forwarder->fp[nPMTIndex]->fEnabled == TRUE)
+				if (forwarder->fp[nPMTIndex] != NULL && forwarder->fp[nPMTIndex]->fEnabled == TRUE)
 				{
 					int nSocket;
 
@@ -1359,7 +1454,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 					{
 						if (forwarder->fp[nPMTIndex]->sock[nSocket] == 0)
 							break;
-						DrawForwardingStream(nPMTIndex, nSocket, hDC, &nCurrentY, nColumn2, nColumn3, &sizeText, &rc);
+						DrawForwardingStream(nPMTIndex, nSocket, hDC, &nCurrentY, nColumn2, nColumn3, nColumn4, &sizeText, &rc);
 					}
 				}
 			}
@@ -1371,7 +1466,7 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 				{
 					if (forwarder->fp[MAX_PAT_ENTRIES]->sock[nSocket] == 0)
 						break;
-					DrawForwardingStream(MAX_PAT_ENTRIES, nSocket, hDC, &nCurrentY, nColumn2, nColumn3, &sizeText, &rc);
+					DrawForwardingStream(MAX_PAT_ENTRIES, nSocket, hDC, &nCurrentY, nColumn2, nColumn3, nColumn4, &sizeText, &rc);
 				}
 			}
 
@@ -1385,6 +1480,8 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 			LineTo(hDC, nColumn2 - 2, nCurrentY - 2);
 			MoveToEx(hDC, nColumn3 - 2, 0, NULL);
 			LineTo(hDC, nColumn3 - 2, nCurrentY - 2);
+			MoveToEx(hDC, nColumn4 - 2, 0, NULL);
+			LineTo(hDC, nColumn4 - 2, nCurrentY - 2);
 
 			BitBlt(hRealDC, 0, 0, rc.right, rc.bottom, hDC, 0, 0, SRCCOPY);
 			DeleteObject(memBM);
@@ -1401,8 +1498,9 @@ BOOL CALLBACK ForwarderRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 
 BOOL StartUDPForwarder(HWND hWnd)
 {
+	InitializeForwarderLocks();
 	forwarder = LocalAlloc(LPTR, sizeof(FORWARDER));
-	AllocateOrDeAllocateForwarderProgramBuffers(TRUE);
+	AllocateForwarderPrograms();
 	if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_FORWARDER_SETUP), hWnd, ForwarderSetupDlgProc) == TRUE)
 	{
 		HANDLE hThread;
@@ -1412,53 +1510,60 @@ BOOL StartUDPForwarder(HWND hWnd)
 		dwMulticastAddressMask = inet_addr("240.0.0.0");
 
 		InitializeCriticalSection(&forwarder->csPipeBytes);
+		InitializeCriticalSection(&forwarder->csPrograms);
 		CreatePipe(&v->hForwarderReadPipe, &v->hForwarderWritePipe, NULL, 1024 * 1024 * 15);
 		hThread = CreateThread(NULL, 0, UDPForwarderThread, (LPVOID)0, 0, &dwThreadID);
 		CloseHandle(hThread);
 		forwarder->hWndStatus = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_FORWARDER_RUN), hWnd, ForwarderRunDialogProc);
-		ShowWindow(forwarder->hWndStatus, SW_SHOW);		
+		ShowWindow(forwarder->hWndStatus, v->fRunHidden ? SW_SHOWMINNOACTIVE : SW_SHOW);
 		v->fForwarderEnabled = TRUE;
 		return TRUE;
 	}
 
-	AllocateOrDeAllocateForwarderProgramBuffers(FALSE);
-	LocalFree(forwarder);
+	FreeForwarder();
 	return FALSE;
 }
 
 BOOL StopUDPForwarder(HWND hWnd)
 {
+	EnterCriticalSection(&csForwarder);
+	EnterCriticalSection(&csForwardData);
 	v->fForwarderEnabled = FALSE;
+	LeaveCriticalSection(&csForwardData);
 
 	CloseHandle(v->hForwarderWritePipe);
 	while (forwarder->fThreadTerminated == FALSE)
 		Sleep(50);
+	CloseHandle(v->hForwarderReadPipe);
 
 	DestroyWindow(forwarder->hWndStatus);
 	DeleteCriticalSection(&forwarder->csPipeBytes);
-
-	AllocateOrDeAllocateForwarderProgramBuffers(FALSE);
-	LocalFree(forwarder);
+	DeleteCriticalSection(&forwarder->csPrograms);
+	FreeForwarder();
+	LeaveCriticalSection(&csForwarder);
 
 	return TRUE;
 }
 
 void ForwardProgramData(BYTE * pBuffer, int nLength)
 {
+	if (!v->fForwarderEnabled && !v->fwd.nForwarderModulesActive)
+		return;
+	EnterCriticalSection(&csForwardData);
 	if (v->fForwarderEnabled)
 	{
-		DWORD dwWritten;
-	
+		DWORD dwWritten = 0;
+
+		// Counted first: the thread subtracts what it reads
+		EnterCriticalSection(&forwarder->csPipeBytes);
+		forwarder->nPipeBytes += nLength;
+		LeaveCriticalSection(&forwarder->csPipeBytes);
 		WriteFile(v->hForwarderWritePipe, pBuffer, nLength, &dwWritten, NULL);
 		if (dwWritten != (DWORD)nLength)
 		{
 			OutputDebugString("*************FORWARDER BUFFER WRITE PROBLEM**************\n");
 		}
-		EnterCriticalSection(&forwarder->csPipeBytes);
-		forwarder->nPipeBytes += dwWritten;
-		LeaveCriticalSection(&forwarder->csPipeBytes);
 		v->nForwarderByteCounter += dwWritten;
-
 	}
 
 	if (v->fwd.nForwarderModulesActive)
@@ -1468,12 +1573,13 @@ void ForwardProgramData(BYTE * pBuffer, int nLength)
 		{
 			if (v->fwd.fActive[nIndex])
 			{
-				DWORD dwWritten;
+				DWORD dwWritten = 0;
 				WriteFile(v->fwd.hWritePipe[nIndex], pBuffer, nLength, &dwWritten, NULL);
 				v->nForwarderByteCounter += dwWritten;
 			}
 		}
 	}
+	LeaveCriticalSection(&csForwardData);
 
 	if (v->nForwarderByteCounter > 1024 * 1024)
 	{
@@ -1587,6 +1693,8 @@ DWORD WINAPI ForwarderModuleThread(LPVOID lpv)
 		int nCount = ReadFromForwarderPipe(v->fwd.hReadPipe[nIndex], pPacket, 188);
 		if (nCount)
 		{
+			if (IsFilteredPID((pPacket[1] << 8 | pPacket[2]) & 0x1fff))
+				MakeNULLPacket(pPacket);
 			switch(v->nPacketSizeFlag)
 			{
 			case FORWARDER_PACKET_188:
@@ -1642,29 +1750,40 @@ DWORD WINAPI ForwarderModuleThread(LPVOID lpv)
 }
 
 
-void ForwarderModuleStartStop(HWND hWnd, int nIndex)
+BOOL ForwarderModuleStartStop(HWND hWnd, int nIndex, BOOL fInteractive)
 {
+	InitializeForwarderLocks();
 	if (v->fwd.fActive[nIndex])
 	{
+		EnterCriticalSection(&csForwardData);
+		v->fwd.fActive[nIndex] = FALSE;
+		v->fwd.nForwarderModulesActive--;
+		LeaveCriticalSection(&csForwardData);
+
 		v->fwd.fTerminateThread[nIndex] = TRUE;
 		CloseHandle(v->fwd.hWritePipe[nIndex]);
-		while (v->fwd.fThreadTerminated[nIndex] == TRUE)
+		while (v->fwd.fThreadTerminated[nIndex] == FALSE)
 			Sleep(50);
 		v->fwd.fThreadTerminated[nIndex] = FALSE;
-
-		v->fwd.fActive[nIndex] = FALSE;
+		CloseHandle(v->fwd.hReadPipe[nIndex]);
 		CheckMenuItem(GetMenu(hWnd), ID_FORWARD_DLL_BASE + nIndex, MF_BYCOMMAND | MF_UNCHECKED);
-		v->fwd.nForwarderModulesActive--;
 	}
 	else
 	{
 		int nPacketLength = 188;
 		int nBitRate = 0;
+		int nFlags = 0;
 
 		if (v->nPacketSizeFlag != FORWARDER_PACKET_188)
 			nPacketLength = 204;
 
-		if (v->dDisplayMuxRate > 0)
+		if (v->fStuffingEnabled && v->nStuffingRate > 0)
+		{
+			// The module fills up to this rate with NULL packets
+			nBitRate = v->nStuffingRate;
+			nFlags |= FORWARDER_INIT_STUFFING;
+		}
+		else if (v->dDisplayMuxRate > 0 && v->nMuxRateCounter > 0)
 		{
 			EnterCriticalSection(&v->ss.csPIDCounter);
 			nBitRate = (int)((v->dDisplayMuxRate / (double)v->nMuxRateCounter) * 8.0);
@@ -1677,25 +1796,231 @@ void ForwarderModuleStartStop(HWND hWnd, int nIndex)
 		}
 		else
 		{
-			MessageBox(hWnd, "TSReader hasn't calculated a bitrate for this mux so it cannot be forwarded.", gszAppName, MB_ICONSTOP);
-			return;
+			if (fInteractive)
+				MessageBox(hWnd, "TSReader hasn't calculated a bitrate for this mux so it cannot be forwarded.", gszAppName, MB_ICONSTOP);
+			return FALSE;
 		}
+		if (!fInteractive)
+			nFlags |= FORWARDER_INIT_QUIET;
 
-		if (v->fwd.functions[nIndex].Fwd_Init(hWnd, nPacketLength, nBitRate) == TRUE)
+		if (v->fwd.functions[nIndex].Fwd_Init(hWnd, nPacketLength, nBitRate, nFlags) != TRUE)
+			return FALSE;
 		{
 			HANDLE hThread;
 			DWORD dwThreadID;
 
-			InitializeCriticalSection(&v->fwd.csPipeBytes[nIndex]);
+			v->fwd.fThreadTerminated[nIndex] = v->fwd.fTerminateThread[nIndex] = FALSE;
 			CreatePipe(&v->fwd.hReadPipe[nIndex], &v->fwd.hWritePipe[nIndex], NULL, 1024 * 1024 * 15);
 			hThread = CreateThread(NULL, 0, ForwarderModuleThread, (LPVOID)nIndex, 0, &dwThreadID);
 			CloseHandle(hThread);
 
 			CheckMenuItem(GetMenu(hWnd), ID_FORWARD_DLL_BASE + nIndex, MF_BYCOMMAND | MF_CHECKED);
+			EnterCriticalSection(&csForwardData);
 			v->fwd.fActive[nIndex] = TRUE;
 			v->fwd.nForwarderModulesActive++;
+			LeaveCriticalSection(&csForwardData);
 		}
 	}
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------
+// Settings of the modules, with the list of PIDs that are dropped or replaced
+
+static void ShowFilterPIDs(HWND hDlg, BYTE * pList)
+{
+	int nPID;
+
+	SendDlgItemMessage(hDlg, IDC_FWD_PID_LIST, LB_RESETCONTENT, 0, 0);
+	for (nPID = 0; nPID < 8192; nPID++)
+	{
+		if ((pList[nPID >> 3] >> (nPID & 7)) & 1)
+		{
+			char szPID[32];
+			int nItem;
+
+			wsprintf(szPID, v->szOutputPIDFlags, nPID);
+			nItem = SendDlgItemMessage(hDlg, IDC_FWD_PID_LIST, LB_INSERTSTRING, (WPARAM)-1, (LPARAM)szPID);
+			SendDlgItemMessage(hDlg, IDC_FWD_PID_LIST, LB_SETITEMDATA, nItem, nPID);
+		}
+	}
+}
+
+// The files are those of the other PID lists: a hexadecimal PID in each line
+static void LoadOrSaveFilterPIDs(HWND hDlg, BYTE * pList, BOOL fSave)
+{
+	OPENFILENAME ofn;
+	char szFile[MAX_PATH] = {0};
+	int nPID;
+
+	memset(&ofn, 0, sizeof(ofn));
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = hDlg;
+	ofn.hInstance = v->hInstance;
+	ofn.lpstrFile = szFile;
+	ofn.nMaxFile = sizeof(szFile);
+	ofn.lpstrFilter = TEXT("PID List Files (*.pdl)\0*.pdl\0All Files (*.*)\0*.*\0\0");
+	ofn.lpstrTitle = fSave ? TEXT("Save PID List") : TEXT("Load PID List");
+	ofn.lpstrDefExt = TEXT("pdl");
+	ofn.lpstrInitialDir = v->szRecordPIDFolder;
+	ofn.Flags = OFN_HIDEREADONLY | OFN_EXPLORER | (fSave ? OFN_OVERWRITEPROMPT : 0);
+	if (fSave)
+	{
+		FILE * pFile;
+
+		if (myGetSaveFileName(&ofn) != TRUE)
+			return;
+		pFile = fopen(szFile, "w");
+		if (pFile == NULL)
+		{
+			MessageBox(hDlg, "Unable to save PID list file", gszAppName, MB_ICONSTOP);
+			return;
+		}
+		for (nPID = 0; nPID < 8192; nPID++)
+		{
+			if ((pList[nPID >> 3] >> (nPID & 7)) & 1)
+				fprintf(pFile, "%x\n", nPID);
+		}
+		fclose(pFile);
+	}
+	else
+	{
+		int * nPIDs;
+		int nCount;
+
+		if (SourceHelper_myGetOpenFileName(&ofn) != TRUE)
+			return;
+		nPIDs = LocalAlloc(LPTR, 8192 * sizeof(int));
+		if (nPIDs == NULL)
+			return;
+		nCount = Switches_LoadPIDFile(szFile, nPIDs, 8192);
+		if (nCount < 0)
+			MessageBox(hDlg, "Unable to open PID list file", gszAppName, MB_ICONSTOP);
+		else
+		{
+			memset(pList, 0, sizeof(v->bPIDForwarderDropList));
+			while (nCount--)
+				pList[nPIDs[nCount] >> 3] |= 1 << (nPIDs[nCount] & 7);
+			ShowFilterPIDs(hDlg, pList);
+		}
+		LocalFree(nPIDs);
+	}
+}
+
+BOOL CALLBACK FwdSettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	static BYTE bList[sizeof(v->bPIDForwarderDropList)];		// goes to the settings with OK
+
+	switch(uMsg)
+	{
+	case WM_INITDIALOG:
+		CheckDlgButton(hDlg, IDC_FWD_188, (v->nPacketSizeFlag == FORWARDER_PACKET_188));
+		CheckDlgButton(hDlg, IDC_FWD_188_16, (v->nPacketSizeFlag == FORWARDER_PACKET_204));
+		CheckDlgButton(hDlg, IDC_FWD_204, (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));	
+		CheckDlgButton(hDlg, IDC_FWD_SYNC_INVERT, (v->nPacketOptions & FORWARDER_PACKET_SYNCINVERT) != 0);
+		CheckDlgButton(hDlg, IDC_FWD_SYNC_RANDOMIZER, (v->nPacketOptions & FORWARDER_PACKET_RANDOMIZER) != 0);
+		CheckDlgButton(hDlg, IDC_FWD_SYNC_INTERLEAVER, (v->nPacketOptions & FORWARDER_PACKET_INTERLEAVE) != 0);
+		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INVERT), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
+		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_RANDOMIZER), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
+		EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INTERLEAVER), (v->nPacketSizeFlag == FORWARDER_PACKET_204_RS));
+		CheckDlgButton(hDlg, IDC_FWD_PID_INVERSE, (v->nPacketOptions & FORWARDER_PACKET_INVERSE) != 0);
+		CheckDlgButton(hDlg, IDC_FWD_STUFFING, v->fStuffingEnabled);
+		SetDlgItemInt(hDlg, IDC_FWD_STUFFING_RATE, v->nStuffingRate, FALSE);
+		EnableWindow(GetDlgItem(hDlg, IDC_FWD_STUFFING_RATE), v->fStuffingEnabled);
+		memcpy(bList, v->bPIDForwarderDropList, sizeof(bList));
+		ShowFilterPIDs(hDlg, bList);
+		break;
+	case WM_CLOSE:
+		EndDialog(hDlg, FALSE);
+		break;
+	case WM_COMMAND:
+		switch(LOWORD(wParam))
+		{
+		case IDOK:
+			{
+				int nStuffingRate = GetDlgItemInt(hDlg, IDC_FWD_STUFFING_RATE, NULL, FALSE);
+				BOOL fStuffing = IsDlgButtonChecked(hDlg, IDC_FWD_STUFFING);
+
+				if (fStuffing && nStuffingRate <= 0)
+				{
+					MessageBox(hDlg, "Enter the rate the stream is stuffed to", gszAppName, MB_ICONSTOP);
+					SetFocus(GetDlgItem(hDlg, IDC_FWD_STUFFING_RATE));
+					break;
+				}
+				v->fStuffingEnabled = fStuffing;
+				v->nStuffingRate = nStuffingRate;
+			}
+			if (IsDlgButtonChecked(hDlg, IDC_FWD_188))
+				v->nPacketSizeFlag = FORWARDER_PACKET_188;
+			else if (IsDlgButtonChecked(hDlg, IDC_FWD_188_16))
+				v->nPacketSizeFlag = FORWARDER_PACKET_204;
+			else if (IsDlgButtonChecked(hDlg, IDC_FWD_204))
+				v->nPacketSizeFlag = FORWARDER_PACKET_204_RS;
+			v->nPacketOptions = (IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_INVERT) ? FORWARDER_PACKET_SYNCINVERT : 0) |
+								(IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_RANDOMIZER) ? FORWARDER_PACKET_RANDOMIZER : 0) |
+								(IsDlgButtonChecked(hDlg, IDC_FWD_SYNC_INTERLEAVER) ? FORWARDER_PACKET_INTERLEAVE : 0) |
+								(IsDlgButtonChecked(hDlg, IDC_FWD_PID_INVERSE) ? FORWARDER_PACKET_INVERSE : 0);
+			memcpy(v->bPIDForwarderDropList, bList, sizeof(bList));
+			EndDialog(hDlg, TRUE);
+			break;
+		case IDCANCEL:
+			EndDialog(hDlg, FALSE);
+			break;
+		case IDC_FWD_188:
+		case IDC_FWD_188_16:
+		case IDC_FWD_204:
+			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INVERT), LOWORD(wParam) == IDC_FWD_204);
+			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_RANDOMIZER), LOWORD(wParam) == IDC_FWD_204);
+			EnableWindow(GetDlgItem(hDlg, IDC_FWD_SYNC_INTERLEAVER), LOWORD(wParam) == IDC_FWD_204);
+			break;
+		case IDC_FWD_STUFFING:
+			EnableWindow(GetDlgItem(hDlg, IDC_FWD_STUFFING_RATE), IsDlgButtonChecked(hDlg, IDC_FWD_STUFFING));
+			break;
+		case IDC_FWD_PID_ADD:
+			{
+				char szPID[32];
+				int nPID = -1;
+
+				GetDlgItemText(hDlg, IDC_FWD_PID, szPID, sizeof(szPID));
+				sscanf(szPID, v->fDecimalPIDs ? "%d" : "%x", &nPID);
+				if (nPID < 0 || nPID > 0x1fff)
+					MessageBox(hDlg, "Invalid value - PID must be in range", gszAppName, MB_ICONSTOP);
+				else
+				{
+					bList[nPID >> 3] |= 1 << (nPID & 7);
+					ShowFilterPIDs(hDlg, bList);
+					SetDlgItemText(hDlg, IDC_FWD_PID, "");
+				}
+				SetFocus(GetDlgItem(hDlg, IDC_FWD_PID));
+			}
+			break;
+		case IDC_FWD_PID_DELETE:
+			{
+				int nItem = SendDlgItemMessage(hDlg, IDC_FWD_PID_LIST, LB_GETCURSEL, 0, 0);
+				int nPID;
+
+				if (nItem == LB_ERR)
+				{
+					MessageBox(hDlg, "Select a PID to remove from the list first", gszAppName, MB_ICONSTOP);
+					break;
+				}
+				nPID = SendDlgItemMessage(hDlg, IDC_FWD_PID_LIST, LB_GETITEMDATA, nItem, 0);
+				bList[nPID >> 3] &= ~(1 << (nPID & 7));
+				ShowFilterPIDs(hDlg, bList);
+			}
+			break;
+		case IDC_FWD_PID_CLEAR:
+			memset(bList, 0, sizeof(bList));
+			ShowFilterPIDs(hDlg, bList);
+			break;
+		case IDC_FWD_PID_LOAD:
+		case IDC_FWD_PID_SAVE:
+			LoadOrSaveFilterPIDs(hDlg, bList, LOWORD(wParam) == IDC_FWD_PID_SAVE);
+			break;
+		}
+		break;
+	}
+	return FALSE;
 }
 
 #endif PRO

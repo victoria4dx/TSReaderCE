@@ -8,6 +8,7 @@
 
 #include "TSReader.h"
 #include "resource.h"
+#include "ui_257.h"
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -15,13 +16,14 @@ extern char szLiteWarning[];
 extern char gszKeyName[];
 extern char gszMainClass[];
 char gszProfileClassName[] = {"TSReader.Profile"};
-char gszProfilesKeyName[] = {"Software\\TSReaderPro"};	// must be the parent of gszKeyName (TSReader.c)
+char gszProfilesKeyName[64] = {"Software\\TSReaderPro"};	// must be the parent of gszKeyName (TSReader.c)
 
 typedef struct _tagProfileList
 {
 	char szProfileName[MAX_PATH];
 	char szSourceName[MAX_PATH];
 	int nDeviceNumber;
+	char szCommandLine[260];
 } PROFILELIST, *PPROFILELIST;
 
 PPROFILELIST pl;
@@ -208,6 +210,10 @@ int CALLBACK ProfileListCompareFunc(LPARAM lParam1, LPARAM lParam2, LPARAM lPara
 				lstrcpy(szText2, szSourcePtr + sizeof(szSearchString) - 1);
 		}
 		break;
+	case 4:
+		lstrcpy(szText1, pl[nIndex1].szCommandLine);
+		lstrcpy(szText2, pl[nIndex2].szCommandLine);
+		break;
 	}
 
     // Compare the specified column. 
@@ -272,6 +278,9 @@ void LoadProfiles(HWND hWnd)
 						lstrcpy(pl[v->nProfileCount].szProfileName, szFoundKeyName);
 						dwDataSize = sizeof(pl[v->nProfileCount].szSourceName);
 						RegQueryValueEx(hkProfile, "SourceName", NULL, &dwType, (BYTE *)pl[v->nProfileCount].szSourceName, &dwDataSize);						
+						dwDataSize = sizeof(pl[v->nProfileCount].szCommandLine) - 1;
+						if (RegQueryValueEx(hkProfile, "ProfileCommandLine", NULL, &dwType, (BYTE *)pl[v->nProfileCount].szCommandLine, &dwDataSize) != ERROR_SUCCESS || dwType != REG_SZ)
+							pl[v->nProfileCount].szCommandLine[0] = '\0';
 						pl[v->nProfileCount].nDeviceNumber = -1;	// signals no multiple devices
 						// Load the source to see if this supports multiple devices
 						hSource = LoadLibrary(pl[v->nProfileCount].szSourceName);
@@ -347,7 +356,12 @@ void GetProfileDispInfo(LV_DISPINFO *pnmv)
 
 				szSourcePtr = strstr(pl[nProfileIndex].szSourceName, szSearchString);
 				if (szSourcePtr != NULL)
+				{
 					lstrcpy(pnmv->item.pszText, szSourcePtr + sizeof(szSearchString) - 1);
+					szSourcePtr = strrchr(pnmv->item.pszText, '.');		// without .dll
+					if (szSourcePtr != NULL)
+						*szSourcePtr = '\0';
+				}
 				else
 					pnmv->item.pszText[0] = '\0';
 			}
@@ -382,6 +396,9 @@ void GetProfileDispInfo(LV_DISPINFO *pnmv)
 				else
 					pnmv->item.pszText[0] = '\0';
 			}
+			break;
+		case 4:	// command line
+			lstrcpyn(pnmv->item.pszText, pl[nProfileIndex].szCommandLine, pnmv->item.cchTextMax);
 			break;
 		}
 	}
@@ -826,6 +843,25 @@ void ProfileSheetContextMenu(HWND hWnd, LPARAM lParam)
 	DestroyMenu(hMenu); 
 }
 
+// The settings of the profile aren't loaded in the browser
+static BOOL GetProfileCommandLine(char * szProfileName, char * szCommandLine, DWORD dwSize)
+{
+	char szKey[MAX_PATH * 2];
+	HKEY hKey;
+	DWORD dwType = 0, dwLength = dwSize - 1;
+	BOOL fFound;
+
+	memset(szCommandLine, 0, dwSize);
+	wsprintf(szKey, "%s\\TSReader%s%s", gszProfilesKeyName, lstrlen(szProfileName) ? "-" : "", szProfileName);
+	if (RegOpenKeyEx(HKEY_CURRENT_USER, szKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+		return FALSE;
+	fFound = RegQueryValueEx(hKey, "ProfileCommandLine", NULL, &dwType, (BYTE *)szCommandLine, &dwLength) == ERROR_SUCCESS && dwType == REG_SZ;
+	RegCloseKey(hKey);
+	if (!fFound)
+		szCommandLine[0] = '\0';
+	return lstrlen(szCommandLine) != 0;
+}
+
 BOOL OKToDestroyOtherWindows(HWND hWnd)
 {
 	int nProfile;
@@ -972,8 +1008,13 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 			ListView_InsertColumn(v->hWndProfileLV, nColumnPosition++, &lvc); 
 
 			lvc.fmt = LVCFMT_CENTER; 
-			lvc.cx = 110; 
-			lstrcpy(szTemp, TEXT("Currently Active"));
+			lvc.cx = 70; 
+			lstrcpy(szTemp, TEXT("Active"));
+			ListView_InsertColumn(v->hWndProfileLV, nColumnPosition++, &lvc); 
+
+			lvc.fmt = LVCFMT_LEFT; 
+			lvc.cx = 100; 
+			lstrcpy(szTemp, TEXT("Command-line"));
 			ListView_InsertColumn(v->hWndProfileLV, nColumnPosition++, &lvc); 
 
 			// Create the rebar
@@ -1199,6 +1240,7 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 			}
 			break;
 		case ID_FILE_LAUNCHPROFILE:
+		case ID_FILE_LAUNCHPROFILE_NO_COMMAND_LINE:
 			{
 				char szProfileName[MAX_PATH] = {0};
 				if (GetSelectedProfile(szProfileName, sizeof(szProfileName)) != -1)
@@ -1229,13 +1271,13 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 						}
 						else
 						{
-							v->fContinueAfterProfileBrowser = TRUE;
+							v->fContinueAfterProfileBrowser = LOWORD(wParam) == ID_FILE_LAUNCHPROFILE ? TRUE : PROFILE_NO_COMMAND_LINE;
 						}
 						DestroyWindow(hWnd);
 					}
 					else
 					{
-						char szCommandLine[256];
+						char szCommandLine[1024];
 
 						if (hWndOtherTSReader != NULL)
 						{
@@ -1247,11 +1289,23 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 						{
 							char szTemp[256] = {0};
 
-							GetModuleFileName(v->hInstance, szCommandLine, sizeof(szCommandLine));
+							szCommandLine[0] = '"';
+							GetModuleFileName(v->hInstance, szCommandLine + 1, MAX_PATH);
+							lstrcat(szCommandLine, "\"");
 							if (lstrlen(v->szProfileName))
 							{
 								wsprintf(szTemp, " -L \"%s\"", v->szProfileName);
 								lstrcat(szCommandLine, szTemp);
+							}
+							if (LOWORD(wParam) == ID_FILE_LAUNCHPROFILE)
+							{
+								char szProfileCommandLine[260];
+
+								if (GetProfileCommandLine(v->szProfileName, szProfileCommandLine, sizeof(szProfileCommandLine)))
+								{
+									lstrcat(szCommandLine, " ");
+									lstrcat(szCommandLine, szProfileCommandLine);
+								}
 							}
 							if (WinExec(szCommandLine, SW_SHOW) <= 31)
 								MessageBox(hWnd, "Unable to start TSReader profile running", gszAppName, MB_ICONSTOP);
@@ -1264,6 +1318,13 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 					SetFocus(v->hWndProfileLV);
 				}
 			}
+			break;
+		case ID_FILE_EXPORT_PROFILES:
+			ExportProfiles(hWnd);
+			break;
+		case ID_FILE_IMPORT_PROFILES:
+			if (ImportProfiles(hWnd))
+				SendMessage(hWnd, WM_COMMAND, ID_VIEW_REFRESH, 0);
 			break;
 		case ID_FILE_CREATEDESKTOPSHORTCUT:
 			{

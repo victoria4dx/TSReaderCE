@@ -19,6 +19,7 @@ struct mad_synth	Synth[REAL_MAX_ES_PARSERS];
 mad_timer_t			Timer[REAL_MAX_ES_PARSERS];
 
 #define INPUT_BUFFER_SIZE	(4096)
+#define MAXIMUM_INPUT		(256 * 1024)		// without enough audio in it there's no picture
 
 BOOL MPEGAInit(int nES)
 {
@@ -54,16 +55,49 @@ static signed short MadFixedToSshort(mad_fixed_t Fixed)
 	return((signed short)Fixed);
 }
 
+// The decoder knows better than the search for a header what the stream is
+static void SetParsedMPEGAudio(const struct mad_header * pHeader, PPARSEDMPEGAUDIO pMPEG)
+{
+	static const int nBitRates[3][15] =
+	{
+		{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
+		{0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
+		{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}
+	};
+	int i;
+
+	if (pHeader->layer < MAD_LAYER_I || pHeader->layer > MAD_LAYER_III || (pHeader->flags & MAD_FLAG_LSF_EXT))
+		return;
+	pMPEG->layer = 4 - pHeader->layer;
+	for (i = 1; i < 15; i++)
+	{
+		if (nBitRates[pHeader->layer - 1][i] == (int)(pHeader->bitrate / 1000))
+			pMPEG->bitrate_index = i;
+	}
+	pMPEG->mode = 3 - pHeader->mode;
+	switch (pHeader->samplerate)
+	{
+	case 44100:
+		pMPEG->sampling_frequency = 0;
+		break;
+	case 48000:
+		pMPEG->sampling_frequency = 1;
+		break;
+	case 32000:
+		pMPEG->sampling_frequency = 2;
+		break;
+	}
+}
+
 DWORD WINAPI MPEGAudioDecoderThread(LPVOID lpv)
 {
 	PESPARSERINFO esparserinfo = (PESPARSERINFO)lpv;
 	int nSampleCount = 0;
 	int nDestWidth = 240;
 	int nDestHeight = 52;
-	int fTimeoutCounter = 0;
-	int nReadSize, nRemaining;
+	int nInput = 0;
+	BOOL fNeedData = TRUE;
 	int nSampleWriteIndex = 0;
-	unsigned char * pReadStart;
 	BYTE * pThumbnail;
 	signed short * pSamples;
 	BYTE InputBuffer[INPUT_BUFFER_SIZE+MAD_BUFFER_GUARD];
@@ -83,71 +117,43 @@ DWORD WINAPI MPEGAudioDecoderThread(LPVOID lpv)
 	}
 
 	pThumbnail = LocalAlloc(LPTR, nDestWidth * nDestHeight * 3);
-	pSamples = LocalAlloc(LMEM_FIXED, sizeof(signed short) * SAMPLES_REQUIRED);
+	pSamples = LocalAlloc(LPTR, sizeof(signed short) * SAMPLES_REQUIRED);
 
 	MPEGAInit(esparserinfo->nES);
 	do
 	{
-		int nReadLength;
 		int i;
 
 		if (v->fRunning == FALSE)
 			break;
 
-		if(Stream[esparserinfo->nES].next_frame != NULL)
+		if (fNeedData)
 		{
-			nRemaining = Stream[esparserinfo->nES].bufend - Stream[esparserinfo->nES].next_frame;
-			memmove(InputBuffer, Stream[esparserinfo->nES].next_frame, nRemaining);
-			pReadStart = InputBuffer + nRemaining;
-			nReadSize = INPUT_BUFFER_SIZE - nRemaining;
-			nReadLength = 0;
-		}
-		else
-		{
-			nReadSize=INPUT_BUFFER_SIZE;
-			pReadStart=InputBuffer;
-			nRemaining=0;
-			nReadLength = ReadFromMPEG2ESPipe(pReadStart, nReadSize, esparserinfo->nES);
-			if (nReadLength == 0)
-				break;
-		}
-		
-		mad_stream_buffer(&Stream[esparserinfo->nES], InputBuffer, nReadLength + nRemaining);
-		Stream[esparserinfo->nES].error = 0;
-		if(mad_frame_decode(&Frame[esparserinfo->nES], &Stream[esparserinfo->nES]))
-		{
-			if(Stream[esparserinfo->nES].error != MAD_ERROR_LOSTSYNC)
-			{
-				char szTemp[128];
-				wsprintf(szTemp,"%s: recoverable frame level error (%s) %d\n",
-						"TSReader",mad_stream_errorstr(&Stream[esparserinfo->nES]), esparserinfo->nProgramNumber);
-				//OutputDebugString(szTemp);
-			}
-			//continue;
-		}
-		else
-		{
-			if(Stream[esparserinfo->nES].error == MAD_ERROR_BUFLEN)
-				continue;
-			else
-			{
-				char szTemp[128];
-				wsprintf(szTemp,"%s: unrecoverable frame level error (%s) %d\n",
-						"TSReader",mad_stream_errorstr(&Stream[esparserinfo->nES]), esparserinfo->nProgramNumber);
-				//OutputDebugString(szTemp);
-				//break;
-			}
-		}
+			// What wasn't used goes to the start of the buffer, new data follows
+			int nRemaining = 0;
 
-		if (!Stream[esparserinfo->nES].sync)
+			if (Stream[esparserinfo->nES].next_frame != NULL)
+			{
+				nRemaining = Stream[esparserinfo->nES].bufend - Stream[esparserinfo->nES].next_frame;
+				if (nRemaining >= INPUT_BUFFER_SIZE)
+					nRemaining = 0;			// no frame is this long
+				memmove(InputBuffer, Stream[esparserinfo->nES].next_frame, nRemaining);
+			}
+			nInput += INPUT_BUFFER_SIZE - nRemaining;
+			if (nInput > MAXIMUM_INPUT)
+				break;
+			if (ReadFromMPEG2ESPipe(InputBuffer + nRemaining, INPUT_BUFFER_SIZE - nRemaining, esparserinfo->nES) == 0)
+				break;
+			mad_stream_buffer(&Stream[esparserinfo->nES], InputBuffer, INPUT_BUFFER_SIZE);
+			Stream[esparserinfo->nES].error = 0;
+			fNeedData = FALSE;
+		}
+		if (mad_frame_decode(&Frame[esparserinfo->nES], &Stream[esparserinfo->nES]))
 		{
-			fTimeoutCounter++;
-			if (fTimeoutCounter > 10000)
-				break;		// ?? no idea if this is right
+			if (!MAD_RECOVERABLE(Stream[esparserinfo->nES].error))
+				fNeedData = TRUE;			// MAD_ERROR_BUFLEN: the buffer has no complete frame any more
 			continue;
 		}
-		else
-			fTimeoutCounter = 0;
 
 		mad_timer_add(&Timer[esparserinfo->nES], Frame[esparserinfo->nES].header.duration);
 		mad_synth_frame(&Synth[esparserinfo->nES], &Frame[esparserinfo->nES]);
@@ -174,6 +180,13 @@ DWORD WINAPI MPEGAudioDecoderThread(LPVOID lpv)
 			break;
 	} while (TRUE);
 
+	if (nSampleCount && v->fRunning)
+	{
+		PPARSEDMPEGAUDIO pMPEG = (PPARSEDMPEGAUDIO)v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData;
+
+		if (pMPEG != NULL)
+			SetParsedMPEGAudio(&Frame[esparserinfo->nES].header, pMPEG);
+	}
 	GenerateAudioThumbnail(pSamples, MAD_NCHANNELS(&Frame[esparserinfo->nES].header), nDestWidth, nDestHeight, pThumbnail,
 		                   v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
 

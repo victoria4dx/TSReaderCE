@@ -19,6 +19,10 @@
 #define IDI_USALS                       116
 #define IDD_SCAN_ATSC_QAM_RANGE_START   117
 #define IDD_SCAN_ATSC_QAM_RANGE         117
+#define IDD_CUSTOM_DISEQC               118
+#define IDI_TUNE                        119
+#define IDD_SATCODX_WARNING             120
+#define IDD_DELETE_DVBT                 122
 #define IDD_DVB_LOGO                    1000
 #define IDC_SPECTRUM_INVERSE            1000
 #define IDC_SPECTRUM_NORMAL             1001
@@ -28,6 +32,7 @@
 #define IDC_TERRESTRIAL_LIST            1005
 #define IDC_NO_LNB_POWER                1006
 #define IDC_ATSC_CHANNEL                1007
+#define IDC_DVBS2_ROLLOFF_020           1007
 #define IDC_ATSC_SCAN                   1008
 #define IDC_ATSC_SCAN_PROGRESS          1009
 #define IDC_ATSC_SCAN_STATUS            1010
@@ -46,6 +51,7 @@
 #define IDD_TUNE_TWINHAN                1025
 #define IDD_TUNE_DVBS                   1025
 #define IDC_LNB_TYPE                    1025
+#define IDC_AUTO_SCAN                   1025
 #define IDD_TUNE_DSS                    1026
 #define IDC_LNB_A                       1026
 #define IDD_TUNE_ATSC                   1027
@@ -79,6 +85,7 @@
 #define IDC_HORZ                        1039
 #define IDC_QAM_TYPE_IRC                1039
 #define IDD_TUNE_ISDBT                  1039
+#define IDD_TUNE_DVBC2                  1040
 #define IDC_VERT                        1040
 #define IDC_QAM_TYPE_HRC                1040
 #define IDC_SR                          1041
@@ -95,8 +102,10 @@
 #define IDC_STORE_POSITION              1046
 #define IDC_UDP_MULTICAST_ADDRESS       1046
 #define IDC_GOTO_POSITION               1047
+#define IDC_DVBS2_ROLLOFF_035           1047
 #define IDC_UDP_MULTICAST_PORT          1047
 #define IDC_DISABLE_LIMITS              1048
+#define IDC_DVBS2_ROLLOFF_025           1048
 #define IDC_DVBT_SCAN_STATUS            1048
 #define IDC_SET_WEST_LIMIT              1049
 #define IDC_SET_EAST_LIMIT              1050
@@ -171,15 +180,8 @@
 #define IDC_ADD_MUX_LINEAR              1103
 #define IDC_POSITIONER_ORBITAL_LOCATION 1104
 #define IDC_ADD_MUX_CIRCULAR            1104
-#define IDC_CHECK1                      1104
-#define IDC_ISDBT_SCAN_PROGRESS         1105
-#define IDC_ISDBT_SCAN_STATUS           1106
-#define IDC_ISDBT_SCAN                  1107
-#define IDC_ISDBT_EDIT                  1108
-#define IDC_ISDBT_ADD                   1109
-#define IDC_ISDBT_DELETE                1110
-#define IDC_ISDBT_CHANNEL               1111
-#define IDC_ISDBT_LIST                  1112
+#define IDC_UDP_LOG_RTP_LOSS            1104
+#define IDC_UDP_DEBUG_WINDOW            1105
 #define IDC_POSITIONER_NORTH            1113
 #define IDC_POSITIONER_SOUTH            1114
 #define IDC_POSITIONER_EAST             1115
@@ -188,14 +190,30 @@
 #define IDC_POSITIONER_SAT_EAST         1117
 #define IDC_POSITIONER_SAT_WEST         1118
 #define IDC_POSITIONER_DEBUG            1119
+#define IDC_POSITIONER_CUSTOM           1120
+#define IDC_POSITIONER_DISEQC_STRING    1121
+#define IDC_SATCODX_DONT_ASK            1123
+#define IDC_DVBS2_PILOT                 1124
+#define IDC_BANDWIDTH                   1125
+#define IDC_UDP_MINIMAL_BUFFERING       1127
+#define IDC_UDP_NO_NULL_PACKETS         1128
+#define IDC_UDP_RTP_LOSS_FOLDER         1129
+#define IDC_UDP_IGNORE_FEC              1130
+#define IDC_ISDBT_AMERICAS              1132
+#define IDC_ISDBT_JAPAN                 1133
+#define IDC_STREAM_ID                   1133
+#define IDC_STREAM_ID_CAPTION           1134
+#define IDC_STREAM_ID_NOTE              1135
+#define IDC_UDP_LOG_IP_ERRORS           1136
+#define IDC_STREAM_PLS                  1136
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        118
+#define _APS_NEXT_RESOURCE_VALUE        123
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1120
+#define _APS_NEXT_CONTROL_VALUE         1137
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

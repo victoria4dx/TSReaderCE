@@ -2,7 +2,17 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <time.h>
+#include <stdio.h>
 #include "TSReader.h"
+#include "scte35.h"
+#include "cs_257.h"
+#include "epg_257.h"
+#include "charset_257.h"
+#include "ui_257.h"
+#include "switches_257.h"
+#include "charting_257.h"
+#include "network_257.h"
+#include "source_257.h"
 #include "util.h"
 #include "formatter.h"
 #include "resource.h"
@@ -11,9 +21,9 @@
 int GetTotalPMTChannels();
 BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsEAC3OrAC4AudioStream(int nPMTProgramIndex, int nESIndex);
 void GetLanguageFromDescriptor(char * szLanguage, int nPMTIndex, int nESIndex);
 void XMLExport(HWND hDlg, HANDLE hXMLFile);
-void XMLTVExport(HWND hDlg, HANDLE hXMLFile);
 void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename);
 void RestartTSReader_Stop(HWND hDlg);
 void RestartTSReader_Start(HWND hDlg);
@@ -55,6 +65,15 @@ char szBaseHelp[] = {
 		"201 GRAPH\t\tDisplays a graph\r\n"
 		"201 HELP\t\tThis option\r\n"
 		"201 INFO\t\tGet info on source or mux\r\n"
+		"201 LOG\t\tToggle SCTE-35 logging\r\n"
+		"201 CAPTION\t\tCaption decoder and logging\r\n"
+		"201 FORWARD\t\tStarts or stops a forwarder module\r\n"
+		"201 UDPFORWARD\t\tControls the UDP forwarder\r\n"
+		"201 MENU\t\tRuns a menu item\r\n"
+		"201 PASSWORD\t\tGives the Control Server password\r\n"
+		"201 SCRIPT\t\tEnables script mode\r\n"
+		"201 STREAMMONITOR\tStream Monitor status and errors\r\n"
+		"201 TIMESYNC\t\tSets the time of this PC to the time of the stream\r\n"
 		"201 MANUALCHANNEL\tAdds a manual channel\r\n"
 		"201 PIDS\t\tLists PIDs in the mux\r\n"
 		"201 PLAY\t\tInitiates stream playback\r\n"
@@ -70,6 +89,7 @@ char szBaseHelp[] = {
 		"201 THUMBNAIL\t\tWrites a specified thumbnail\r\n"
 		"201 TUNE\t\tRetunes TSReader\r\n"
 		"201 WINDOW\t\tAlters the TSReader window\r\n"
+		"201 XMLTV\t\tAdds a channel or an event to the EPG\r\n"
 		"201\r\n"
 		"201 Type HELP command for command parameters\r\n"
 		"201\r\n"
@@ -83,10 +103,85 @@ static char szAudioHelp[] = {
 
 static char szExportHelp[] = {
 		"201 EXPORT help\r\n"
+		"201 EXPORT HTML|HTML-options|XML|XMLTV [filename]\r\n"
+		"201 EXPORT XMLTV-n [remap file] [minutes] [filename] [command]\r\n"
+		"201 n: 1 UTC, 2 script format, 4 remap file, 8 no signal info, 16 command, 32 time offset (add them)\r\n"
+		"201 Without a filename the data is sent over this connection\r\n"
+};
+
+static char szXMLTVHelp[] = {
+		"201 XMLTV help\r\n"
+		"201 XMLTV <channel id=\"n-name\">[<transport-stream-ID>n</transport-stream-ID>]</channel>\r\n"
+		"201 XMLTV <programme start=\"\" stop=\"\" channel=\"n-name\"><title></title><desc></desc></programme>\r\n"
+		"201 Times are YYYYMMDDhhmmss +hhmm, UTC without the last part. EXPORT XMLTV-3 writes such lines\r\n"
 };
 
 static char szGraphHelp[] = {
 		"201 GRAPH help\r\n"
+		"201 GRAPH n\t\tShows chart 1 to 11, 0 closes them\r\n"
+		"201 GRAPH REALTIME|AVERAGE\r\n"
+		"201 GRAPH REFRESH milliseconds\r\n"
+		"201 GRAPH POINTS n\tNumber of points in historical charts\r\n"
+		"201 GRAPH SAVE filename\tSaves the open charts as PNG files\r\n"
+		"201 GRAPH SEND\t\tSends them over this connection as hexadecimal text\r\n"
+};
+
+static char szLogHelp[] = {
+		"201 LOG help\r\n"
+		"201 LOG SCTE35 filename\tLogs SCTE-35 messages to a CSV file\r\n"
+		"201 LOG SCTE35 OFF\tStops logging\r\n"
+		"201 LOG TSBITCOUNTER ON|OFF\r\n"
+};
+
+static char szCaptionHelp[] = {
+		"201 CAPTION help\r\n"
+		"201 CAPTION START|STOP\tOpens or closes the caption decoder\r\n"
+		"201 CAPTION LOG options filename\t1 raw user data, 2 EIA-608, 4 EIA-708 (add them)\r\n"
+		"201 CAPTION LOG\t\tStops logging\r\n"
+};
+
+static char szForwardHelp[] = {
+		"201 FORWARD help\r\n"
+		"201 FORWARD START|STOP module description\r\n"
+		"201 FORWARD PIDFILTER [pid pid ...]\tPIDs that are replaced or dropped (0x for hexadecimal)\r\n"
+};
+
+static char szUDPForwardHelp[] = {
+		"201 UDPFORWARD help\r\n"
+		"201 UDPFORWARD ON|OFF\t\tStarts or stops the UDP forwarder\r\n"
+		"201 UDPFORWARD PROGRAM n [address:port]\tForwards program n; without a destination it is no longer forwarded\r\n"
+		"201 UDPFORWARD MUX [address:port]\tThe same for the entire mux while the forwarder is off\r\n"
+		"201 UDPFORWARD STATUS\t\tProgram (0: mux), destination, bytes and errors\r\n"
+};
+
+static char szMenuHelp[] = {
+		"201 MENU help\r\n"
+		"201 MENU n\t\tRuns the menu item with command number n\r\n"
+};
+
+static char szPasswordHelp[] = {
+		"201 PASSWORD help\r\n"
+		"201 PASSWORD password\r\n"
+};
+
+static char szScriptHelp[] = {
+		"201 SCRIPT help\r\n"
+		"201 SCRIPT\t\tSends the byte 0xFF after every command\r\n"
+};
+
+static char szStreamMonitorHelp[] = {
+		"201 STREAMMONITOR help\r\n"
+		"201 STREAMMONITOR START|STOP|STATUS|ERRORS\r\n"
+};
+
+static char szTimingHelp[] = {
+		"201 TIMING help\r\n"
+		"201 TIMING START|STOP\tSends the PCR, PTS and DTS of the selected program\r\n"
+};
+
+static char szTimeSyncHelp[] = {
+		"201 TIMESYNC help\r\n"
+		"201 TIMESYNC\t\tSets the time of this PC to the time of the stream\r\n"
 };
 
 static char szHelpHelp[] = {
@@ -95,6 +190,12 @@ static char szHelpHelp[] = {
 
 static char szInfoHelp[] = {
 		"201 INFO help\r\n"
+		"201 INFO SOURCE\t\tSource information\r\n"
+		"201 INFO MPEG\t\tTable and error counters\r\n"
+		"201 INFO VIDEO\t\tVideo resolution and part of the picture that is black\r\n"
+		"201 INFO ARCHIVE\tState of Record All Programs\r\n"
+		"201 INFO ARCHIVE-SPACE\tFree space for Record All Programs\r\n"
+		"201 INFO ARCHIVE-EPG\tHours the EPG of Record All Programs reaches\r\n"
 };
 
 static char szInfoManualChannel[] = {
@@ -103,6 +204,8 @@ static char szInfoManualChannel[] = {
 
 static char szPlayHelp[] = {
 		"201 PLAY help\r\n"
+		"201 PLAY VLC1-VLC16|FFPLAY|POTPLAYER|ROKU|STRADIS|XNS\r\n"
+		"201 \tPlays the selected program. STOP ends it\r\n"
 };
 
 static char szQuitHelp[] = {
@@ -111,6 +214,9 @@ static char szQuitHelp[] = {
 
 static char szRecordHelp[] = {
 		"201 RECORD help\r\n"
+		"201 RECORD\t\tShows what is being recorded\r\n"
+		"201 RECORD ALL|PROGRAM|D-VHS filename\r\n"
+		"201 RECORD ALL PROGRAMS\tStarts Record All Programs\r\n"
 };
 
 static char szPIDsHelp[] = {
@@ -135,6 +241,10 @@ static char szSourceHelp[] = {
 
 static char szStallHelp[] = {
 		"201 STALL help\r\n"
+		"201 STALL n\t\tWaits for table decoding, at most n tenths of a second\r\n"
+		"201 STALL n THUMBNAILS\tWaits for the thumbnails too\r\n"
+		"201 STALL n TIMED\tWaits n tenths of a second\r\n"
+		"201 STALL n NODATA\tWaits until there's no data for a second\r\n"
 };
 
 static char szStopHelp[] = {
@@ -162,6 +272,18 @@ int SendControlResponse(char * szMessage, int nLength)
 	int nRetVal;
 
 	nRetVal = send(ControlSocket, szMessage, nLength, 0);
+#ifndef LITE
+	if (sw.fControlServerDebug)
+	{
+		char szTemp[1024];
+
+		_snprintf(szTemp, sizeof(szTemp) - 2, "TSReader: CSO: %.*s", nLength, szMessage);
+		szTemp[sizeof(szTemp) - 2] = '\0';
+		if (szTemp[lstrlen(szTemp) - 1] != '\n')
+			lstrcat(szTemp, "\n");
+		OutputDebugString(szTemp);
+	}
+#endif LITE
 #ifdef DEBUG_MESSAGES
 	{
 		char szTemp[10 * 1024];
@@ -194,6 +316,28 @@ void CS__SendHelp(char * szSpacePtr)
 			szHelp = szExportHelp;
 		else if (strcmp(szSpacePtr, "GRAPH") == 0)
 			szHelp = szGraphHelp;
+		else if (strcmp(szSpacePtr, "LOG") == 0)
+			szHelp = szLogHelp;
+		else if (strcmp(szSpacePtr, "CAPTION") == 0)
+			szHelp = szCaptionHelp;
+		else if (strcmp(szSpacePtr, "FORWARD") == 0)
+			szHelp = szForwardHelp;
+		else if (strcmp(szSpacePtr, "UDPFORWARD") == 0)
+			szHelp = szUDPForwardHelp;
+		else if (strcmp(szSpacePtr, "MENU") == 0)
+			szHelp = szMenuHelp;
+		else if (strcmp(szSpacePtr, "PASSWORD") == 0)
+			szHelp = szPasswordHelp;
+		else if (strcmp(szSpacePtr, "SCRIPT") == 0)
+			szHelp = szScriptHelp;
+		else if (strcmp(szSpacePtr, "STREAMMONITOR") == 0)
+			szHelp = szStreamMonitorHelp;
+		else if (strcmp(szSpacePtr, "XMLTV") == 0)
+			szHelp = szXMLTVHelp;
+		else if (strcmp(szSpacePtr, "TIMING") == 0)
+			szHelp = szTimingHelp;
+		else if (strcmp(szSpacePtr, "TIMESYNC") == 0)
+			szHelp = szTimeSyncHelp;
 		else if (strcmp(szSpacePtr, "HELP") == 0)
 			szHelp = szHelpHelp;
 		else if (strcmp(szSpacePtr, "INFO") == 0)
@@ -254,18 +398,20 @@ void CS__Program(char * szSpacePtr)
 
 		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 		{
-			char szResponse[128];
+			char szResponse[640];
 
 			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
 				break;
 			if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
 				continue;
 			if (v->pat.pmt[nPMTIndex].fSetupSDTName && v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
-				wsprintf(szResponse, "202 %5d %s", v->pat.pmt[nPMTIndex].nProgramNumber, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+				wsprintf(szResponse, "202 %5d %s", v->pat.pmt[nPMTIndex].nProgramNumber, Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 			else
 				wsprintf(szResponse, "202 %5d", v->pat.pmt[nPMTIndex].nProgramNumber);
 			if (nPMTIndex == v->nSelectedProgram)
 				lstrcat(szResponse, " *");
+			if (IsProgramScrambled(nPMTIndex))
+				lstrcat(szResponse, " (scrambled)");
 			lstrcat(szResponse, "\r\n");
 			SendControlResponse(szResponse, lstrlen(szResponse));
 		}
@@ -366,13 +512,14 @@ void CS__PIDs(char * szParameters)
 				}
 			}
 
-			sprintf(szResponse, "209 0x%04x %d %d %.2f %.3f \"%s\"\r\n",
+			sprintf(szResponse, "209 0x%04x %d %d %.2f %.3f \"%s\" %d\r\n",
 				    pc[i].nPID,
 					pc[i].nPIDHasContinuityErrors,
 					pc[i].nPIDTEICount,
 					dPercent,
 					dRate,
-					szPIDFirstSpace);
+					szPIDFirstSpace,
+					v->fPIDScrambled[pc[i].nPID & 0x1fff] ? 1 : 0);
 			SendControlResponse(szResponse, lstrlen(szResponse));
 		}
 	}
@@ -420,6 +567,13 @@ void CS__Play(char * szParameters)
 		v->nAutoRecord = AUTO_RECORD_VLC;
 		v->fAutoRecordFromControlServer = TRUE;
 		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_XNSSERVER, 0);
+		fResult = TRUE;
+	}
+	else if (lstrcmp(szParameters, "FFPLAY") == 0 || lstrcmp(szParameters, "POTPLAYER") == 0)
+	{
+		v->nAutoRecord = AUTO_RECORD_VLC;
+		v->fAutoRecordFromControlServer = TRUE;
+		PostMessage(v->hWndMainWindow, WM_COMMAND, szParameters[0] == 'F' ? ID_PLAYBACK_FFPLAY : ID_PLAYBACK_POTPLAYER, 0);
 		fResult = TRUE;
 	}
 	else if (szParameters[0] == 'V' && szParameters[1] == 'L' && szParameters[2] == 'C')
@@ -476,6 +630,12 @@ void CS__Stop(char * szParameters)
 	case STREAM_TO_VLC:
 		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_VLC_1, 0);
 		break;
+	case STREAM_TO_FFPLAY:
+		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_FFPLAY, 0);
+		break;
+	case STREAM_TO_POTPLAYER:
+		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_POTPLAYER, 0);
+		break;
 	case STREAM_TO_ROKU:
 		PostMessage(v->hWndMainWindow, WM_COMMAND, ID_PLAYBACK_ROKUHD1000, 0);
 		break;
@@ -492,7 +652,7 @@ void CS__Reset(char * szParameters)
 {
 	if (szParameters == NULL)
 	{
-		static char szError[] = {"5xx No reset value specified\r\n"};
+		static char szError[] = {"556 No reset value specified\r\n"};
 		SendControlResponse(szError, lstrlen(szError));
 	}
 	else
@@ -520,6 +680,13 @@ void CS__Record(char * szParameters)
 {
 	if (szParameters == NULL)
 	{
+#ifdef PRO
+		if (v->fRecording == FALSE && v->fArchiveRunning)
+		{
+			Reply("207 Recording ALL PROGRAMs\r\n");
+			return;
+		}
+#endif PRO
 		if (v->fRecording == FALSE)
 		{
 			static char szError[] = {"517 Not currently recording\r\n"};
@@ -530,8 +697,10 @@ void CS__Record(char * szParameters)
 			if (v->fRecordAllTS == TRUE)
 			{
 				// record all
-				char szOK[128];
-				sprintf(szOK, "207 Recording ALL to \"%s\" %.3f GB recorded\r\n", v->szRecordFile, v->dTotalRecorded / 1024.0 / 1024.0 / 1024.0);
+				char szOK[MAX_PATH + 128];
+				char szElapsed[32];
+				FormatRecordingTime(szElapsed);
+				sprintf(szOK, "207 Recording ALL to \"%s\" %.3f GB recorded. Elapsed time: %s\r\n", v->szRecordFile, v->dTotalRecorded / 1024.0 / 1024.0 / 1024.0, szElapsed);
 				SendControlResponse(szOK, lstrlen(szOK));
 			}
 			else
@@ -557,6 +726,12 @@ void CS__Record(char * szParameters)
 					case STREAM_TO_VLC:
 						lstrcpy(szOK, "207 Streaming to VLC\r\n");
 						break;
+					case STREAM_TO_FFPLAY:
+						lstrcpy(szOK, "207 Streaming to FFPLAY\r\n");
+						break;
+					case STREAM_TO_POTPLAYER:
+						lstrcpy(szOK, "207 Streaming to POTPLAYER\r\n");
+						break;
 					case STREAM_TO_ROKU:
 						lstrcpy(szOK, "207 Streaming to ROKU\r\n");
 						break;
@@ -568,8 +743,10 @@ void CS__Record(char * szParameters)
 				}
 				else
 				{
-					char szOK[128];
-					sprintf(szOK, "207 Recording PROGRAM to \"%s\" %.3f GB recorded\r\n", v->szRecordFile, v->dTotalRecorded / 1024.0 / 1024.0 / 1024.0);
+					char szOK[MAX_PATH + 128];
+					char szElapsed[32];
+					FormatRecordingTime(szElapsed);
+					sprintf(szOK, "207 Recording PROGRAM to \"%s\" %.3f GB recorded. Elapsed time: %s\r\n", v->szRecordFile, v->dTotalRecorded / 1024.0 / 1024.0 / 1024.0, szElapsed);
 					SendControlResponse(szOK, lstrlen(szOK));
 				}
 			}
@@ -607,6 +784,21 @@ void CS__Record(char * szParameters)
 			SendControlResponse(szError, lstrlen(szError));
 			return;
 		}
+#ifdef PRO
+		if (lstrcmp(szParameters, "ALL") == 0 && lstrcmpi(szSpace + 1, "PROGRAMS") == 0)
+		{
+			// The archive mode with the settings it was last used with
+			if (v->fArchiveRunning)
+			{
+				SendControlResponse(szError506, lstrlen(szError506));
+				return;
+			}
+			v->fAutomaticRecordAll = TRUE;
+			PostMessage(v->hWndMainWindow, WM_COMMAND, ID_RECORD_RECORDALLPROGRAMS, 0);
+			SendControlResponse(szOK304, lstrlen(szOK304));
+			return;
+		}
+#endif PRO
 		if (lstrcmp(szParameters, "ALL") == 0)
 		{
 			lstrcpy(v->szAutoRecordFile, szSpace + 1);
@@ -643,6 +835,8 @@ void CS__Export(char * szParameters)
 	int nHTMLExportOptions = 0xffff;
 
 	char * szSpace;
+	char szFilename[MAX_PATH];
+	BOOL fSendFile = FALSE;
 	static char szOK[] = {"309 Data exported\r\n"};
 	static char szOpenError[] = {"520 Unable to open export file\r\n"};
 
@@ -654,13 +848,27 @@ void CS__Export(char * szParameters)
 	}
 
 	szSpace = strstr(szParameters, " ");
-	if (szSpace == NULL)
+	if (strnicmp(szParameters, "XMLTV", 5) == 0 && (szParameters[5] == '\0' || szParameters[5] == ' ' || szParameters[5] == '-'))
 	{
-		static char szError[] = {"513 No EXPORT filename specified\r\n"};
-		SendControlResponse(szError, lstrlen(szError));
+		CS__ExportXMLTV(szParameters[5] == '-' ? atoi(&szParameters[6]) : -1, szSpace != NULL ? szSpace + 1 : NULL);
 		return;
 	}
-	*szSpace = '\0';
+	if (szSpace == NULL || szSpace[1] == '\0')
+	{
+		// No filename: send it over this connection
+		char szTempPath[MAX_PATH];
+
+		if (GetTempPath(sizeof(szTempPath), szTempPath) == 0 || GetTempFileName(szTempPath, "TSR", 0, szFilename) == 0)
+		{
+			SendControlResponse(szOpenError, lstrlen(szOpenError));
+			return;
+		}
+		fSendFile = TRUE;
+	}
+	else
+		lstrcpyn(szFilename, szSpace + 1, sizeof(szFilename));
+	if (szSpace != NULL)
+		*szSpace = '\0';
 	strupr(szParameters);
 
 	if (strstr(szParameters, "HTML-") != NULL)
@@ -672,7 +880,7 @@ void CS__Export(char * szParameters)
 	{
 		HANDLE hHTMLFile;
 
-		hHTMLFile = CreateFile(szSpace + 1,
+		hHTMLFile = CreateFile(szFilename,
 							  GENERIC_WRITE,
 							  0,
 							  (LPSECURITY_ATTRIBUTES) NULL,
@@ -681,8 +889,10 @@ void CS__Export(char * szParameters)
 							  (HANDLE) NULL);
 		if (hHTMLFile != INVALID_HANDLE_VALUE)					
 		{
-			HTMLExport(hHTMLFile, nHTMLExportOptions, szSpace + 1);
+			HTMLExport(hHTMLFile, nHTMLExportOptions, szFilename);
 			CloseHandle(hHTMLFile);
+			if (fSendFile)
+				CS__SendExportFile(szFilename);
 			SendControlResponse(szOK, lstrlen(szOK));
 			return;
 		}
@@ -693,7 +903,7 @@ void CS__Export(char * szParameters)
 	{
 		HANDLE hXMLFile;
 
-		hXMLFile = CreateFile(szSpace + 1,
+		hXMLFile = CreateFile(szFilename,
 							  GENERIC_WRITE,
 							  0,
 							  (LPSECURITY_ATTRIBUTES) NULL,
@@ -704,27 +914,8 @@ void CS__Export(char * szParameters)
 		{
 			XMLExport(v->hWndMainWindow, hXMLFile);
 			CloseHandle(hXMLFile);
-			SendControlResponse(szOK, lstrlen(szOK));
-			return;
-		}
-		SendControlResponse(szOpenError, lstrlen(szOpenError));
-		return;
-	}
-	else if (lstrcmp(szParameters, "XMLTV") == 0)
-	{
-		HANDLE hXMLFile;
-
-		hXMLFile = CreateFile(szSpace + 1,
-							  GENERIC_WRITE,
-							  0,
-							  (LPSECURITY_ATTRIBUTES) NULL,
-							  CREATE_ALWAYS,
-							  FILE_ATTRIBUTE_NORMAL,
-							  (HANDLE) NULL);
-		if (hXMLFile != INVALID_HANDLE_VALUE)					
-		{
-			XMLTVExport(v->hWndMainWindow, hXMLFile);
-			CloseHandle(hXMLFile);
+			if (fSendFile)
+				CS__SendExportFile(szFilename);
 			SendControlResponse(szOK, lstrlen(szOK));
 			return;
 		}
@@ -734,6 +925,8 @@ void CS__Export(char * szParameters)
 	else
 	{
 		static char szError[] = {"514 Export mode not supported\r\n"};
+		if (fSendFile)
+			DeleteFile(szFilename);
 		SendControlResponse(szError, lstrlen(szError));
 		return;
 	}
@@ -743,7 +936,7 @@ void SendControlserverStatistics(int nTable, char * szTableName)
 {
 	char szOutput[256];
 
-	wsprintf(szOutput, "208 %s Sections: %d CRC Errors: %d\r\n",
+	wsprintf(szOutput, "208 %s Sections: %I64u CRC Errors: %I64u\r\n",
 		     szTableName,
 			 v->nSIParserPackets[nTable], v->nSIParserCRCs[nTable]);
 	SendControlResponse(szOutput, lstrlen(szOutput));	
@@ -888,11 +1081,11 @@ void CS__GetInfo(char * szParameters)
 
 		for (nLine = 0; nLine < 10; nLine++)
 		{
-			char szTemp[128];
+			char szTemp[512];
 			GetSourceInfoLine(nLine, szTemp);
 			if (lstrlen(szTemp))
 			{
-				char szOutput[128];
+				char szOutput[520];
 				wsprintf(szOutput, "208 %s\r\n", szTemp);
 				SendControlResponse(szOutput, lstrlen(szOutput));
 			}
@@ -916,7 +1109,7 @@ void CS__GetInfo(char * szParameters)
 		SendControlserverStatistics(SI_PARSER_STATS_CAT, "CAT");
 		SendControlserverStatistics(SI_PARSER_STATS_PMT, "PMT");
 		SendControlserverStatistics(SI_PARSER_STATS_NIT, szNITLabel);
-		if (v->nNetworkPID != 0x0ffe)
+		if (v->nNetworkPID != 0x0ffe && v->nNetworkPID != SCTE65_PID)
 		{
 			SendControlserverStatistics(SI_PARSER_STATS_SDT, szSDTLabel);
 			SendControlserverStatistics(SI_PARSER_STATS_EIT, "EIT");
@@ -956,6 +1149,30 @@ void CS__GetInfo(char * szParameters)
 	else
 	{
 		static char szError[] = {"535 INFO mode not supported\r\n"};
+		if (lstrcmp(szParameters, "VIDEO") == 0)
+		{
+			CS__InfoVideo();
+			return;
+		}
+#ifdef PRO
+		if (lstrcmp(szParameters, "ARCHIVE") == 0 || lstrcmp(szParameters, "ARCHIVE-SPACE") == 0
+			|| lstrcmp(szParameters, "ARCHIVE-EPG") == 0)
+		{
+			if (!v->fArchiveRunning)
+			{
+				Reply("604 ARCHIVE mode not running\r\n");
+				return;
+			}
+			if (szParameters[7] == '\0')
+				SendArchiveStatus();
+			else if (szParameters[8] == 'E')
+				SendArchiveEPG();
+			else
+				SendArchiveSpace();
+			SendControlResponse(szInfoComplete, lstrlen(szInfoComplete));
+			return;
+		}
+#endif PRO
 		SendControlResponse(szError, lstrlen(szError));
 		return;
 	}
@@ -1184,9 +1401,16 @@ void SendRequestedData(int nDataRequestlParam)
 		{
 		default:
 			nItemIndex = nDataRequestlParam - SI_PARSER_CDT;
-			szResponse = FormatCDTEntry(nItemIndex);
+			if (v->fISDB)
+			{
+				Iip_Format(v->szSIFormatBuffer, nItemIndex);
+				szResponse = v->szSIFormatBuffer;
+			}
+			else
+				szResponse = FormatCDTEntry(nItemIndex);
 			break;
 		case 0x1ffb:
+		case SCTE65_PID:
 			nItemIndex = nDataRequestlParam - SI_PARSER_RRT;
 			szResponse = FormatRRTEntry(nItemIndex);
 			break;
@@ -1258,7 +1482,13 @@ void SendRequestedData(int nDataRequestlParam)
 		break;
 	case SI_PARSER_SIT:
 		nItemIndex = nDataRequestlParam - SI_PARSER_SIT;
-		szResponse = FormatSITEntry(nItemIndex);
+		if (v->nNetworkPID == 0x0010)
+		{
+			Mip_Format(v->szSIFormatBuffer);
+			szResponse = v->szSIFormatBuffer;
+		}
+		else
+			szResponse = FormatSITEntry(nItemIndex);
 		break;
 	case SI_PARSER_MMT:
 		nItemIndex = nDataRequestlParam - SI_PARSER_MMT;
@@ -1266,7 +1496,13 @@ void SendRequestedData(int nDataRequestlParam)
 		break;
 	case SI_PARSER_NIT:
 		nItemIndex = nDataRequestlParam - SI_PARSER_NIT;
-		szResponse = FormatNITEntry(nItemIndex, FALSE);
+		if (v->nNetworkPID == SCTE65_PID)
+		{
+			Scte65_Format(v->szSIFormatBuffer, nItemIndex);
+			szResponse = v->szSIFormatBuffer;
+		}
+		else
+			szResponse = FormatNITEntry(nItemIndex, FALSE);
 		break;
 	case SI_PARSER_PAT:
 		szResponse = FormatPAT(FALSE, v->nExportSITables);
@@ -1277,7 +1513,7 @@ void SendRequestedData(int nDataRequestlParam)
 		break;
 	case SI_PARSER_ES:
 		nItemIndex = nDataRequestlParam - SI_PARSER_ES;	// this isn't the index, it's the ES PID
-		szResponse = FormatESEntry(nItemIndex);
+		szResponse = FormatESEntry(nItemIndex, NULL);
 		break;
 	case SI_PARSER_SDT:
 	case SI_PARSER_VCT:
@@ -1407,22 +1643,28 @@ DWORD WINAPI ControlServerXMLStreamer(LPVOID lpv)
 							case 0x02:	// MPEG-2
 							case 0x10:	// MPEG-4
 							case 0x1b:	// H264
+							case 0x21:	// JPEG 2000 video
+							case 0x24:	// H.265 video
+							case 0x32:	// H.266 video
 							case 0xea:	// VC1
 								nService = SERVICE_VIDEO;
 								break;
 							case 0x03:	// MPEG-1
 							case 0x04:	// MPEG-2
+							case 0x0f:	// MPEG-2 AAC
 							case 0x11:	// MPEG-4
 							case 0x81:	// AC3
 							case 0x83:	// LPCM
 							case 0x85:	// DTS
+							case 0x87:	// E-AC3
 							case 0xe6:	// WM9
 								nService = SERVICE_AUDIO;
 								break;
 							case 0x06:			// perhaps AC3/PCM. Let's see if there's an AC3 descriptor
 								if (   IsAC3AudioStream(nPMTIndex, nESIndex) == TRUE
 									|| IsPCMAudioStream(nPMTIndex, nESIndex) == TRUE
-									|| IsDTSAudioStream(nPMTIndex, nESIndex) == TRUE)
+									|| IsDTSAudioStream(nPMTIndex, nESIndex) == TRUE
+									|| IsEAC3OrAC4AudioStream(nPMTIndex, nESIndex) == TRUE)
 									nService = SERVICE_AUDIO;
 								else if (IsTeleTextOrVBIStream(nPMTIndex, nESIndex) == TRUE)
 									nService = SERVICE_TELETEXT;
@@ -1558,7 +1800,7 @@ DWORD WINAPI ControlServerXMLStreamer(LPVOID lpv)
 								 v->hSDTRootTreeItem,
 								 SI_PARSER_SDT + nChannelNumber,
 							     v->pChannelData[nChannelNumber]->nChannelNumber,
-								 v->pChannelData[nChannelNumber]->szShortName,
+								 Text_ShortNameANSI(nChannelNumber),
 								 nChannelNumber,
 								 szPIDAttribute);
 						SendControlResponse(szTemp, lstrlen(szTemp));						
@@ -1643,9 +1885,10 @@ DWORD WINAPI ControlServerXMLStreamer(LPVOID lpv)
 							}
 							break;
 						case 0x1ffb:
+						case SCTE65_PID:
 							{
-								wsprintf(szTemp, " <STT level='1' id=\"%08x\" parent=\"00000000\" label=\"STT PID 0x1ffb\" pid=\"0x1ffb\">\r\n",
-									     v->dvbtdt.hRootTreeItem);
+								wsprintf(szTemp, " <STT level='1' id=\"%08x\" parent=\"00000000\" label=\"STT PID 0x%04x\" pid=\"0x%04x\">\r\n",
+									     v->dvbtdt.hRootTreeItem, v->nNetworkPID, v->nNetworkPID);
 								SendControlResponse(szTemp, lstrlen(szTemp));						
 
 								wsprintf(szTemp, "  <STT_DATE_TIME level='2' id=\"%08x\" parent=\"%08x\" select=\"%08x\" label=\"%04d/%02d/%02d %02d:%02d:%02d\" />\r\n",
@@ -1922,6 +2165,7 @@ void CS__WriteThumbnail(char * szParameters)
 			|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x02		// MPEG-2
 			|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x10		// MPEG-4			
 			|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x1b		// h.264
+			|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x24		// H.265
 #ifdef PRO
 			|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0xea		// VC1
 #endif PRO
@@ -1970,6 +2214,43 @@ void CS__WriteThumbnail(char * szParameters)
 		LeaveCriticalSection(&v->csThumbnails);
 		SendControlResponse(szError, lstrlen(szError));
 	}
+}
+
+// LOG SCTE35 filename, LOG SCTE35 OFF or LOG TSBITCOUNTER ON|OFF
+void CS__Log(char * szParameters)
+{
+	char * szArgument;
+	char * szResponse;
+
+	if (szParameters == NULL)
+		szResponse = "591 No parameters specified\r\n";
+	else if ((szArgument = strstr(szParameters, " ")) == NULL)
+		szResponse = "604 LOG command badly formed\r\n";
+	else
+	{
+		*szArgument++ = '\0';
+		if (lstrcmpi(szParameters, "TSBITCOUNTER") == 0)
+			szResponse = CS__LogTSBitCounter(szArgument);
+		else if (lstrcmpi(szParameters, "SCTE35") != 0)
+			szResponse = "611 Unknown LOG sub-command\r\n";
+		else if (lstrcmpi(szArgument, "OFF") == 0)
+		{
+			if (!SCTE35_IsLogging())
+				szResponse = "608 SCTE-35 message logging not enabled\r\n";
+			else
+			{
+				SCTE35_StopLog();
+				szResponse = "345 SCTE-35 message logging disabled\r\n";
+			}
+		}
+		else if (SCTE35_IsLogging())
+			szResponse = "609 SCTE-35 message logging already enabled\r\n";
+		else if (SCTE35_StartLog(szArgument))
+			szResponse = "346 SCTE-35 message logging enabled\r\n";
+		else
+			szResponse = "610 Unable to open SCTE-35 message log file\r\n";
+	}
+	SendControlResponse(szResponse, lstrlen(szResponse));
 }
 
 void CS__Graph(char * szParameters)
@@ -2032,6 +2313,9 @@ void CS__Graph(char * szParameters)
 		return;
 	}
 
+	if (CS__GraphCommand(szParameters, szSpace == NULL ? NULL : szSpace + 1))
+		return;
+
 	// Not a command - see if it's a valid number to display chart
 	nChartOption = atoi(szParameters);
 	switch(nChartOption)
@@ -2084,12 +2368,18 @@ void CS__Tune(char * szParameters)
 	}
 
 	// Stop current processing
+	if (Source_WaitForTuning(60000) == FALSE)
+	{
+		static char szError[] = {"699 Source is still being tuned\r\n"};
+		SendControlResponse(szError, lstrlen(szError));
+		return;
+	}
 	RestartTSReader_Stop(v->hWndMainWindow);
 
 	// Switch source if we need to
 	if (lstrlen(szNewSourceName))
 	{
-		FreeLibrary(v->hSource);
+		Source_Free();
 		lstrcpy(v->szSourceName, szNewSourceName);
 		LoadSource(v->hWndMainWindow);
 	}
@@ -2282,7 +2572,7 @@ void CS__Source(char * szParameters)
 		GetDescription = (td_GetDescription)GetProcAddress(hSource, "TSReader_GetDescription");
 		if (GetDescription != NULL)
 		{
-			char szOK[] = {"300 Source updated - use the TUNE command to restart TSReader\r\n"};
+			char szOK[] = {"307 Source updated - use the TUNE command to restart TSReader\r\n"};
 			lstrcpy(szNewSourceName, szSourceName);
 			SendControlResponse(szOK, lstrlen(szOK));
 		}
@@ -2386,7 +2676,7 @@ void CS__Audio(char * szParameters)
 						{
 							if (   (v->fRecordDialogStreamOnly == TRUE)
 								&& (v->nStreamTo != STREAM_TO_DVHS)
-								&& (v->nStreamTo != STREAM_TO_VLC)
+								&& !IS_HTTP_PLAYER(v->nStreamTo)
 								&& (v->pat.pmt[v->nSelectedProgram].es[i].nStreamType == 0x81) )
 								break; // AC3 audio doesn't work on Stradis cards
 						}
@@ -2503,7 +2793,7 @@ void CS__DiSEqC(char * szParameters)
 void CS__Stall(char * szParameters)
 {
 	BOOL fThumbnailMode = FALSE;
-	int nStallTimeout, nStallTimeoutBackup;
+	int nStallTimeout = 0, nStallTimeoutBackup;
 	char * szSpace;
 
 	if (szParameters == NULL)
@@ -2515,7 +2805,7 @@ void CS__Stall(char * szParameters)
 	sscanf(szParameters, "%d", &nStallTimeout);
 	if (nStallTimeout <= 0)
 	{
-		static char szError[] = {"526 Invalid stall timeout\r\n"};
+		static char szError[] = {"526 Invalid STALL timeout\r\n"};
 		SendControlResponse(szError, lstrlen(szError));
 		return;
 	}
@@ -2527,10 +2817,28 @@ void CS__Stall(char * szParameters)
 	{
 		char szTemp[256];
 
-		lstrcpy(szTemp, szSpace);
+		lstrcpyn(szTemp, szSpace, sizeof(szTemp));
 		strupr(szTemp);
 		if (lstrcmp(szTemp, " THUMBNAILS") == 0)
 			fThumbnailMode = TRUE;
+		else if (lstrcmp(szTemp, " TIMED") == 0)
+		{
+			// Just wait
+			while (nStallTimeout--)
+				Sleep(100);
+			Reply("312 STALL command timed-out\r\n");
+			return;
+		}
+		else if (lstrcmp(szTemp, " NODATA") == 0)
+		{
+			CS__StallNoData(nStallTimeout);
+			return;
+		}
+		else
+		{
+			Reply("582 Invalid STALL optional parameter\r\n");
+			return;
+		}
 	}
 
 	// Wait for SI parsing to complete
@@ -2571,10 +2879,12 @@ void CS__Stall(char * szParameters)
 	}
 }
 
+#define COMMAND_BUFFER_SIZE 10240
+
 void RemoveCommandBackspaces(char * szCommandBuffer)
 {
 	int nInputIndex, nOutputIndex;
-	char szNewCommandBuffer[512];
+	char szNewCommandBuffer[COMMAND_BUFFER_SIZE];
 
 	memset(szNewCommandBuffer, 0, sizeof(szNewCommandBuffer));
 	nOutputIndex = 0;
@@ -2611,7 +2921,8 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 
 	do
 	{
-		char szCommandBuffer[1024];
+		char szCommandBuffer[COMMAND_BUFFER_SIZE];
+		BOOL fAuthorized;
 
 		// Wait for a connection on port 1399
 		acc_sin_len = sizeof(acc_sin);
@@ -2634,6 +2945,9 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 			//setsockopt (gHTTPSocket, IPPROTO_TCP, TCP_MAXSEG, (char *) &flag, sizeof(int));
 		}
 
+		CS__NewConnection();
+		fAuthorized = lstrlen(v->szControlServerPassword) == 0;
+
 #ifdef PRO
 		{
 			int i;
@@ -2646,7 +2960,7 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 		if (!v->fStreamingXMLMode)
 #endif PRO
 		{
-			wsprintf(szTemp, "200 TSReader version %s Control Server\r\n", GetTSRVersion(NULL));
+			wsprintf(szTemp, "200 TSReader version %s Control Server%s\r\n", GetTSRVersion(NULL), fAuthorized ? "" : ". PASSWORD command required");
 			SendControlResponse(szTemp, lstrlen(szTemp));
 		}
 
@@ -2692,19 +3006,25 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 					nCommandLength++;
 				}
 #endif PRO
-			} while (nCommandLength < sizeof(szCommandBuffer));
+			} while (nCommandLength < (int)sizeof(szCommandBuffer) - 1);
 			if (nLength <= 0)
 				break;
 			{
 				char szTemp[1024];
-				wsprintf(szTemp, "TSReader: Control server command:  %s\n", szCommandBuffer);
+				if (_strnicmp(szCommandBuffer, "PASSWORD", 8) == 0)
+					lstrcpy(szTemp, "TSReader: Control server command:  PASSWORD\n");
+				else
+					wsprintf(szTemp, "TSReader: Control server command:  %.900s\n", szCommandBuffer);
 				OutputDebugString(szTemp);
 			}
 			RemoveCommandBackspaces(szCommandBuffer);
 #ifdef PRO
 			if (fXML == TRUE)
 			{
-				CS__XML(szCommandBuffer);
+				if (fAuthorized)
+					CS__XML(szCommandBuffer);
+				else
+					Reply("500 Command unrecognized - PASSWORD required\r\n");
 				continue;
 			}
 #endif PRO
@@ -2716,17 +3036,41 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 				*szSpacePtr = '\0';
 				szSpacePtr++;
 			}
-			lstrcpy(szCommand, szCommandBuffer);
+			lstrcpyn(szCommand, szCommandBuffer, sizeof(szCommand));
 			if (!lstrlen(szCommand))
 				continue;
 			strupr(szCommand);
+			if (szCommand[0] == ';')		// a comment in a script
+			{
+				CS__CommandDone();
+				continue;
+			}
 			if      (lstrcmp(szCommand, "QUIT") == 0)				break;
+			else if (lstrcmp(szCommand, "PASSWORD") == 0)
+			{
+				if (CS__Password(szSpacePtr))
+					fAuthorized = TRUE;
+			}
+			else if (!fAuthorized)
+				Reply("500 Command unrecognized - PASSWORD required\r\n");
+#ifdef PRO
+			else if (lstrcmp(szCommand, "CAPTION") == 0)			CS__Caption(szSpacePtr);
+			else if (lstrcmp(szCommand, "FORWARD") == 0)			CS__Forward(szSpacePtr);
+			else if (lstrcmp(szCommand, "UDPFORWARD") == 0)			CS__UDPForward(szSpacePtr);
+			else if (lstrcmp(szCommand, "STREAMMONITOR") == 0)		CS__StreamMonitor(szSpacePtr);
+#endif PRO
+			else if (lstrcmp(szCommand, "MENU") == 0)				CS__Menu(szSpacePtr);
+			else if (lstrcmp(szCommand, "SCRIPT") == 0)				CS__Script(szSpacePtr);
+			else if (lstrcmp(szCommand, "TIMESYNC") == 0)			CS__TimeSync(szSpacePtr);
 			else if (lstrcmp(szCommand, "?") == 0)					CS__SendHelp(szSpacePtr);
 			else if (lstrcmp(szCommand, "AUDIO") == 0)				CS__Audio(szSpacePtr);
 			else if (lstrcmp(szCommand, "DISEQC") == 0)				CS__DiSEqC(szSpacePtr);
 			else if (lstrcmp(szCommand, "EXPORT") == 0)				CS__Export(szSpacePtr);
 			else if (lstrcmp(szCommand, "HELP") == 0)				CS__SendHelp(szSpacePtr);
 			else if (lstrcmp(szCommand, "INFO") == 0)				CS__GetInfo(szSpacePtr);
+			else if (lstrcmp(szCommand, "LOG") == 0)				CS__Log(szSpacePtr);
+			else if (lstrcmp(szCommand, "TIMING") == 0)				CS__Timing(szSpacePtr);
+			else if (lstrcmp(szCommand, "XMLTV") == 0)				CS__XMLTV(szSpacePtr);
 			else if (lstrcmp(szCommand, "MANUALCHANNEL") == 0)		CS__ManualChannel(szSpacePtr);
 			else if (lstrcmp(szCommand, "PIDS") == 0)				CS__PIDs(szSpacePtr);
 			else if (lstrcmp(szCommand, "PLAY") == 0)				CS__Play(szSpacePtr);
@@ -2748,6 +3092,7 @@ DWORD WINAPI ControlServerThread(LPVOID lpv)
 				static char szUnrecognizedCommand[] = {"500 Command unrecognized\r\n"};
 				SendControlResponse(szUnrecognizedCommand, lstrlen(szUnrecognizedCommand));
 			}
+			CS__CommandDone();
 		} while (TRUE);
 		closesocket(ControlSocket);
 		ControlSocket = INVALID_SOCKET;
@@ -2769,13 +3114,14 @@ BOOL StartControlServer()
 
 	// Setup for TCP/IP on port 1400
 	local_sin.sin_family = AF_INET;
-	local_sin.sin_addr.s_addr = INADDR_ANY;
+	local_sin.sin_addr.s_addr = v->dwControlServerAddress;		// 0 is all of them; set with -c n.n.n.n:p
 	local_sin.sin_port = htons((short)v->nControlServerPort);
 
 	// Bind the socket
 	if (bind(ControlBaseSocket, (struct sockaddr FAR *) &local_sin, sizeof(local_sin)) == SOCKET_ERROR)
 	{
 		closesocket(ControlBaseSocket);
+		ControlBaseSocket = INVALID_SOCKET;		// scripts must not go to the program that has the port
 		return FALSE;
 	}
 
@@ -2785,6 +3131,16 @@ BOOL StartControlServer()
 
 	return TRUE;
 
+}
+
+void GetControlServerState(char * szState)
+{
+	if (ControlBaseSocket == INVALID_SOCKET)
+		lstrcpy(szState, "Not running");
+	else if (ControlSocket != INVALID_SOCKET)
+		lstrcpy(szState, "Connected");
+	else
+		wsprintf(szState, "Idle on port %d", v->nControlServerPort);
 }
 
 BOOL TerminateControlServer()

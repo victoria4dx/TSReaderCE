@@ -419,6 +419,8 @@ BOOL CALLBACK Settings_ControlServer(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM
 	case WM_INITDIALOG:
 		CheckDlgButton(hDlg, IDC_CONTROL_SERVER_ENABLED, v->fControlServerEnabled);
 		SetDlgItemInt(hDlg, IDC_CONTROL_SERVER_PORT, v->nControlServerPort, FALSE);
+		SendDlgItemMessage(hDlg, IDC_CONTROL_SERVER_PASSWORD, EM_LIMITTEXT, sizeof(v->szControlServerPassword) - 1, 0);
+		SetDlgItemText(hDlg, IDC_CONTROL_SERVER_PASSWORD, v->szControlServerPassword);
 		break;
 	case WM_COMMAND:
 		switch(LOWORD(wParam))
@@ -426,6 +428,7 @@ BOOL CALLBACK Settings_ControlServer(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM
 		case IDOK:
 			v->fControlServerEnabled = IsDlgButtonChecked(hDlg, IDC_CONTROL_SERVER_ENABLED);
 			v->nControlServerPort = GetDlgItemInt(hDlg, IDC_CONTROL_SERVER_PORT, NULL, FALSE);
+			GetDlgItemText(hDlg, IDC_CONTROL_SERVER_PASSWORD, v->szControlServerPassword, sizeof(v->szControlServerPassword));
 			break;
 		}
 		break;
@@ -529,6 +532,13 @@ BOOL CALLBACK Settings_Source(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			}
 
 			SetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, v->ss.nSourceIndex, FALSE);
+#ifdef PRO
+			SendDlgItemMessage(hDlg, IDC_SOURCE_PROFILE_COMMAND_LINE, EM_LIMITTEXT, sizeof(v->szProfileCommandLine) - 1, 0);
+			SetDlgItemText(hDlg, IDC_SOURCE_PROFILE_COMMAND_LINE, v->szProfileCommandLine);
+#else
+			ShowWindow(GetDlgItem(hDlg, IDC_SOURCE_PROFILE_COMMAND_LINE), SW_HIDE);
+			ShowWindow(GetDlgItem(hDlg, IDC_SOURCE_PROFILE_COMMAND_LINE_CAPTION), SW_HIDE);
+#endif PRO
 		}
 		break;
 	case WM_COMMAND:
@@ -537,6 +547,21 @@ BOOL CALLBACK Settings_Source(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 		case IDOK:
 			lstrcpy(v->szSourceName, v->sourcemodules[v->nSelectedSource].szFilename);
 			v->ss.nSourceIndex = GetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, NULL, FALSE);
+#ifdef PRO
+			{
+				// Spaces at the ends would be taken for the end of the switches
+				char szTemp[sizeof(v->szProfileCommandLine)];
+				char * sz = szTemp;
+				int nLength;
+
+				GetDlgItemText(hDlg, IDC_SOURCE_PROFILE_COMMAND_LINE, szTemp, sizeof(szTemp));
+				while (*sz == ' ')
+					sz++;
+				for (nLength = lstrlen(sz); nLength > 0 && sz[nLength - 1] == ' '; nLength--)
+					sz[nLength - 1] = '\0';
+				lstrcpy(v->szProfileCommandLine, sz);
+			}
+#endif PRO
 			break;
 		}
 		break;
@@ -556,6 +581,7 @@ BOOL CALLBACK Settings_Source(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				{
 					v->nSelectedSource = pnmv->iItem;
 					SetDlgItemText(hDlg, IDC_SOURCE_SELECTED_SOURCE, v->sourcemodules[v->nSelectedSource].szDisplayName);
+					SetDlgItemText(hDlg, IDC_SOURCE_SELECTED_COMMAND_LINE, v->sourcemodules[v->nSelectedSource].szCommandLineParameters);
 					EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICE_NUMBER), v->sourcemodules[v->nSelectedSource].dwCapabilities & CAPABILITIES_MULTICARD);
 					EnableWindow(GetDlgItem(hDlg, IDC_SOURCE_DEVICE_NUMBER_CAPTION), v->sourcemodules[v->nSelectedSource].dwCapabilities & CAPABILITIES_MULTICARD);
 				}

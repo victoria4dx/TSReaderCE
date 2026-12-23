@@ -6,6 +6,11 @@
 #include "tsreader.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "charset_257.h"
+#include "network_257.h"
+#include "source_257.h"
+#include "stats_257.h"
+#include "cs_257.h"
 #include "formatter.h"
 
 #include "resource.h"
@@ -65,7 +70,7 @@ void UpdateMainStatusText(char * szText)
 		int a=1;
 	}
 	EnterCriticalSection(&v->csStatusbar);
-	lstrcpy(v->szStatusTextMain, szText);
+	Text_Copy(v->szStatusTextMain, sizeof(v->szStatusTextMain), szText);
 	v->fStatusDirty = TRUE;
 	LeaveCriticalSection(&v->csStatusbar);
 }
@@ -230,8 +235,11 @@ static BOOL ESHasDescriptor(int nPMTProgramIndex, int nESIndex, BYTE nTag, int n
 }
 
 // 2.8.57: E-AC3 audio is identified by the DVB enhanced_AC-3_descriptor (0x7a)
+// ATSC gives it a stream type of its own, 0x87
 BOOL IsEAC3AudioStream(int nPMTProgramIndex, int nESIndex)
 {
+	if (v->pat.pmt[nPMTProgramIndex].es[nESIndex].nStreamType == 0x87)
+		return TRUE;
 	return ESHasDescriptor(nPMTProgramIndex, nESIndex, 0x7a, -1);
 }
 
@@ -239,6 +247,11 @@ BOOL IsEAC3AudioStream(int nPMTProgramIndex, int nESIndex)
 BOOL IsAC4AudioStream(int nPMTProgramIndex, int nESIndex)
 {
 	return ESHasDescriptor(nPMTProgramIndex, nESIndex, 0x7f, 0x15);
+}
+
+BOOL IsEAC3OrAC4AudioStream(int nPMTProgramIndex, int nESIndex)
+{
+	return IsEAC3AudioStream(nPMTProgramIndex, nESIndex) || IsAC4AudioStream(nPMTProgramIndex, nESIndex);
 }
 
 static BOOL DescriptorsHaveCUEIRegistration(BYTE * pDescriptors, int nDescriptorsLength)
@@ -264,6 +277,36 @@ BOOL IsSCTE35Stream(int nPMTProgramIndex, int nESIndex)
 		return TRUE;
 	return DescriptorsHaveCUEIRegistration(v->pat.pmt[nPMTProgramIndex].es[nESIndex].pDescriptors,
 		                                   v->pat.pmt[nPMTProgramIndex].es[nESIndex].nDescriptorsLength);
+}
+
+// The first video of a program with SCTE-35 messages gets the "cue" icon on its thumbnail
+void MarkSCTE35Program(int nPMTIndex)
+{
+	int i, nVideo = -1;
+	BOOL fCue = FALSE;
+
+	for (i = 0; i < MAX_ESLIST_ENTRIES && v->pat.pmt[nPMTIndex].es[i].nESPID != 0; i++)
+	{
+		switch (v->pat.pmt[nPMTIndex].es[i].nStreamType)
+		{
+		case 0x01:
+		case 0x02:
+		case 0x10:
+		case 0x1b:
+		case 0x24:
+		case 0x80:
+		case 0xea:
+			if (nVideo == -1)
+				nVideo = i;
+			break;
+		case 0x86:
+			if (IsSCTE35Stream(nPMTIndex, i))
+				fCue = TRUE;
+			break;
+		}
+	}
+	if (fCue && nVideo != -1)
+		v->pat.pmt[nPMTIndex].es[nVideo].nTeletextServices |= VBI_SERVICE_CUE;
 }
 
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex)
@@ -603,10 +646,11 @@ void ConvertDVBTime(int nBCDTime, int * nHour, int * nMinute, int * nSecond)
 void ConvertATSCDateTime(DWORD dwGPSTime, SYSTEMTIME * st)
 {
 	struct tm *atsctime;
-	DWORD dwUnixTime = dwGPSTime + UNIXGPS;
+	time_t nUnixTime = (time_t)dwGPSTime + UNIXGPS;		// 64 bits with the compilers of today
+
 	memset(st, 0, sizeof(SYSTEMTIME));
 	
-	atsctime = gmtime((time_t *)&dwUnixTime);
+	atsctime = gmtime(&nUnixTime);
 	if (atsctime != NULL)
 	{
 		st->wYear = atsctime->tm_year + 1900;
@@ -772,8 +816,8 @@ void SaveEPGData(PEITEVENT pEITItem, int nChannelNumber)
 	if (v->hEPGSaveHandle != INVALID_HANDLE_VALUE)
 	{
 		DWORD dwWritten;
-		char szOutputLine[10 * 1024] = {0};
-		char szTemp[5 * 1024];
+		char szOutputLine[40 * 1024] = {0};
+		char szTemp[17 * 1024];
 
 		wsprintf(szTemp, "%08x\t", pEITItem->nEventID);
 		lstrcat(szOutputLine, szTemp);
@@ -790,24 +834,24 @@ void SaveEPGData(PEITEVENT pEITItem, int nChannelNumber)
 		lstrcat(szOutputLine, szTemp);
 		if (v->pChannelData[nChannelNumber] != NULL)
 		{
-			wsprintf(szTemp, "%s\t%s\t", v->pChannelData[nChannelNumber]->szShortName, v->pChannelData[nChannelNumber]->szLongName);
+			wsprintf(szTemp, "%s\t%s\t", Text_ShortNameANSI(nChannelNumber), Text_ANSI(v->pChannelData[nChannelNumber]->szLongName, v->pChannelData[nChannelNumber]->nLongNameCharSet));
 			lstrcat(szOutputLine, szTemp);
 		}
 		else
 			lstrcat(szOutputLine, "\t\t");
 		
 		// event name & description
-		wsprintf(szTemp, "%s\t", pEITItem->szEventName);
+		wsprintf(szTemp, "%s\t", Text_ANSI(pEITItem->szEventName, pEITItem->nNameCharSet));
 		lstrcat(szOutputLine, szTemp);
 
 		if (pEITItem->szShortEventDescription != NULL)
-			wsprintf(szTemp, "%s\t", pEITItem->szShortEventDescription);
+			wsprintf(szTemp, "%s\t", Text_ANSI(pEITItem->szShortEventDescription, pEITItem->nShortCharSet));
 		else
 			lstrcpy(szTemp, "\t");
 		lstrcat(szOutputLine, szTemp);
 
 		if (pEITItem->szLongEventDescription != NULL)
-			wsprintf(szTemp, "%s\t", pEITItem->szLongEventDescription);
+			sprintf(szTemp, "%s\t", Text_ANSI(pEITItem->szLongEventDescription, pEITItem->nLongCharSet));
 		else
 			lstrcpy(szTemp, "\t");
 		lstrcat(szOutputLine, szTemp);
@@ -955,14 +999,25 @@ void EscapeReplaceXML(char * szBuffer)
 	LocalFree(szOutputBuffer);
 }
 
+// What the exports write, set for each of them. ISO 8859-1 has entities for the other characters
+static BOOL fOutputUTF8 = FALSE;
+void SetXMLOutputUTF8(BOOL fUTF8)
+{
+	fOutputUTF8 = fUTF8;
+}
+
 void WriteHTMLLine(HANDLE hFile, char * szString)
 {
 	DWORD dwWritten;
+	char * szOutput = Mixed_ToHTML(szString, fOutputUTF8);
 
-	WriteFile(hFile, szString, lstrlen(szString), &dwWritten, NULL);
-	if (dwWritten != (DWORD)lstrlen(szString))
+	if (szOutput == NULL)
+		return;
+	WriteFile(hFile, szOutput, lstrlen(szOutput), &dwWritten, NULL);
+	if (dwWritten != (DWORD)lstrlen(szOutput))
 		OutputDebugString("TSReader: WriteHTMLLine write errror\n");
 	WriteFile(hFile, "\r\n", 2, &dwWritten, NULL);
+	LocalFree(szOutput);
 }
 
 void WriteHTMLASCII(HANDLE hFile, char * szBuffer)
@@ -970,8 +1025,14 @@ void WriteHTMLASCII(HANDLE hFile, char * szBuffer)
 	DWORD dwWritten;
 	int i;
 	int nOutputIndex = 0;
-	int nInputLength = lstrlen(szBuffer);
-	char * szNewBuffer = LocalAlloc(LMEM_FIXED, nInputLength * 2);
+	int nInputLength;
+	char * szNewBuffer;
+
+	szBuffer = Mixed_ToHTML(szBuffer, fOutputUTF8);
+	if (szBuffer == NULL)
+		return;
+	nInputLength = lstrlen(szBuffer);
+	szNewBuffer = LocalAlloc(LMEM_FIXED, nInputLength * 4 + 1);		// <BR> for a line end
 
 	for (i = 0; i < nInputLength; i++)
 	{
@@ -992,6 +1053,7 @@ void WriteHTMLASCII(HANDLE hFile, char * szBuffer)
 	}
 	WriteFile(hFile, szNewBuffer, nOutputIndex, &dwWritten, NULL);
 	LocalFree(szNewBuffer);
+	LocalFree(szBuffer);
 
 }
 
@@ -1014,6 +1076,9 @@ int GetVideoStreamCount()
 			case 0x02:	// mpeg-2 video
 			case 0x10:	// MPEG-4 video
 			case 0x1b:	// H.264 video
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 				nRetVal++;
 				break;
 			case 0x80:	// dc-ii video
@@ -1100,6 +1165,32 @@ void LoadVideoDecoderCrashThumbnail(int nESParsePMTIndex, int nESParseESIndex)
 	}
 }
 
+// For streams whose decoder is turned off: the picture of 2.8.57 or, without its file, a text
+void SetupDecoderDisabledThumbnail(int nESParsePMTIndex, int nESParseESIndex, char * szMessage)
+{
+	char szPictureName[MAX_PATH];
+	HISSRC hSourceObject;
+	BYTE * pImage = NULL;
+	DWORD dwWidth, dwHeight;
+
+	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szPictureName, sizeof(szPictureName));
+	lstrcat(szPictureName, v->nThumbnailSize == 1 ? "\\decoderdisabled_small.bmp" : "\\decoderdisabled.bmp");
+	hSourceObject = _ISOpenFileSource(szPictureName);
+	if (hSourceObject != NULL)
+	{
+		pImage = _ISReadBMPToRGB(hSourceObject, &dwWidth, &dwHeight);
+		_ISCloseSource(hSourceObject);
+	}
+	if (pImage == NULL)
+	{
+		SetupMessageThumbnail(nESParsePMTIndex, nESParseESIndex, szMessage);
+		return;
+	}
+	GenerateSizedThumbnail(pImage, v->nThumbnailSize == 2 ? dwWidth * 2 : dwWidth, v->nThumbnailSize == 2 ? dwHeight * 2 : dwHeight,
+		                   dwWidth, dwHeight, nESParsePMTIndex, nESParseESIndex);
+	LocalFree(pImage);
+}
+
 void YUVtoRGB(BYTE * pImage, BYTE * pY, BYTE * pU, BYTE * pV, int x, int y)
 {
 	int i;
@@ -1135,7 +1226,9 @@ void YUVtoRGB(BYTE * pImage, BYTE * pY, BYTE * pU, BYTE * pV, int x, int y)
 	}
 }
 
-void GetNewThumbnailSize(int * nSourceHeight, int * nDestHeight, int * nDestWidth)
+// nActiveFormat is the AFD of the video, 10 for a 16:9 picture or -1 if only the size is known. As in 2.8.57 wide
+// pictures are 240 x 120
+void GetNewThumbnailSize(int * nSourceHeight, int nSourceWidth, int * nDestHeight, int * nDestWidth, int nActiveFormat)
 {
 	*nDestHeight = 180;	// assume NTSC
 	*nDestWidth = 240;
@@ -1148,7 +1241,23 @@ void GetNewThumbnailSize(int * nSourceHeight, int * nDestHeight, int * nDestWidt
 		*nDestHeight = 192;		// NTSC 4:2:2 full frame
 	if (*nSourceHeight == 625)
 		*nDestHeight = 234;		// PAL 4:2:2 full frame
-	
+
+	switch (nActiveFormat)
+	{
+	case -1:
+	case 8:						// like the coded frame
+		if (   *nSourceHeight == 720 || *nSourceHeight == 1080 || *nSourceHeight == 2160 || *nSourceHeight == 4320
+			|| *nSourceHeight == 576 && nSourceWidth == 1024)
+			*nDestHeight = 120;
+		break;
+	case 2:
+	case 10:
+	case 14:
+	case 15:
+		*nDestHeight = 120;
+		break;
+	}
+
 	switch(v->nThumbnailSize)
 	{
 	case 1:
@@ -1166,9 +1275,11 @@ void GenerateSizedThumbnail(BYTE * pImage, int nDestWidth, int nDestHeight, int 
 							int nESParsePMTIndex, int nESParseESIndex)
 {
 	BYTE * pDestBuffer = NULL;
+	BOOL fNewThumbnail;
 
 	EnterCriticalSection(&v->csThumbnails);
 	pDestBuffer = v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].pRGBVideoFrame;
+	fNewThumbnail = pDestBuffer == NULL;
 	if (pDestBuffer != NULL)
 	{
 		if (nDestWidth != v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nVideoWidth ||
@@ -1184,7 +1295,8 @@ void GenerateSizedThumbnail(BYTE * pImage, int nDestWidth, int nDestHeight, int 
 	if (pDestBuffer == NULL)
 	{
 		pDestBuffer = LocalAlloc(LPTR, nDestWidth * nDestHeight * 3);
-		v->nThumbnailImageCount++;
+		if (fNewThumbnail)
+			v->nThumbnailImageCount++;
 	}
 	//if (nDestWidth < x || nDestHeight < nSourceHeight)
 		_ISResizeRGB(pImage,
@@ -1325,20 +1437,30 @@ void SetupScrambledChannelThumbnail(int nESParsePMTIndex, int nESParseESIndex)
 	if (   v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nStreamType != 0x01
 		&& v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nStreamType != 0x02
 		&& v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nStreamType != 0x1b
+		&& v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nStreamType != 0x24
 		&& v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nStreamType != 0x80)
 		return;		// not video ES
 
+	EnterCriticalSection(&v->csThumbnails);
 	pDestBuffer = v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].pRGBVideoFrame;
 	if (pDestBuffer != NULL)
+	{
 		fNewThumbnail = FALSE;
-
-	EnterCriticalSection(&v->csThumbnails);
+		// The size of the thumbnails may have changed since it was made
+		if (   v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nVideoWidth != (int)v->dwScrambledPictureWidth[v->nThumbnailSize]
+			|| v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nVideoHeight != (int)v->dwScrambledPictureHeight[v->nThumbnailSize])
+		{
+			LocalFree(pDestBuffer);
+			pDestBuffer = NULL;
+		}
+	}
 	v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nVideoWidth = v->dwScrambledPictureWidth[v->nThumbnailSize];
 	v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].nVideoHeight = v->dwScrambledPictureHeight[v->nThumbnailSize];
-	if (fNewThumbnail)
+	if (pDestBuffer == NULL)
 	{
 		pDestBuffer = LocalAlloc(LPTR, v->dwScrambledPictureWidth[v->nThumbnailSize] * v->dwScrambledPictureHeight[v->nThumbnailSize] * 3);
-		v->nThumbnailImageCount++;
+		if (fNewThumbnail)
+			v->nThumbnailImageCount++;
 	}
 	memcpy(pDestBuffer, v->hScrambledPicture[v->nThumbnailSize], v->dwScrambledPictureWidth[v->nThumbnailSize] * v->dwScrambledPictureHeight[v->nThumbnailSize] * 3);
 	v->pat.pmt[nESParsePMTIndex].es[nESParseESIndex].pRGBVideoFrame = pDestBuffer;
@@ -1378,6 +1500,23 @@ void InvalidateThumbnails()
 	rcInvalidate.bottom = rcInvalidate.top + yHeight;
 
 	InvalidateRect(v->hDlgSIParser, &rcInvalidate, FALSE);
+}
+
+// A plain thumbnail with a line of text, for video that can't be decoded
+void SetupMessageThumbnail(int nESParsePMTIndex, int nESParseESIndex, char * szMessage)
+{
+	int nSourceHeight = 1080;
+	int nWidth, nHeight;
+	BYTE * pImage;
+
+	GetNewThumbnailSize(&nSourceHeight, 1920, &nHeight, &nWidth, -1);
+	pImage = LocalAlloc(LMEM_FIXED, nWidth * nHeight * 3);
+	if (pImage == NULL)
+		return;
+	memset(pImage, 0x40, nWidth * nHeight * 3);
+	_ISDrawTextOnRGB2(pImage, nWidth, nHeight, szMessage, &v->logfontChannelFont, 4, nHeight / 2, 0xffffff);
+	GenerateSizedThumbnail(pImage, nWidth, nHeight, nWidth, nHeight, nESParsePMTIndex, nESParseESIndex);
+	LocalFree(pImage);
 }
 
 int ReadFromMPEG2ESPipe(BYTE * pBuffer, int nLength, int nES)
@@ -1678,6 +1817,7 @@ void FormatLogicalChannelNumber(char * szOut, int nLCN, const char * szSuffix)
 		wsprintf(szOut, "%d%s", nLCN, szSuffix);
 }
 
+// As mixed text (see charset_257.h), up to 1024 characters
 void GetBouquetName(int nBouquetIndex, char * szOutput)
 {
 	szOutput[0] = '\0';
@@ -1691,8 +1831,7 @@ void GetBouquetName(int nBouquetIndex, char * szOutput)
 			int nDescriptorLength = pDescriptors[1];
 			if (nTag == 0x47)
 			{
-				memcpy(szOutput, &pDescriptors[2], nDescriptorLength);
-				szOutput[nDescriptorLength] = '\0';
+				Text_Copy(szOutput, 1024, Text_Descriptor(&pDescriptors[2], nDescriptorLength));
 				break;
 			}
 			pDescriptors += nDescriptorLength + 2;
@@ -1817,6 +1956,11 @@ BOOL GetPIDTooltipInfo(int nPID, char * szString)
 			wsprintf(szString, "%s DVB SIT", FormatTooltipPID(nPID));
 			return TRUE;
 		}
+	}
+	else if (v->nNetworkPID == SCTE65_PID && nPID == SCTE65_PID)
+	{
+		wsprintf(szString, "%s SCTE Base PID", FormatTooltipPID(nPID));
+		return TRUE;
 	}
 	else if (v->nNetworkPID == 0x1ffb)
 	{
@@ -2030,8 +2174,35 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			wsprintf(szOutput, "Signal: %s", szSignalString);
 		}
 		break;
+	case 3:
+		Source_GetMiscString(szOutput);
+		break;
+	case 4:
+		{
+			double dBER;
+
+			if (Stats_GetNullBER(&dBER))
+			{
+				lstrcpy(szOutput, "Null BER: ");
+				Stats_FormatNullBER(szOutput + lstrlen(szOutput), dBER);
+			}
+			else
+				lstrcpy(szOutput, "Null BER: n/a");
+		}
+		break;
 	case 5:
 		{
+			szOutput[0] = '\0';
+#ifndef LITE
+			if (v->fControlServerEnabled)
+			{
+				char szState[64];
+
+				GetControlServerState(szState);
+				wsprintf(szOutput, "Control Server: %s", szState);
+			}
+			else
+#endif LITE
 			if (v->fEPGSaveEnabled == TRUE)
 				wsprintf(szOutput, "Save All EPG: %d Items", v->nEPGSaveCount);
 		}
@@ -2055,6 +2226,8 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			case 0x0010:
 				if (v->fISDB)
 					lstrcpy(szNetworkMode, "ISDB");
+				else if (v->t2mi.nPID != 0)
+					lstrcpy(szNetworkMode, "DVB T2-MI");
 				else
 					lstrcpy(szNetworkMode, "DVB");
 				break;
@@ -2063,6 +2236,9 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 				break;
 			case 0x1ffb:
 				lstrcpy(szNetworkMode, "ATSC");
+				break;
+			case SCTE65_PID:
+				lstrcpy(szNetworkMode, "SCTE");
 				break;
 			}
 			wsprintf(szOutput, "Network Type: %s", szNetworkMode);
@@ -2080,7 +2256,7 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			SystemTimeToFileTime(&stSystemTime, &ftNow);
 			memcpy(&lnNow, &ftNow, sizeof(DWORD64));
 
-			nRunTime = (int)((lnNow - v->lnStartTime) / lnMultiplier);
+			nRunTime = v->lnStartTime == 0 ? 0 : (int)((lnNow - v->lnStartTime) / lnMultiplier);	// 0: not started yet
 			nHours = nRunTime / (60 * 60);
 			nRunTime -= nHours * 60 * 60;
 			nMinutes = nRunTime / 60;

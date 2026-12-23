@@ -3,11 +3,18 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stddef.h>
 
 #include "TSReader.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "charset_257.h"
 #include "CCDecoder.h"
+#include "cs_257.h"
+#include "ui_257.h"
+#include "archive_257.h"
 
 #include "resource.h"
 
@@ -21,205 +28,6 @@ BOOL LocateCurrentProgram(int nPMTIndex, char * szCurrentProgram, char * szDescr
 void CursorNormal();
 void CursorWait(HWND hWnd);
 DWORD WINAPI LaunchVLCThread(LPVOID lpv);
-DWORD WINAPI EmailThread(LPVOID pPtr);
-
-#define MAX_ARCHIVE_PID_STREAMS 32
-#define EPG_TYPE_LOCAL_EPG 0
-#define EPG_TYPE_REMOTE_EPG 1
-#define EPG_TYPE_30_MIN 2
-#define MAX_HISTORIC_SAMPLES 1600
-#define MAX_ASYNC_IO 64
-#define MAX_THUMBNAILS 60 * 24
-#define MAX_EVENTS 100
-#define MAX_CAPTION_CHANNELS 8
-
-#define STATUS_UNKNOWN 0
-#define STATUS_NORMAL 1
-#define STATUS_SCRAMBLED 2
-#define STATUS_NO_DATA 4
-#define STATUS_NO_ASYNC_IO 8
-
-#define ERROR_BEEP_MPEG 1
-#define ERROR_BEEP_DISK_SPACE 2
-
-typedef struct _tagArchivedThumbnails
-{
-	SYSTEMTIME stDate;
-	LARGE_INTEGER lnByteOffset;
-	char szFilename[96];
-} ARCHIVEDTHUMBNAILS, *PARCHIVEDTHUMBNAILS;
-
-typedef struct _tagArchivedPrograms
-{
-	char szStartDate[16], szStartTime[16];
-	char szDuration[16];
-	char szChannel[64];
-	char szProgram[256];
-	char szDescription[4096];
-	char szRating[64];
-	char szMPEGFile[MAX_PATH];
-	ARCHIVEDTHUMBNAILS at[MAX_THUMBNAILS];
-
-} ARCHIVEDPROGRAMS, *PARCHIVEDPROGRAMS;
-
-typedef struct _tagArchiveGOPBuffer
-{
-	int nUserDataLength;
-	BYTE bUserData[128];
-	BYTE fActive;
-} ARCHIVEGOPBUFFER;
-
-typedef struct _tagThumbnailList
-{
-	BOOL fActive;
-	LARGE_INTEGER lnByteOffset;
-	SYSTEMTIME st;
-	char szFilename[96];
-} THUMBNAILLIST, *PTHUMBNAILLIST;
-
-typedef struct _tagArchiveProgram
-{
-	LARGE_INTEGER lnCurrentFileWritePtr;
-
-	BOOL fEnabled;
-	BOOL fUserDataArmed;
-	BOOL fPreviouslyLocalEPG;
-	BOOL fPreviouslyRemoteEPG;
-	BOOL fOldArchiveEPGServer;
-	BOOL fOldArchiveEPGGotChannelName;
-	BOOL fXDSActive;
-	BOOL fRemoteEPGThreadRunning;
-	BOOL fNewRemoteProgramDetected;
-	
-	int nWriteBufferOffset[MAX_ASYNC_IO];
-	int nEPGType;
-	int nStatus;
-	int nGraphBytes, nGraphBytesMin, nGraphBytesMax;
-	int nLastSampleGraphBytes;
-	int nHistoricLastSampleGraphBytes[MAX_HISTORIC_SAMPLES];
-	int nCurrentAsyncIO;
-	int nVideoPID, nVideoPESLength, nVideoESFillPtr;
-	int nSubtitlePID, nSubtitlePESLength, nSubtitleESFillPtr;
-	int nTemporalRererence, nPictureCodingType;
-	int nGOPOutputPos;
-	int nNoDataCounter;
-	int nCaptionOutputPosition[MAX_CAPTION_CHANNELS];
-	int nCaptionProgramBytes[MAX_CAPTION_CHANNELS];
-	int nCaptionCurrentOutputFileIndex[2];
-	int nUserDataBytes;
-	int nPMTPackets;
-	int nPMTPacketOutputCounter;
-	int nPMTOutputContinuityCounter;
-	int nSyncLossCount;
-	int nContinuityErrorCount, nTEIErrorCount;
-	int nRemoteEPGReconnectCounter;
-
-	BYTE * pBlockBuffer[MAX_ASYNC_IO];
-
-	HANDLE hOutputFile;
-	HANDLE hUserDataOutputFile;
-	HANDLE hCaptionOutputFile[MAX_CAPTION_CHANNELS];
-	HANDLE hPriorOutputFile;
-	HANDLE hAsyncOutputFile[MAX_ASYNC_IO];
-
-	double dCurrentFileWritten;
-	double dAllBytesWritten;
-	double dGraphBytesTotal;
-	double dGraphBytesTotalCount;
-
-	SYSTEMTIME stCurrentFileRun;
-	SYSTEMTIME stCurrentStart, stCurrentDuration;
-	SYSTEMTIME stNextStart, stNextDuration;
-	SYSTEMTIME stActualStart;
-
-	char szChannelName[64];
-	char szOutputLocation[MAX_PATH];
-	char szOutputFileName[MAX_PATH];
-	char szRemoteEPGServer[256];
-	char szCurrentProgram[1024];
-	char szCurrentDescription[4096];
-	char szCurrentRating[64];
-	char szNextProgram[1024];
-	char szNextDescription[4096];
-	char szNextRating[64];
-	char szUserDataOutputFileName[MAX_PATH];
-	char szCaptionOutputFilename[MAX_CAPTION_CHANNELS][MAX_PATH];
-	
-	BYTE pat[188];
-	BYTE pmt[20 * 188];
-
-	OVERLAPPED overlappedWrites[MAX_ASYNC_IO];
-	CRITICAL_SECTION csThumbnailList;
-	PTHUMBNAILLIST tl[MAX_THUMBNAILS];
-	ARCHIVEGOPBUFFER gopbuffer[MAX_GOP_SIZE];
-	SOCKET EPGSocket;
-
-	BYTE bVideoESBuffer[ES_BUFFER_SIZE];
-	BYTE bSubtitleESBuffer[ES_BUFFER_SIZE];
-
-} ARCHIVEPROGRAM, *PARCHIVEPROGRAM;
-
-typedef struct _tagArchive
-{
-	int nListSelectedProgram;
-	int nListSelectedPMT;
-	int nBlockSize;
-	int nPipeBytes;
-	int nMaxIOsPending;
-	int nCurrentThumbnailDisplay;
-	int nThumbnailCounter;
-	int nThumbnailWidth, nThumbnailHeight;
-	int nErrorBeep, nErrorPMTIndex;
-	int nAutoRemoveSizeGB;
-	int nWarningGB, nErrorGB;
-	int nAutoRemoveOldFiles;
-
-	DWORD dwEventIDCounter;
-
-	BOOL fReadyForData;
-	BOOL fForceNew;
-	BOOL fNeedNewThumbnail;
-	BOOL fBeepThreadRunning;
-	BOOL fTerminateBeepThread;
-	BOOL fSilent;
-	BOOL fAutoRestart;
-	BOOL fTerminateGraphThread;
-	BOOL fLocalTime;
-
-	HWND hWndStatus;
-	HWND hWndLVEvent;
-	HFONT hSmallTextFont;
-	HFONT hSmallTextFontBold;
-	HBRUSH hGreenBrush;
-	HBRUSH hRedBrush;
-	HPEN hGreenPen;
-	HPEN hYellowPen;
-	HIMAGELIST ghimlEventSmall;
-	HICON hStatusIcon[3];
-
-	BYTE * pThumbnailRGB;
-
-	CRITICAL_SECTION csEventLog;
-	CRITICAL_SECTION csPipeBytes;
-	CRITICAL_SECTION csEventList;
-
-	SYSTEMTIME stTimeCheck;
-	SYSTEMTIME stTotalRun;
-
-	PARCHIVEPROGRAM ap[MAX_PAT_ENTRIES];
-
-	EVENTLIST eventlist[MAX_EVENTS];
-
-	char szAutoRemoveLocation[MAX_PATH];
-	char szAlarmSoundFilename[MAX_PATH];
-
-	BYTE nArchivePIDs[8192][MAX_ARCHIVE_PID_STREAMS];
-	BYTE bActiveDrive[26];
-	BYTE bFileRemovalActive[26];
-	
-	double dDriveFreeSpace[26];
-
-} ARCHIVE, *PARCHIVE;
 
 PARCHIVE archive;
 PARCHIVEDPROGRAMS arcprogs;
@@ -244,48 +52,69 @@ int GetProgramCCorTEICount(int nPMTIndex, BOOL fReturnCCCount)
 	return nCount;
 }
 
-void ArchiveEventListWrite(int nIcon, char * szShortStatus, char * szLongStatus)
+// ---- Settings ----
+
+typedef struct _tagArchiveSetting
 {
-	int i;
+	char * szName;
+	int nOffset;
+	int nSize;				// of a text, 0 is a DWORD
+} ARCHIVESETTING;
 
-	EnterCriticalSection(&archive->csEventList);
-	// move all the items down the list
-	for (i = MAX_EVENTS - 1; i > 0; i--)
-		memcpy(&archive->eventlist[i], &archive->eventlist[i - 1], sizeof(EVENTLIST));
-	archive->eventlist[0].nEventType = nIcon;
-	GetSystemTime(&archive->eventlist[0].stEvent);
-	lstrcpy(archive->eventlist[0].szShort, szShortStatus);
-	lstrcpy(archive->eventlist[0].szLong, szLongStatus);
-	LeaveCriticalSection(&archive->csEventList);
-	InvalidateRect(archive->hWndStatus, NULL, FALSE);
+#define SETTING_DWORD(type, name, field) {name, offsetof(type, field), 0}
+#define SETTING_TEXT(type, name, field) {name, offsetof(type, field), sizeof(((type *)0)->field)}
 
-	if (nIcon > EVENT_ICON_INFORMATION)
-	{
-		DWORD dwThreadID;
-		HANDLE hThread;
-		PEVENTEMAILITEM pEmail = LocalAlloc(LPTR, sizeof(EVENTEMAILITEM));
+static ARCHIVESETTING globalsettings[] =
+{
+	SETTING_DWORD(ARCHIVE, "BlockSize", nBlockSize),
+	SETTING_DWORD(ARCHIVE, "AutoRemoveOldFiles", nAutoRemoveOldFiles),
+	SETTING_DWORD(ARCHIVE, "AutoRemoveSizeGB", nAutoRemoveSizeGB),
+	SETTING_DWORD(ARCHIVE, "AutoRemoveMaxRate", nAutoRemoveMaxRate),
+	SETTING_TEXT(ARCHIVE, "AutoRemoveLocation", szAutoRemoveLocation),
+	SETTING_DWORD(ARCHIVE, "LocalTime", fLocalTime),
+	SETTING_DWORD(ARCHIVE, "Silent", fSilent),
+	SETTING_DWORD(ARCHIVE, "WarningGB", nWarningGB),
+	SETTING_DWORD(ARCHIVE, "ErrorGB", nErrorGB),
+	SETTING_DWORD(ARCHIVE, "AutoRestart", fAutoRestart),
+	SETTING_DWORD(ARCHIVE, "FilterPIDs", fFilterPIDs),
+	SETTING_DWORD(ARCHIVE, "NoCaptions", fNoCaptions),
+	SETTING_DWORD(ARCHIVE, "Shutdown", fShutdown),
+	SETTING_DWORD(ARCHIVE, "EnsurePCRStart", fEnsurePCRStart),
+	SETTING_DWORD(ARCHIVE, "HideTSReader", fHideTSReader),
+	SETTING_DWORD(ARCHIVE, "DirtyShutdown", fDirtyShutdown),
+	SETTING_TEXT(ARCHIVE, "AlarmSoundFilename", szAlarmSoundFilename),
+	SETTING_TEXT(ARCHIVE, "Source", szSource),
+	SETTING_TEXT(ARCHIVE, "Location", szLocation),
+	SETTING_DWORD(ARCHIVE, "EmailLimit", fEmailLimit),
+	SETTING_DWORD(ARCHIVE, "EmailLimitCount", nEmailLimitCount),
+	SETTING_DWORD(ARCHIVE, "NonOverlapped", fNonOverlapped),
+	SETTING_DWORD(ARCHIVE, "EPGWarning", fEPGWarning),
+	SETTING_DWORD(ARCHIVE, "EPGWarningHours", nEPGWarningHours),
+	SETTING_DWORD(ARCHIVE, "LowRateUIUpdates", fLowRateUIUpdates),
+	SETTING_DWORD(ARCHIVE, "DontSaveThumbnails", fDontSaveThumbnails),
+	SETTING_DWORD(ARCHIVE, "LogEnabled", fLogEnabled),
+	SETTING_TEXT(ARCHIVE, "LogFolder", szLogFolder),
+	SETTING_DWORD(ARCHIVE, "DontPromptTerminate", fDontPromptTerminate),
+	{NULL}
+};
 
-		memcpy(&pEmail->el, &archive->eventlist[0], sizeof(EVENTLIST));
-		lstrcpy(pEmail->szSMTPServer, v->szSMTPServer);
-		lstrcpy(pEmail->szEmailAddress, v->szEmailDestination);
-		lstrcpy(pEmail->szEmailFrom, v->szEmailFrom);
+static ARCHIVESETTING channelsettings[] =
+{
+	SETTING_TEXT(ARCHIVEPROGRAM, "%05d_OutputLocation", szOutputLocation),
+	SETTING_TEXT(ARCHIVEPROGRAM, "%05d_ChannelName", szChannelName),
+	SETTING_DWORD(ARCHIVEPROGRAM, "%05d_Enabled", fEnabled),
+	SETTING_DWORD(ARCHIVEPROGRAM, "%05d_AudioFiles", fAudioFiles),
+	SETTING_DWORD(ARCHIVEPROGRAM, "%05d_NoDelete", fNoDelete),
+	SETTING_DWORD(ARCHIVEPROGRAM, "%05d_EPGType", nEPGType),
+	SETTING_TEXT(ARCHIVEPROGRAM, "%05d_EPGServer", szRemoteEPGServer),
+	{NULL}
+};
 
-		hThread = CreateThread(NULL, 0, EmailThread, (LPVOID)pEmail, CREATE_SUSPENDED, &dwThreadID);
-		SetThreadPriority(hThread, THREAD_PRIORITY_BELOW_NORMAL);
-		ResumeThread(hThread);	
-		CloseHandle(hThread);
-	}
-}
-
-void LoadArchiveSettings()
+static HKEY OpenArchiveKey(BOOL * pfNew)
 {
 	DWORD dwDisposition;
-	DWORD dwDataSize;
-	DWORD dwType;
-	LONG lKey;
-	HKEY hkMainReg;
-	char szTemp[128] = {0};
-	char szKeyName[MAX_PATH];
+	HKEY hKey;
+	char szKeyName[MAX_PATH * 2];
 
 	lstrcpy(szKeyName, gszKeyName);
 	if (lstrlen(v->szProfileName))
@@ -294,211 +123,158 @@ void LoadArchiveSettings()
 		lstrcat(szKeyName, v->szProfileName);
 	}
 	lstrcat(szKeyName, "\\Archive");
+	if (RegCreateKeyEx(v->hRegistryRoot, szKeyName, 0, gszAppName, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, &dwDisposition) != ERROR_SUCCESS)
+		return NULL;
+	if (pfNew != NULL)
+		*pfNew = dwDisposition == REG_CREATED_NEW_KEY;
+	return hKey;
+}
 
-	lKey = RegCreateKeyEx(v->hRegistryRoot,
-		                  szKeyName,
-						  0,
-						  gszAppName,
-					      REG_OPTION_NON_VOLATILE,
-						  KEY_ALL_ACCESS,
-						  NULL,
-						  &hkMainReg,
-						  &dwDisposition);
-	if (lKey == ERROR_SUCCESS)
+static void LoadSettings(HKEY hKey, ARCHIVESETTING * pSetting, int nProgramNumber, void * pStructure)
+{
+	for ( ; pSetting->szName != NULL; pSetting++)
 	{
-		int nPMTIndex;
+		BYTE * pField = (BYTE *)pStructure + pSetting->nOffset;
+		char szValueName[128];
+		DWORD dwType, dwSize = sizeof(DWORD), dwValue;
 
-		if (dwDisposition != REG_CREATED_NEW_KEY)
+		wsprintf(szValueName, pSetting->szName, nProgramNumber);
+		if (pSetting->nSize)
 		{
-			// Load channel settings
-			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-			{
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-				{
-					char szValueName[128];
-
-					wsprintf(szValueName, "%05d_OutputLocation", v->pat.pmt[nPMTIndex].nProgramNumber);
-					dwDataSize = sizeof(archive->ap[nPMTIndex]->szOutputLocation);
-					RegQueryValueEx(hkMainReg, szValueName, NULL, &dwType, (BYTE *)archive->ap[nPMTIndex]->szOutputLocation, &dwDataSize);
-
-					wsprintf(szValueName, "%05d_ChannelName", v->pat.pmt[nPMTIndex].nProgramNumber);
-					dwDataSize = sizeof(archive->ap[nPMTIndex]->szChannelName);
-					RegQueryValueEx(hkMainReg, szValueName, NULL, &dwType, (BYTE *)archive->ap[nPMTIndex]->szChannelName, &dwDataSize);
-
-					wsprintf(szValueName, "%05d_Enabled", v->pat.pmt[nPMTIndex].nProgramNumber);
-					dwDataSize = sizeof(archive->ap[nPMTIndex]->fEnabled);
-					RegQueryValueEx(hkMainReg, szValueName, NULL, &dwType, (BYTE *)&archive->ap[nPMTIndex]->fEnabled, &dwDataSize);
-
-					wsprintf(szValueName, "%05d_EPGType", v->pat.pmt[nPMTIndex].nProgramNumber);
-					dwDataSize = sizeof(archive->ap[nPMTIndex]->nEPGType);
-					RegQueryValueEx(hkMainReg, szValueName, NULL, &dwType, (BYTE *)&archive->ap[nPMTIndex]->nEPGType, &dwDataSize);
-
-					wsprintf(szValueName, "%05d_EPGServer", v->pat.pmt[nPMTIndex].nProgramNumber);
-					dwDataSize = sizeof(archive->ap[nPMTIndex]->szRemoteEPGServer);
-					RegQueryValueEx(hkMainReg, szValueName, NULL, &dwType, (BYTE *)&archive->ap[nPMTIndex]->szRemoteEPGServer, &dwDataSize);
-
-				}
-			}
-
-			// Load other settings
-			dwDataSize = sizeof(archive->nBlockSize);
-			RegQueryValueEx(hkMainReg, "BlockSize", NULL, &dwType, (BYTE *)&archive->nBlockSize, &dwDataSize);	
-			dwDataSize = sizeof(archive->nAutoRemoveOldFiles);
-			RegQueryValueEx(hkMainReg, "AutoRemoveOldFiles", NULL, &dwType, (BYTE *)&archive->nAutoRemoveOldFiles, &dwDataSize);	
-			dwDataSize = sizeof(archive->nAutoRemoveSizeGB);
-			RegQueryValueEx(hkMainReg, "AutoRemoveSizeGB", NULL, &dwType, (BYTE *)&archive->nAutoRemoveSizeGB, &dwDataSize);				
-			dwDataSize = sizeof(archive->fLocalTime);
-			RegQueryValueEx(hkMainReg, "LocalTime", NULL, &dwType, (BYTE *)&archive->fLocalTime, &dwDataSize);						
-			dwDataSize = sizeof(archive->fSilent);
-			RegQueryValueEx(hkMainReg, "Silent", NULL, &dwType, (BYTE *)&archive->fSilent, &dwDataSize);			
-			dwDataSize = sizeof(archive->nWarningGB);
-			RegQueryValueEx(hkMainReg, "WarningGB", NULL, &dwType, (BYTE *)&archive->nWarningGB, &dwDataSize);			
-			dwDataSize = sizeof(archive->nErrorGB);
-			RegQueryValueEx(hkMainReg, "ErrorGB", NULL, &dwType, (BYTE *)&archive->nErrorGB, &dwDataSize);			
-			dwDataSize = sizeof(archive->szAutoRemoveLocation);
-			RegQueryValueEx(hkMainReg, "AutoRemoveLocation", NULL, &dwType, (BYTE *)&archive->szAutoRemoveLocation, &dwDataSize);			
-			dwDataSize = sizeof(archive->fAutoRestart);
-			RegQueryValueEx(hkMainReg, "AutoRestart", NULL, &dwType, (BYTE *)&archive->fAutoRestart, &dwDataSize);			
-			dwDataSize = sizeof(archive->szAlarmSoundFilename);
-			RegQueryValueEx(hkMainReg, "AlarmSoundFilename", NULL, &dwType, (BYTE *)&archive->szAlarmSoundFilename, &dwDataSize);			
-			if (lstrlen(archive->szAlarmSoundFilename) == 0)
-			{
-				SourceHelper_GetTSReaderEXEDirectory(v->hInstance, archive->szAlarmSoundFilename, sizeof(archive->szAlarmSoundFilename));
-				lstrcat(archive->szAlarmSoundFilename, "\\archive-siren.wav");
-			}
+			dwSize = pSetting->nSize - 1;
+			if (RegQueryValueEx(hKey, szValueName, NULL, &dwType, pField, &dwSize) == ERROR_SUCCESS && dwType == REG_SZ)
+				pField[dwSize] = '\0';
+			else
+				pField[0] = '\0';
 		}
+		else if (RegQueryValueEx(hKey, szValueName, NULL, &dwType, (BYTE *)&dwValue, &dwSize) == ERROR_SUCCESS && dwType == REG_DWORD)
+			*(DWORD *)pField = dwValue;
+	}
+}
+
+static void SaveSettings(HKEY hKey, ARCHIVESETTING * pSetting, int nProgramNumber, void * pStructure)
+{
+	for ( ; pSetting->szName != NULL; pSetting++)
+	{
+		BYTE * pField = (BYTE *)pStructure + pSetting->nOffset;
+		char szValueName[128];
+
+		wsprintf(szValueName, pSetting->szName, nProgramNumber);
+		if (pSetting->nSize)
+			RegSetValueEx(hKey, szValueName, 0, REG_SZ, pField, lstrlen((char *)pField) + 1);
 		else
+			RegSetValueEx(hKey, szValueName, 0, REG_DWORD, pField, sizeof(DWORD));
+	}
+}
+
+BOOL LoadArchiveSettings()
+{
+	BOOL fNew = TRUE;
+	int nPMTIndex;
+	HKEY hKey = OpenArchiveKey(&fNew);
+
+	archive->nBlockSize = 64;
+	archive->nWarningGB = 50;
+	archive->nErrorGB = 10;
+	if (hKey != NULL)
+	{
+		LoadSettings(hKey, globalsettings, 0, archive);
+		FOR_EACH_PROGRAM(nPMTIndex)
+			LoadSettings(hKey, channelsettings, v->pat.pmt[nPMTIndex].nProgramNumber, archive->ap[nPMTIndex]);
+		RegCloseKey(hKey);
+	}
+	FOR_EACH_PROGRAM(nPMTIndex)
+	{
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+		if (fNew)
 		{
 			// First time - enable everything
-			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-			{
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-				{
-					archive->ap[nPMTIndex]->fEnabled = TRUE;
-					lstrcpy(archive->ap[nPMTIndex]->szOutputLocation, "c:\\");
-				}
-			}
-
-			// Other first time settings
-			archive->nBlockSize = 64;
+			ap->fEnabled = TRUE;
+			lstrcpy(ap->szOutputLocation, "c:\\");
 		}
-		RegCloseKey(hkMainReg);
+		ap->fEnabled = ap->fEnabled != 0;
+		if (ap->nEPGType < EPG_TYPE_LOCAL_EPG || ap->nEPGType > EPG_TYPE_10_SEC)
+			ap->nEPGType = EPG_TYPE_LOCAL_EPG;
 	}
+	if (lstrlen(archive->szAlarmSoundFilename) == 0)
+	{
+		SourceHelper_GetTSReaderEXEDirectory(v->hInstance, archive->szAlarmSoundFilename, sizeof(archive->szAlarmSoundFilename));
+		lstrcat(archive->szAlarmSoundFilename, "\\archive-siren.wav");
+	}
+	return !fNew;
 }
 
 void SaveArchiveSettings()
 {
-	LONG lKey;
-	HKEY hkMainReg;
-	DWORD dwDisposition;
-	char szKeyName[MAX_PATH];
+	int nPMTIndex;
+	HKEY hKey = OpenArchiveKey(NULL);
 
-	lstrcpy(szKeyName, gszKeyName);
-	if (lstrlen(v->szProfileName))
-	{
-		lstrcat(szKeyName, "-");
-		lstrcat(szKeyName, v->szProfileName);
-	}
-	lstrcat(szKeyName, "\\Archive");
-
-	lKey = RegCreateKeyEx(v->hRegistryRoot,
-		                  szKeyName,
-						  0,
-						  gszAppName,
-					      REG_OPTION_NON_VOLATILE,
-						  KEY_ALL_ACCESS,
-						  NULL,
-						  &hkMainReg,
-						  &dwDisposition);
-	if (lKey == ERROR_SUCCESS)
-	{
-		int nPMTIndex;
-
-		// Save channel settings
-		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-		{
-			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-				break;
-			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-			{
-				char szValueName[128];
-
-				wsprintf(szValueName, "%05d_OutputLocation", v->pat.pmt[nPMTIndex].nProgramNumber);
-				RegSetValueEx(hkMainReg, szValueName, 0, REG_SZ, (BYTE *)archive->ap[nPMTIndex]->szOutputLocation, lstrlen(archive->ap[nPMTIndex]->szOutputLocation) + 1);
-
-				wsprintf(szValueName, "%05d_ChannelName", v->pat.pmt[nPMTIndex].nProgramNumber);
-				RegSetValueEx(hkMainReg, szValueName, 0, REG_SZ, (BYTE *)archive->ap[nPMTIndex]->szChannelName, lstrlen(archive->ap[nPMTIndex]->szChannelName) + 1);
-
-				wsprintf(szValueName, "%05d_Enabled", v->pat.pmt[nPMTIndex].nProgramNumber);
-				RegSetValueEx(hkMainReg, szValueName, 0, REG_DWORD, (BYTE *)&archive->ap[nPMTIndex]->fEnabled, sizeof(DWORD));
-
-				wsprintf(szValueName, "%05d_EPGType", v->pat.pmt[nPMTIndex].nProgramNumber);
-				RegSetValueEx(hkMainReg, szValueName, 0, REG_DWORD, (BYTE *)&archive->ap[nPMTIndex]->nEPGType, sizeof(DWORD));
-
-				wsprintf(szValueName, "%05d_EPGServer", v->pat.pmt[nPMTIndex].nProgramNumber);
-				RegSetValueEx(hkMainReg, szValueName, 0, REG_SZ, (BYTE *)archive->ap[nPMTIndex]->szRemoteEPGServer, lstrlen(archive->ap[nPMTIndex]->szRemoteEPGServer) + 1);
-			}
-		}
-
-		// Save global settings
-		RegSetValueEx(hkMainReg, "BlockSize", 0, REG_DWORD, (BYTE *)&archive->nBlockSize, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "AutoRemoveOldFiles", 0, REG_DWORD, (BYTE *)&archive->nAutoRemoveOldFiles, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "AutoRemoveSizeGB", 0, REG_DWORD, (BYTE *)&archive->nAutoRemoveSizeGB, sizeof(DWORD));		
-		RegSetValueEx(hkMainReg, "LocalTime", 0, REG_DWORD, (BYTE *)&archive->fLocalTime, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "Silent", 0, REG_DWORD, (BYTE *)&archive->fSilent, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "WarningGB", 0, REG_DWORD, (BYTE *)&archive->nWarningGB, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "ErrorGB", 0, REG_DWORD, (BYTE *)&archive->nErrorGB, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "AutoRemoveLocation", 0, REG_SZ, (BYTE *)archive->szAutoRemoveLocation, lstrlen(archive->szAutoRemoveLocation) + 1);
-		RegSetValueEx(hkMainReg, "AutoRestart", 0, REG_DWORD, (BYTE *)&archive->fAutoRestart, sizeof(DWORD));
-		RegSetValueEx(hkMainReg, "AlarmSoundFilename", 0, REG_SZ, (BYTE *)archive->szAlarmSoundFilename, lstrlen(archive->szAlarmSoundFilename) + 1);
-
-		RegCloseKey(hkMainReg);
-	}
+	if (hKey == NULL)
+		return;
+	FOR_EACH_PROGRAM(nPMTIndex)
+		SaveSettings(hKey, channelsettings, v->pat.pmt[nPMTIndex].nProgramNumber, archive->ap[nPMTIndex]);
+	SaveSettings(hKey, globalsettings, 0, archive);
+	RegCloseKey(hKey);
 }
 
-void GetArchiveChannelListDispInfo(LV_DISPINFO *pnmv) 
-{ 
-    // Provide the item or subitem's text, if requested. 
-    if (pnmv->item.mask & LVIF_TEXT)
-	{ 
-        int nPMTIndex = (int)(pnmv->item.lParam);
-		switch(pnmv->item.iSubItem)
-		{
-		case 0:
-			wsprintf(pnmv->item.pszText, "%d", v->pat.pmt[nPMTIndex].nProgramNumber);
-			break;
-		case 1:
-			if (archive->ap[nPMTIndex]->fEnabled)
-				lstrcpy(pnmv->item.pszText, "Enabled");
-			else
-				pnmv->item.pszText[0] = '\0';
-			break;
-		case 2:
-			switch(archive->ap[nPMTIndex]->nEPGType)
-			{
-			case EPG_TYPE_LOCAL_EPG:
-				lstrcpy(pnmv->item.pszText, "Local");
-				break;
-			case EPG_TYPE_REMOTE_EPG:
-				lstrcpy(pnmv->item.pszText, "Remote");
-				break;
-			case EPG_TYPE_30_MIN:
-				lstrcpy(pnmv->item.pszText, "Timed");
-				break;
-			}
-			break;
-		case 3:
-			lstrcpy(pnmv->item.pszText, archive->ap[nPMTIndex]->szChannelName);
-			break;
-		case 4:
-			lstrcpy(pnmv->item.pszText, archive->ap[nPMTIndex]->szOutputLocation);
-			break;
-		}
+void SaveArchiveSetting(char * szName, BOOL fValue)
+{
+	HKEY hKey = OpenArchiveKey(NULL);
+
+	if (hKey == NULL)
+		return;
+	RegSetValueEx(hKey, szName, 0, REG_DWORD, (BYTE *)&fValue, sizeof(DWORD));
+	RegCloseKey(hKey);
+}
+
+static char * EPGTypeName(int nEPGType)
+{
+	switch (nEPGType)
+	{
+	case EPG_TYPE_LOCAL_EPG:	return "Local";
+	case EPG_TYPE_REMOTE_EPG:	return "Remote";
+	case EPG_TYPE_30_MIN:		return "30 Mins";
+	case EPG_TYPE_60_MIN:		return "60 Mins";
+	case EPG_TYPE_10_SEC:		return "10 Secs";
 	}
+	return "";
+}
+
+void GetArchiveChannelListDispInfo(LV_DISPINFO *pnmv)
+{
+	PARCHIVEPROGRAM ap = archive->ap[(int)pnmv->item.lParam];
+	char szTemp[16];
+	char * szText = "";
+
+	if (!(pnmv->item.mask & LVIF_TEXT) || pnmv->item.cchTextMax <= 0)
+		return;
+	switch (pnmv->item.iSubItem)
+	{
+	case 0:
+		wsprintf(szTemp, "%d", v->pat.pmt[(int)pnmv->item.lParam].nProgramNumber);
+		szText = szTemp;
+		break;
+	case 1:
+		szText = ap->fEnabled ? "Yes" : "";
+		break;
+	case 2:
+		szText = EPGTypeName(ap->nEPGType);
+		break;
+	case 3:
+		szText = ap->fAudioFiles ? "Yes" : "";
+		break;
+	case 4:
+		szText = ap->fNoDelete ? "Yes" : "";
+		break;
+	case 5:
+		szText = ap->szChannelName;
+		break;
+	case 6:
+		szText = ap->szOutputLocation;
+		break;
+	}
+	lstrcpyn(pnmv->item.pszText, szText, pnmv->item.cchTextMax);
 }
 
 void AddPMTEntryToArchivePIDList(int nPID, int nPMTIndex)
@@ -507,13 +283,15 @@ void AddPMTEntryToArchivePIDList(int nPID, int nPMTIndex)
 
 	for (i = 0; i < MAX_ARCHIVE_PID_STREAMS; i++)
 	{
+		if (archive->nArchivePIDs[nPID][i] == nPMTIndex + 1)
+			return;
 		if (archive->nArchivePIDs[nPID][i] == 0)
 		{
 			archive->nArchivePIDs[nPID][i] = nPMTIndex + 1;
 			return;
 		}
 	}
-	MessageBox(v->hWndMainWindow, "OUT OF ROOM in AddPMTEntryToArchivePIDList - tell support@tsreader.co.uk", gszAppName, MB_ICONSTOP);
+	Archive_EventF(EVENT_ICON_WARNING, "PID 0x%04x is used by too many programs - not recorded for all of them", nPID);
 }
 
 void BuildArchivePIDList()
@@ -550,8 +328,14 @@ void BuildArchivePIDList()
 					case 0x02:	// MPEG-2
 					case 0x10:	// MPEG-4 video
 					case 0x1b:	// H.264 video
+					case 0x21:	// JPEG 2000 video
+					case 0x24:	// H.265 video
+					case 0x32:	// H.266 video
 					case 0x80:	// DCII
+						if (archive->ap[nPMTIndex]->nVideoPID != 0x1fff)
+							break;
 						archive->ap[nPMTIndex]->nVideoPID = v->pat.pmt[nPMTIndex].es[nESIndex].nESPID;
+						archive->ap[nPMTIndex]->nVideoStreamType = v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType;
 						break;
 					//case 0x06:	// 
 					//	if (IsSubtitleStream(nPMTIndex, nESIndex) == TRUE)
@@ -680,175 +464,26 @@ void GenerateArchivePATs()
 	}
 }
 
-DWORD WriteFileWithCRLF(HANDLE hFile, char * szBuffer)
-{
-	DWORD dwWritten1, dwWritten2;
-	WriteFile(hFile, szBuffer, lstrlen(szBuffer), &dwWritten1, NULL);
-	WriteFile(hFile, "\r\n", 2, &dwWritten2, NULL);
-
-	return dwWritten1 + dwWritten2;
-}
-
-void CloseUserDataAndCaptionFiles(int nPMTIndex)
-{
-	int nCaptionFile;
-
-	if (archive->ap[nPMTIndex]->hUserDataOutputFile != NULL)
-	{
-		CloseHandle(archive->ap[nPMTIndex]->hUserDataOutputFile);
-		archive->ap[nPMTIndex]->hUserDataOutputFile = NULL;
-		if (archive->ap[nPMTIndex]->nUserDataBytes == 0)
-		{
-			DeleteFile(archive->ap[nPMTIndex]->szUserDataOutputFileName);
-		}
-	}
-	for (nCaptionFile = 0; nCaptionFile < MAX_CAPTION_CHANNELS; nCaptionFile++)
-	{
-		if (archive->ap[nPMTIndex]->hCaptionOutputFile[nCaptionFile] != NULL)
-		{
-			CloseHandle(archive->ap[nPMTIndex]->hCaptionOutputFile[nCaptionFile]);
-			archive->ap[nPMTIndex]->hCaptionOutputFile[nCaptionFile] = NULL;
-			if (archive->ap[nPMTIndex]->nCaptionProgramBytes[nCaptionFile] == 0)
-			{
-				DeleteFile(archive->ap[nPMTIndex]->szCaptionOutputFilename[nCaptionFile]);
-			}
-		}
-	}
-}
-
-void CleanupArchiveFilename(char * szFilename)
-{
-	int i;
-
-	for (i = 0; i < lstrlen(szFilename); i++)
-	{
-		switch(szFilename[i])
-		{
-		case '/':
-		case '\\':
-		case ':':
-		case '*':
-		case '\"':
-		case '<':
-		case '>':
-		case '|':
-		case '?':
-			szFilename[i] = ' ';
-			break;
-		}
-	}
-}
-
-void OpenCurrentArchiveFile(int nPMTIndex)
-{
-	int nCaptionFile;
-	HANDLE hTextInfoFile;
-	char * szExtension;
-	char szChannelName[64];
-	char szTemp[MAX_PATH];
-	char szShortStatus[256 + MAX_PATH] = {0};
-	char szLongStatus[1024 + MAX_PATH] = {0};
-	char szTextInfoFile[MAX_PATH];
-
-	lstrcpy(archive->ap[nPMTIndex]->szOutputFileName, archive->ap[nPMTIndex]->szOutputLocation);
-	if (archive->ap[nPMTIndex]->szOutputFileName[lstrlen(archive->ap[nPMTIndex]->szOutputFileName) - 1] != '\\')
-		lstrcat(archive->ap[nPMTIndex]->szOutputFileName, "\\");
-	GetSystemTime(&archive->ap[nPMTIndex]->stActualStart);
-	lstrcpy(szChannelName, archive->ap[nPMTIndex]->szChannelName);
-	if (lstrlen(szChannelName) == 0)
-		wsprintf(szChannelName, "%05d", v->pat.pmt[nPMTIndex].nProgramNumber);
-	wsprintf(szTemp, "%s_%04d%02d%02d_%02d%02d%02d", 
-			 szChannelName,
-			 archive->ap[nPMTIndex]->stActualStart.wYear, archive->ap[nPMTIndex]->stActualStart.wMonth, archive->ap[nPMTIndex]->stActualStart.wDay,
-			 archive->ap[nPMTIndex]->stActualStart.wHour, archive->ap[nPMTIndex]->stActualStart.wMinute, archive->ap[nPMTIndex]->stActualStart.wSecond);
-	if (lstrlen(archive->ap[nPMTIndex]->szCurrentProgram))
-	{
-		lstrcat(szTemp, "_");
-		lstrcat(szTemp, archive->ap[nPMTIndex]->szCurrentProgram);
-	}
-	lstrcat(szTemp, ".mpg");
-	CleanupArchiveFilename(szTemp);
-	lstrcat(archive->ap[nPMTIndex]->szOutputFileName, szTemp);
-	
-	archive->ap[nPMTIndex]->dCurrentFileWritten = 0.0;
-	memset(&archive->ap[nPMTIndex]->stCurrentFileRun, 0, sizeof(archive->ap[nPMTIndex]->stCurrentFileRun));
-	archive->ap[nPMTIndex]->lnCurrentFileWritePtr.QuadPart = 0;
-	archive->ap[nPMTIndex]->hOutputFile = CreateFile(archive->ap[nPMTIndex]->szOutputFileName, GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES)NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, (HANDLE)NULL);
-
-	lstrcpy(archive->ap[nPMTIndex]->szUserDataOutputFileName, archive->ap[nPMTIndex]->szOutputFileName);
-	szExtension = strstr(archive->ap[nPMTIndex]->szUserDataOutputFileName, ".mpg");
-	lstrcpy(szExtension, ".user-data");
-	archive->ap[nPMTIndex]->hUserDataOutputFile = CreateFile(archive->ap[nPMTIndex]->szUserDataOutputFileName, GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-	archive->ap[nPMTIndex]->nUserDataBytes = 0;
-
-	archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[0] = archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[1] = -1;
-	archive->ap[nPMTIndex]->fXDSActive = TRUE;
-	for (nCaptionFile = 0; nCaptionFile < MAX_CAPTION_CHANNELS; nCaptionFile++)
-	{
-		lstrcpy(archive->ap[nPMTIndex]->szCaptionOutputFilename[nCaptionFile], archive->ap[nPMTIndex]->szOutputFileName);
-		szExtension = strstr(archive->ap[nPMTIndex]->szCaptionOutputFilename[nCaptionFile], ".mpg");
-		if (nCaptionFile < 4)
-			wsprintf(szTemp, ".cc%d.txt", nCaptionFile + 1);
-		else
-			wsprintf(szTemp, ".text%d.txt", nCaptionFile - 4 + 1);
-		lstrcpy(szExtension, szTemp);
-		archive->ap[nPMTIndex]->hCaptionOutputFile[nCaptionFile] = CreateFile(archive->ap[nPMTIndex]->szCaptionOutputFilename[nCaptionFile], GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-		archive->ap[nPMTIndex]->nCaptionOutputPosition[nCaptionFile] = 0;
-		archive->ap[nPMTIndex]->nCaptionProgramBytes[nCaptionFile] = 0;
-	}
-
-	// Write a text file with all the info about this new file
-	// since if we crash, we'll need it to generate the XML
-	lstrcpy(szTextInfoFile, archive->ap[nPMTIndex]->szOutputLocation);
-	if (szTextInfoFile[lstrlen(szTextInfoFile) - 1] != '\\')
-		lstrcat(szTextInfoFile, "\\");
-	lstrcat(szTextInfoFile, archive->ap[nPMTIndex]->szChannelName);
-	lstrcat(szTextInfoFile, ".events.txt");
-	hTextInfoFile = CreateFile(szTextInfoFile, GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-	if (hTextInfoFile != INVALID_HANDLE_VALUE)
-	{
-		SetFilePointer(hTextInfoFile, 0, NULL, FILE_END);
-		WriteFileWithCRLF(hTextInfoFile, szChannelName);
-		WriteFileWithCRLF(hTextInfoFile, archive->ap[nPMTIndex]->szOutputFileName);
-		WriteFileWithCRLF(hTextInfoFile, archive->ap[nPMTIndex]->szUserDataOutputFileName);
-		WriteFileWithCRLF(hTextInfoFile, archive->ap[nPMTIndex]->szCurrentProgram);
-		WriteFileWithCRLF(hTextInfoFile, archive->ap[nPMTIndex]->szCurrentDescription);
-		wsprintf(szTemp, "%04d:%02d:%02d %02d:%02d:%02d",
-			     archive->ap[nPMTIndex]->stCurrentStart.wYear, archive->ap[nPMTIndex]->stCurrentStart.wMonth, archive->ap[nPMTIndex]->stCurrentStart.wDay,
-				 archive->ap[nPMTIndex]->stCurrentStart.wHour, archive->ap[nPMTIndex]->stCurrentStart.wMinute, archive->ap[nPMTIndex]->stCurrentStart.wSecond);
-		WriteFileWithCRLF(hTextInfoFile, szTemp);
-		wsprintf(szTemp, "%02d:%02d:%02d",
-			     archive->ap[nPMTIndex]->stCurrentDuration.wHour, archive->ap[nPMTIndex]->stCurrentDuration.wMinute, archive->ap[nPMTIndex]->stCurrentDuration.wSecond);
-		WriteFileWithCRLF(hTextInfoFile, szTemp);
-		WriteFileWithCRLF(hTextInfoFile, "");
-		CloseHandle(hTextInfoFile);
-	}
-
-	if (archive->ap[nPMTIndex]->nEPGType == EPG_TYPE_30_MIN)		
-	{
-		if (archive->ap[nPMTIndex]->fPreviouslyRemoteEPG)
-			wsprintf(szShortStatus, "Start: %s - 30 minute recording - remote EPG disconnected", szChannelName);
-		else
-			wsprintf(szShortStatus, "Start: %s - 30 minute recording", szChannelName);
-	}
-	else
-		wsprintf(szShortStatus, "Start: %s - %s", szChannelName, archive->ap[nPMTIndex]->szCurrentProgram);
-	wsprintf(szLongStatus, "Output file %s", archive->ap[nPMTIndex]->szOutputFileName);
-	ArchiveEventListWrite(EVENT_ICON_INFORMATION, szShortStatus, szLongStatus);
-}
-
 void RemoveATSCRatingFromProgram(char * szProgramName, char * szRating)
 {
 	char * szSeperator = strstr(szProgramName, " [");
 	*szRating = '\0';
 	if (szSeperator != NULL)
 	{
-		lstrcpy(szRating, &szSeperator[2]);
+		lstrcpyn(szRating, &szSeperator[2], 64);
 		*szSeperator = '\0';
 		szSeperator = strstr(szRating, "]");
 		if (szSeperator != NULL)
 			*szSeperator = '\0';
 	}
+}
+
+static void CloseEPGSocket(PARCHIVEPROGRAM ap)
+{
+	SOCKET s = (SOCKET)InterlockedExchange((volatile LONG *)&ap->EPGSocket, 0);
+
+	if (s != 0)
+		closesocket(s);
 }
 
 BOOL ReadEITSocket(SOCKET socket, char * szBuffer, int nSize)
@@ -862,358 +497,312 @@ BOOL ReadEITSocket(SOCKET socket, char * szBuffer, int nSize)
 		nrecvRetVal = recv(socket, &c, 1, 0);
 		if ( (nrecvRetVal == 0) || (nrecvRetVal == SOCKET_ERROR) )
 		{
-			*szBuffer++ = '\0';
+			szBuffer[nCounter] = '\0';
 			return FALSE;
 		}
 		if (c == '\n')
 		{
-			*szBuffer++ = '\0';
+			szBuffer[nCounter] = '\0';
 			return TRUE;
 		}
-		if (c != '\r' && c != '\0')
-		{
-			*szBuffer++ = c;
-			nCounter++;
-			if (nCounter == nSize)
-			{
-				*szBuffer++ = '\0';
-				return TRUE;
-			}
-		}
+		if (c != '\r' && c != '\0' && nCounter < nSize - 1)
+			szBuffer[nCounter++] = c;
 	} while (TRUE);
 	return FALSE;			// should never get here
 }
+
 DWORD WINAPI ReceiveRemoteEPGDataThread(LPVOID pvarg)
 {
 	int nPMTIndex = (int)pvarg;
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	SOCKET s = ap->EPGSocket;
 	char szChannelName[128];
 	char szStartDateTime[128];
 	char szDuration[128];
-
-	archive->ap[nPMTIndex]->fRemoteEPGThreadRunning = TRUE;
+	char szProgram[1024];
+	char szDescription[4096];
 
 	do
 	{
-		if (!archive->ap[nPMTIndex]->fOldArchiveEPGServer)
+		int n[6];
+
+		// Old servers send the channel name only once
+		if (!ap->fOldArchiveEPGServer || !ap->fOldArchiveEPGGotChannelName)
 		{
-			if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, szChannelName, sizeof(szChannelName)) == FALSE)
+			if (ReadEITSocket(s, szChannelName, sizeof(szChannelName)) == FALSE)
 				break;
+			ap->fOldArchiveEPGGotChannelName = TRUE;
 		}
-		else
-		{
-			if (!archive->ap[nPMTIndex]->fOldArchiveEPGGotChannelName)
-			{
-				if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, szChannelName, sizeof(szChannelName)) == FALSE)
-					break;
-				archive->ap[nPMTIndex]->fOldArchiveEPGGotChannelName = TRUE;
-			}
-		}
-		if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, archive->ap[nPMTIndex]->szNextProgram, sizeof(archive->ap[nPMTIndex]->szNextProgram)) == FALSE)
+		if (ReadEITSocket(s, szProgram, sizeof(szProgram)) == FALSE)
 			break;
-		if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, archive->ap[nPMTIndex]->szNextDescription, sizeof(archive->ap[nPMTIndex]->szNextDescription)) == FALSE)
+		if (ReadEITSocket(s, szDescription, sizeof(szDescription)) == FALSE)
 			break;
-		if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, szStartDateTime, sizeof(szStartDateTime)) == FALSE)
+		if (ReadEITSocket(s, szStartDateTime, sizeof(szStartDateTime)) == FALSE)
 			break;
-		if (ReadEITSocket(archive->ap[nPMTIndex]->EPGSocket, szDuration, sizeof(szDuration)) == FALSE)
+		if (ReadEITSocket(s, szDuration, sizeof(szDuration)) == FALSE)
 			break;
 
-		// YYYY/MM/DD HH:MM:SS
-		// 0123456789012345678
-		memset(&archive->ap[nPMTIndex]->stNextStart, 0, sizeof(archive->ap[nPMTIndex]->stNextStart));
-		szStartDateTime[4] = '\0';
-		sscanf(szStartDateTime, "%d", &archive->ap[nPMTIndex]->stNextStart.wYear);
-		szStartDateTime[7] = '\0';
-		sscanf(&szStartDateTime[5], "%d", &archive->ap[nPMTIndex]->stNextStart.wMonth);
-		szStartDateTime[10] = '\0';
-		sscanf(&szStartDateTime[8], "%d", &archive->ap[nPMTIndex]->stNextStart.wDay);
+		// The archive thread fetches the last one within a second
+		while (ap->fNewRemoteProgramDetected && v->fArchiveRunning)
+			Sleep(10);
+		if (!v->fArchiveRunning)
+			break;
 
-		szStartDateTime[13] = '\0';
-		sscanf(&szStartDateTime[11], "%d", &archive->ap[nPMTIndex]->stNextStart.wHour);
-		szStartDateTime[16] = '\0';
-		sscanf(&szStartDateTime[14], "%d", &archive->ap[nPMTIndex]->stNextStart.wMinute);
-		if (!archive->ap[nPMTIndex]->fOldArchiveEPGServer)
-			sscanf(&szStartDateTime[17], "%d", &archive->ap[nPMTIndex]->stNextStart.wSecond);
-		else
-			archive->ap[nPMTIndex]->stNextStart.wSecond = 0;
+		// YYYY/MM/DD HH:MM:SS, old servers send no seconds
+		memset(n, 0, sizeof(n));
+		sscanf(szStartDateTime, "%d%*c%d%*c%d%*c%d%*c%d%*c%d", &n[0], &n[1], &n[2], &n[3], &n[4], &n[5]);
+		memset(&ap->stNextStart, 0, sizeof(ap->stNextStart));
+		ap->stNextStart.wYear = n[0];
+		ap->stNextStart.wMonth = n[1];
+		ap->stNextStart.wDay = n[2];
+		ap->stNextStart.wHour = n[3];
+		ap->stNextStart.wMinute = n[4];
+		ap->stNextStart.wSecond = ap->fOldArchiveEPGServer ? 0 : n[5];
 
 		// HH:MM:SS
-		// 01234567
-		memset(&archive->ap[nPMTIndex]->stNextDuration, 0, sizeof(archive->ap[nPMTIndex]->stNextDuration));
-		szDuration[2] = '\0';
-		sscanf(szDuration, "%d", &archive->ap[nPMTIndex]->stNextDuration.wHour);
-		szDuration[5] = '\0';
-		sscanf(&szDuration[3], "%d", &archive->ap[nPMTIndex]->stNextDuration.wMinute);
-		if (!archive->ap[nPMTIndex]->fOldArchiveEPGServer)
-			sscanf(&szDuration[6], "%d", &archive->ap[nPMTIndex]->stNextDuration.wSecond);
-		else
-			archive->ap[nPMTIndex]->stNextDuration.wSecond = 0;
+		memset(n, 0, sizeof(n));
+		sscanf(szDuration, "%d%*c%d%*c%d", &n[0], &n[1], &n[2]);
+		memset(&ap->stNextDuration, 0, sizeof(ap->stNextDuration));
+		ap->stNextDuration.wHour = n[0];
+		ap->stNextDuration.wMinute = n[1];
+		ap->stNextDuration.wSecond = ap->fOldArchiveEPGServer ? 0 : n[2];
 
-		archive->ap[nPMTIndex]->fNewRemoteProgramDetected = TRUE;
+		lstrcpy(ap->szNextProgram, szProgram);
+		lstrcpy(ap->szNextDescription, szDescription);
+		ap->fNewRemoteProgramDetected = TRUE;
 	} while (TRUE);
 
-	archive->ap[nPMTIndex]->fRemoteEPGThreadRunning = FALSE;
-
+	CloseEPGSocket(ap);
+	ap->fRemoteEPGThreadRunning = FALSE;
+	InterlockedDecrement(&archive->lThreads);
 	return 0;
-}
-
-void SetupNewRemoteEPGProgramDetails(int nPMTIndex)
-{
-	lstrcpy(archive->ap[nPMTIndex]->szCurrentProgram, archive->ap[nPMTIndex]->szNextProgram);
-	lstrcpy(archive->ap[nPMTIndex]->szCurrentDescription, archive->ap[nPMTIndex]->szNextDescription);
-	memcpy(&archive->ap[nPMTIndex]->stCurrentStart, &archive->ap[nPMTIndex]->stNextStart, sizeof(SYSTEMTIME));
-	memcpy(&archive->ap[nPMTIndex]->stCurrentDuration, &archive->ap[nPMTIndex]->stNextDuration, sizeof(SYSTEMTIME));																		
 }
 
 BOOL OpenRemoteEPGConnection(int nPMTIndex)
 {
-	int nEPGPort, nEPGChannel;
-	int nStat;
-	HANDLE hThread;
-	DWORD dwThreadID;
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	int nEPGPort = 0, nEPGChannel = 0;
 	char * szColonPtr;
 	char * szSlashPtr;
 	SOCKADDR_IN sin;
+	SOCKET s;
 	char szEPGServer[MAX_PATH];
 	char szTemp[128];
 
-	lstrcpy(szEPGServer, archive->ap[nPMTIndex]->szRemoteEPGServer);
+	lstrcpy(szEPGServer, ap->szRemoteEPGServer);
 	szColonPtr = strstr(szEPGServer, ":");
 	if (szColonPtr == NULL)
 		return FALSE;
+	ap->fOldArchiveEPGServer = FALSE;
 	szSlashPtr = strstr(szEPGServer, "/");
 	if (szSlashPtr == NULL)
 	{
 		szSlashPtr = strstr(szEPGServer, "\\");
 		if (szSlashPtr == NULL)
 			return FALSE;
-		archive->ap[nPMTIndex]->fOldArchiveEPGServer = TRUE;
-		archive->ap[nPMTIndex]->fOldArchiveEPGGotChannelName = FALSE;
+		ap->fOldArchiveEPGServer = TRUE;
+		ap->fOldArchiveEPGGotChannelName = FALSE;
 	}
 	*szColonPtr = '\0';
 	*szSlashPtr = '\0';
 
 	sscanf(szColonPtr + 1, "%d", &nEPGPort);
 	sscanf(szSlashPtr + 1, "%d", &nEPGChannel);
-	archive->ap[nPMTIndex]->EPGSocket = socket(AF_INET, SOCK_STREAM, 0);
-	if (archive->ap[nPMTIndex]->EPGSocket == INVALID_SOCKET)
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s == INVALID_SOCKET)
 		return FALSE;
-	if (FillAddr(&sin, szEPGServer, nEPGPort) == FALSE)
+	ap->EPGSocket = s;
+	if (!v->fArchiveRunning
+		|| FillAddr(&sin, szEPGServer, nEPGPort) == FALSE
+		|| connect(s, (PSOCKADDR)&sin, sizeof(sin)) == SOCKET_ERROR)
+	{
+		CloseEPGSocket(ap);
 		return FALSE;
-	nStat = connect(archive->ap[nPMTIndex]->EPGSocket, (PSOCKADDR)&sin, sizeof(sin));
-	if (nStat == SOCKET_ERROR)
-		return FALSE;
+	}
 	
-	if (archive->ap[nPMTIndex]->fOldArchiveEPGServer == FALSE)
-		wsprintf(szTemp, "%05d", nEPGChannel);
-	else
-		wsprintf(szTemp, "%04d", nEPGChannel);
-	send(archive->ap[nPMTIndex]->EPGSocket, szTemp, lstrlen(szTemp), 0);
+	wsprintf(szTemp, ap->fOldArchiveEPGServer ? "%04d" : "%05d", nEPGChannel);
+	send(s, szTemp, lstrlen(szTemp), 0);
 
-	hThread = CreateThread(NULL, 0, ReceiveRemoteEPGDataThread, (LPVOID)nPMTIndex, 0, &dwThreadID);
-	CloseHandle(hThread);
-	
+	ap->fNewRemoteProgramDetected = FALSE;
+	ap->fRemoteEPGThreadRunning = TRUE;
+	if (!Archive_StartThread(ReceiveRemoteEPGDataThread, (LPVOID)nPMTIndex))
+	{
+		ap->fRemoteEPGThreadRunning = FALSE;
+		CloseEPGSocket(ap);
+		return FALSE;
+	}
 	return TRUE;
+}
+
+static BOOL WaitingForRemoteEPG()
+{
+	int nPMTIndex;
+
+	FOR_EACH_RECORDED(nPMTIndex)
+	{
+		if (archive->ap[nPMTIndex]->fRemoteEPGThreadRunning && !archive->ap[nPMTIndex]->fNewRemoteProgramDetected)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 void GenerateInitialArchiveFiles()
 {
-	int nPMTIndex;
+	static ARCHIVEEVENT event;		// too large for the stack, only the archive thread uses it
+	int nPMTIndex, nWait;
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	FOR_EACH_RECORDED(nPMTIndex)
 	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+		if (archive->ap[nPMTIndex]->nEPGType == EPG_TYPE_REMOTE_EPG)
+			OpenRemoteEPGConnection(nPMTIndex);
+	}
+	for (nWait = 0; nWait < 1000 && v->fArchiveRunning && WaitingForRemoteEPG(); nWait++)
+		Sleep(10);
+
+	FOR_EACH_RECORDED(nPMTIndex)
+	{
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+		ap->nSavedEPGType = ap->nEPGType;
+		Archive_SetupAudio(nPMTIndex);
+		memset(&event, 0, sizeof(event));
+		if (ap->nEPGType == EPG_TYPE_LOCAL_EPG)
 		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
+			if (LocateCurrentProgram(nPMTIndex, event.szProgram, event.szDescription, &event.stStart, &event.stDuration, FALSE))
+				RemoveATSCRatingFromProgram(event.szProgram, event.szRating);
+			else
 			{
-				int i;
-				char szJPGFolderName[MAX_PATH];
-
-				for (i = 0; i < MAX_ASYNC_IO; i++)
-					archive->ap[nPMTIndex]->pBlockBuffer[i] = LocalAlloc(LPTR, archive->nBlockSize * 1024);
-				archive->ap[nPMTIndex]->nStatus = STATUS_NORMAL;
-				archive->ap[nPMTIndex]->nGraphBytesMin = 1024 * 1024 * 1024;
-				archive->ap[nPMTIndex]->nGraphBytesMax = 0;
-				archive->ap[nPMTIndex]->dAllBytesWritten = 0.0;
-				archive->ap[nPMTIndex]->nSyncLossCount = v->nSyncLossCount;
-				archive->ap[nPMTIndex]->nContinuityErrorCount = GetProgramCCorTEICount(nPMTIndex, TRUE);
-				archive->ap[nPMTIndex]->nTEIErrorCount = GetProgramCCorTEICount(nPMTIndex, FALSE);
-
-				InitializeCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-
-				switch(archive->ap[nPMTIndex]->nEPGType)
-				{
-				case EPG_TYPE_LOCAL_EPG:
-					if (LocateCurrentProgram(nPMTIndex, 
-										 archive->ap[nPMTIndex]->szCurrentProgram,
-										 archive->ap[nPMTIndex]->szCurrentDescription,
-										 &archive->ap[nPMTIndex]->stCurrentStart,
-										 &archive->ap[nPMTIndex]->stCurrentDuration, FALSE) == TRUE)
-					{
-						RemoveATSCRatingFromProgram(archive->ap[nPMTIndex]->szCurrentProgram, archive->ap[nPMTIndex]->szCurrentRating);
-					}
-					break;
-				case EPG_TYPE_30_MIN:
-					archive->ap[nPMTIndex]->szCurrentProgram[0] = '\0';
-					archive->ap[nPMTIndex]->szCurrentDescription[0] = '\0';
-					GetSystemTime(&archive->ap[nPMTIndex]->stCurrentStart);
-					memset(&archive->ap[nPMTIndex]->stCurrentDuration, 0, sizeof(archive->ap[nPMTIndex]->stCurrentDuration));
-					archive->ap[nPMTIndex]->stCurrentDuration.wMinute = 30;
-					break;
-				case EPG_TYPE_REMOTE_EPG:
-					if (OpenRemoteEPGConnection(nPMTIndex) == TRUE)
-					{
-						int nTimeout = 1000;
-
-						// Wait for the event name to arrive on the socket
-						do
-						{
-							if (archive->ap[nPMTIndex]->fNewRemoteProgramDetected)
-								break;
-							Sleep(10);
-						} while (nTimeout-- > 0);
-						if (archive->ap[nPMTIndex]->fNewRemoteProgramDetected)
-						{
-							SetupNewRemoteEPGProgramDetails(nPMTIndex);
-							archive->ap[nPMTIndex]->fNewRemoteProgramDetected = FALSE;
-						}
-					}
-					break;
-				}
-
-				// Make sure there's a JPG folder
-				lstrcpy(szJPGFolderName, archive->ap[nPMTIndex]->szOutputLocation);
-				if (szJPGFolderName[lstrlen(szJPGFolderName) - 1] != '\\')
-					lstrcat(szJPGFolderName, "\\");
-				lstrcat(szJPGFolderName, "jpg");
-				CreateDirectory(szJPGFolderName, NULL);
-
-				// Now open the initial output file
-				OpenCurrentArchiveFile(nPMTIndex);
+				// Until there is EPG data
+				ap->fPreviouslyLocalEPG = TRUE;
+				ap->nEPGType = EPG_TYPE_30_MIN;
 			}
 		}
+		else if (ap->nEPGType == EPG_TYPE_REMOTE_EPG)
+		{
+			if (ap->fNewRemoteProgramDetected)
+				Archive_GetRemoteEvent(ap, &event);
+			else
+			{
+				ap->fPreviouslyRemoteEPG = TRUE;
+				ap->nRemoteEPGReconnectCounter = 61;
+				ap->nEPGType = EPG_TYPE_30_MIN;
+			}
+		}
+		if (ap->nEPGType >= EPG_TYPE_30_MIN)
+			Archive_StartTimedEvent(nPMTIndex, &event);
+		Archive_RequestSwitch(nPMTIndex, &event);
 	}
 }
 
 void SetupDefaultChannelNames(HWND hDlg)
 {
 	int nPMTIndex;
+	HWND hList = GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST);
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	FOR_EACH_PROGRAM(nPMTIndex)
 	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+		archive->ap[nPMTIndex]->szChannelName[0] = '\0';
+		if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 		{
-			archive->ap[nPMTIndex]->szChannelName[0] = '\0';
-			if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
-			{
-				if (lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName))
-					lstrcpy(archive->ap[nPMTIndex]->szChannelName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
-			}
+			if (lstrlen(v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName))
+				Text_Copy(archive->ap[nPMTIndex]->szChannelName, 64, Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 		}
 	}
-	ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), 0, ListView_GetItemCount(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST)));
+	if (archive->nListSelectedPMT != -1)
+		SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, archive->ap[archive->nListSelectedPMT]->szChannelName);
+	ListView_RedrawItems(hList, 0, ListView_GetItemCount(hList));
 }
 
-BOOL CheckActiveArchiveChannels(HWND hWnd, BOOL fErrorsShown)
+#define CHECK_OK 0
+#define CHECK_WAIT 1				// may be different in a minute: EPG, a network drive
+#define CHECK_WRONG 2				// the settings are wrong
+
+static int CheckError(HWND hWnd, BOOL fErrorsShown, int nResult, char * szFormat, ...)
 {
-	int nPMTIndex;
+	char szText[512];
+	va_list args;
+
+	va_start(args, szFormat);
+	_vsnprintf(szText, sizeof(szText) - 1, szFormat, args);
+	va_end(args);
+	szText[sizeof(szText) - 1] = '\0';
+	if (fErrorsShown)
+		MessageBox(hWnd, szText, gszAppName, MB_ICONSTOP);
+	return nResult;
+}
+
+static BOOL CanWriteTo(char * szFolder)
+{
+	char szTestFileName[MAX_PATH + 16];
+	HANDLE hTestFile;
+
+	if (lstrlen(szFolder) == 0)
+		return FALSE;
+	lstrcpyn(szTestFileName, szFolder, MAX_PATH);
+	Archive_AddBackslash(szTestFileName);
+	lstrcat(szTestFileName, "test-file");
+	hTestFile = CreateFile(szTestFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (hTestFile == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_EXISTS;		// from another TSReader at this moment
+	CloseHandle(hTestFile);
+	DeleteFile(szTestFileName);
+	return TRUE;
+}
+
+int CheckActiveArchiveChannels(HWND hWnd, BOOL fErrorsShown)
+{
+	int nPMTIndex, nOther;
 	int nChannelsActive = 0;
 
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
+	FOR_EACH_RECORDED(nPMTIndex)
 	{
-		HANDLE hTestFile;
-		char szTestFileName[MAX_PATH];
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+		char szChannelName[64], szOtherName[64];
 
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
+		nChannelsActive++;
 
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+		// The files of two channels would have the same names
+		Archive_ChannelName(nPMTIndex, szChannelName);
+		FOR_EACH_RECORDED(nOther)
 		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-			{
-				nChannelsActive++;
+			Archive_ChannelName(nOther, szOtherName);
+			if (nOther < nPMTIndex && lstrcmpi(szChannelName, szOtherName) == 0
+				&& lstrcmpi(ap->szOutputLocation, archive->ap[nOther]->szOutputLocation) == 0)
+				return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "Channel name %s has been duplicated - please correct this", szChannelName);
+		}
 
-				// Check Output Folder's existance
-				lstrcpy(szTestFileName, archive->ap[nPMTIndex]->szOutputLocation);
-				if (szTestFileName[lstrlen(szTestFileName) - 1] != '\\')
-					lstrcat(szTestFileName, "\\");
-				lstrcat(szTestFileName, "test-file");
-				hTestFile = CreateFile(szTestFileName, GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-				if (hTestFile == INVALID_HANDLE_VALUE)
-				{
-					char szTemp[1024];
+		// Check EPG server
+		if (ap->nEPGType == EPG_TYPE_REMOTE_EPG)
+		{
+			char * szColon = strstr(ap->szRemoteEPGServer, ":");
+			char * szSlash = strstr(ap->szRemoteEPGServer, "/");
 
-					wsprintf(szTemp, "Unable to write to the output location set on channel %d", v->pat.pmt[nPMTIndex].nProgramNumber);
-					if (fErrorsShown)
-						MessageBox(hWnd, szTemp, gszAppName, MB_ICONSTOP);
-					return FALSE;
-				}
-				CloseHandle(hTestFile);
-				DeleteFile(szTestFileName);
-
-				// Check EPG settings
-				switch(archive->ap[nPMTIndex]->nEPGType)
-				{
-				case EPG_TYPE_LOCAL_EPG:
-					{
-						char szCurrentProgram[1024];
-
-						if (LocateCurrentProgram(nPMTIndex, szCurrentProgram, NULL, NULL, NULL, FALSE) == FALSE)
-						{
-							char szTemp[128];
-							wsprintf(szTemp, "Can't use Local EPG for channel %d as there is no EPG data for this channel/program", v->pat.pmt[nPMTIndex].nProgramNumber);
-							if (fErrorsShown)
-								MessageBox(hWnd, szTemp, gszAppName, MB_ICONSTOP);
-							return FALSE;
-						}
-					}
-					break;
-				case EPG_TYPE_REMOTE_EPG:
-					{
-						char * szColon = strstr(archive->ap[nPMTIndex]->szRemoteEPGServer, ":");
-						char * szSlash;
-						if (szColon == NULL)
-						{
-							MessageBox(hWnd, "A colon is required in the EPG server to seperate address and port", gszAppName, MB_ICONSTOP);
-							return FALSE;
-						}
-						if (*(szColon + 1) < '0' || *(szColon + 1) > '9')
-						{
-							MessageBox(hWnd, "Port number appears to be missing from EPG address", gszAppName, MB_ICONSTOP);
-							return FALSE;
-						}
-						szSlash = strstr(archive->ap[nPMTIndex]->szRemoteEPGServer, "/");
-						if (szSlash == NULL)
-						{
-							// How about a backslash? That's for the old archive EIT service
-							szSlash = strstr(archive->ap[nPMTIndex]->szRemoteEPGServer, "\\");
-							if (szSlash == NULL)
-							{
-								MessageBox(hWnd, "A slash is required in the EPG server to seperate port and EPG channel", gszAppName, MB_ICONSTOP);
-								return FALSE;
-							}
-						}
-						if (*(szSlash + 1) < '0' || *(szSlash + 1) > '9')
-						{
-							MessageBox(hWnd, "Channel number appears to be missing from EPG address", gszAppName, MB_ICONSTOP);
-							return FALSE;
-						}
-					}
-					break;
-				}
-			}
+			if (szSlash == NULL)
+				szSlash = strstr(ap->szRemoteEPGServer, "\\");	// That's for the old archive EIT service
+			if (szColon == NULL)
+				return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "A colon is required in the EPG server to seperate address and port");
+			if (*(szColon + 1) < '0' || *(szColon + 1) > '9')
+				return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "Port number appears to be missing from EPG address");
+			if (szSlash == NULL)
+				return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "A slash is required in the EPG server to seperate port and EPG channel");
+			if (*(szSlash + 1) < '0' || *(szSlash + 1) > '9')
+				return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "Channel number appears to be missing from EPG address");
 		}
 	}
-
 	if (!nChannelsActive)
+		return CheckError(hWnd, fErrorsShown, CHECK_WRONG, "No channels are enabled to record");
+
+	FOR_EACH_RECORDED(nPMTIndex)
 	{
-		MessageBox(hWnd, "No channels are enabled to record", gszAppName, MB_ICONSTOP);
-		return FALSE;
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+		char szCurrentProgram[1024];
+
+		if (!CanWriteTo(ap->szOutputLocation))
+			return CheckError(hWnd, fErrorsShown, CHECK_WAIT, "Unable to write to the output location set on channel %d", v->pat.pmt[nPMTIndex].nProgramNumber);
+		if (ap->nEPGType == EPG_TYPE_LOCAL_EPG && !LocateCurrentProgram(nPMTIndex, szCurrentProgram, NULL, NULL, NULL, FALSE))
+			return CheckError(hWnd, fErrorsShown, CHECK_WAIT, "Can't use Local EPG for channel %d as there is no EPG data for this channel/program", v->pat.pmt[nPMTIndex].nProgramNumber);
 	}
-	return TRUE;
+	return CHECK_OK;
 }
 
 void SetCalculatedMemory(HWND hDlg)
@@ -1223,138 +812,406 @@ void SetCalculatedMemory(HWND hDlg)
 	int nActiveChannels = 0;
 	char szTemp[128];
 	
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (archive->ap[nPMTIndex]->fEnabled)
-			{
-				nActiveChannels++;
-			}
-		}
-	}
-
+	FOR_EACH_RECORDED(nPMTIndex)
+		nActiveChannels++;
 	wsprintf(szTemp, "KB - %d MB required for buffers", nActiveChannels * MAX_ASYNC_IO * nBlockSize / 1024);
 	SetDlgItemText(hDlg, IDC_ARCHIVE_SETUP_MEMORY, szTemp);
 }
 
+// ---- Setup dialog ----
+
+#define EPG_WAIT_SECONDS 60
+
+static HWND hWaitingForEPGDialog;
+static int nWaitedSeconds;
+
+static struct { int nID, nEPGType; } epgbuttons[] =
+{
+	{IDC_ARCHIVE_CHANNEL_CURRENTEPG, EPG_TYPE_LOCAL_EPG},
+	{IDC_ARCHIVE_CHANNEL_REMOTE_EPG, EPG_TYPE_REMOTE_EPG},
+	{IDC_ARCHIVE_CHANNEL_HALFHOUR, EPG_TYPE_30_MIN},
+	{IDC_ARCHIVE_CHANNEL_HOUR, EPG_TYPE_60_MIN},
+	{IDC_ARCHIVE_CHANNEL_10SEC, EPG_TYPE_10_SEC},
+	{0}
+};
+
+static struct { int nID, nOffset; } setupflags[] =
+{
+	{IDC_ARCHIVE_RESTART, offsetof(ARCHIVE, fAutoRestart)},
+	{IDC_ARCHIVE_ENSURE_PCR, offsetof(ARCHIVE, fEnsurePCRStart)},
+	{IDC_ARCHIVE_SHUTDOWN, offsetof(ARCHIVE, fShutdown)},
+	{IDC_ARCHIVE_NO_CAPTIONS, offsetof(ARCHIVE, fNoCaptions)},
+	{IDC_ARCHIVE_FILTER_PIDS, offsetof(ARCHIVE, fFilterPIDs)},
+	{IDC_ARCHIVE_EMAIL_LIMIT, offsetof(ARCHIVE, fEmailLimit)},
+	{IDC_ARCHIVE_NON_OVERLAPPED, offsetof(ARCHIVE, fNonOverlapped)},
+	{IDC_ARCHIVE_EPG_WARNING, offsetof(ARCHIVE, fEPGWarning)},
+	{IDC_ARCHIVE_LOW_RATE_UI, offsetof(ARCHIVE, fLowRateUIUpdates)},
+	{IDC_ARCHIVE_NO_THUMBNAILS, offsetof(ARCHIVE, fDontSaveThumbnails)},
+	{IDC_ARCHIVE_LOG, offsetof(ARCHIVE, fLogEnabled)},
+	{0}
+};
+
+static struct { int nID, nOffset; } setupnumbers[] =
+{
+	{IDC_ARCHIVE_BLOCKSIZE, offsetof(ARCHIVE, nBlockSize)},
+	{IDC_ARCHIVE_AUTO_DELETE_GB, offsetof(ARCHIVE, nAutoRemoveSizeGB)},
+	{IDC_ARCHIVE_WARNING_GB, offsetof(ARCHIVE, nWarningGB)},
+	{IDC_ARCHIVE_ERROR_GB, offsetof(ARCHIVE, nErrorGB)},
+	{IDC_ARCHIVE_MAX_RATE, offsetof(ARCHIVE, nAutoRemoveMaxRate)},
+	{IDC_ARCHIVE_EMAIL_LIMIT_COUNT, offsetof(ARCHIVE, nEmailLimitCount)},
+	{IDC_ARCHIVE_EPG_WARNING_HOURS, offsetof(ARCHIVE, nEPGWarningHours)},
+	{0}
+};
+
+static struct { int nID, nOffset, nSize; } setuptexts[] =
+{
+	{IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION, offsetof(ARCHIVE, szAutoRemoveLocation), MAX_PATH},
+	{IDC_ARCHIVE_SOURCE, offsetof(ARCHIVE, szSource), 256},
+	{IDC_ARCHIVE_LOCATION, offsetof(ARCHIVE, szLocation), 256},
+	{IDC_ARCHIVE_LOG_FOLDER, offsetof(ARCHIVE, szLogFolder), MAX_PATH},
+	{0}
+};
+
+#define ARCHIVE_FIELD(type, offset) (*(type *)((BYTE *)archive + (offset)))
+
+static void EnableSetupControls(HWND hDlg)
+{
+	BOOL fRemove = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE);
+	BOOL fMove = fRemove && IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE);
+
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB), fRemove);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_DELETE), fRemove);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE), fRemove);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION), fMove);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_MAX_RATE), fMove);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_EMAIL_LIMIT_COUNT), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_EMAIL_LIMIT));
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_EPG_WARNING_HOURS), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_EPG_WARNING));
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_LOG_FOLDER), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_LOG));
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_FILTER_PIDS), Archive_CanFilterPIDs());
+}
+
+static void RedrawChannel(HWND hDlg)
+{
+	ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
+}
+
+static void ShowChannelEPGType(HWND hDlg)
+{
+	int nEPGType = archive->ap[archive->nListSelectedPMT]->nEPGType, i;
+
+	for (i = 0; epgbuttons[i].nID; i++)
+		CheckDlgButton(hDlg, epgbuttons[i].nID, epgbuttons[i].nEPGType == nEPGType);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), nEPGType == EPG_TYPE_REMOTE_EPG);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_EPG_SERVER_LABEL), nEPGType == EPG_TYPE_REMOTE_EPG);
+}
+
+static void InitArchiveSetup(HWND hDlg)
+{
+	static struct { char * szTitle; int nFormat, nWidth; } columns[] =
+	{
+		{"Prog.", LVCFMT_CENTER, 50}, {"Enabled", LVCFMT_CENTER, 51}, {"EPG", LVCFMT_CENTER, 60}, {"Audio", LVCFMT_CENTER, 51},
+		{"NoDel", LVCFMT_CENTER, 45}, {"Channel Name", LVCFMT_LEFT, 90}, {"Output Location", LVCFMT_LEFT, 100}
+	};
+	HWND hList = GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST);
+	LV_COLUMN lvc = {0};
+	int i, nPMTIndex;
+
+	archive->nListSelectedProgram = -1;
+	archive->nListSelectedPMT = -1;
+	LoadArchiveSettings();
+
+	lvc.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT;
+	for (i = 0; i < 7; i++)
+	{
+		lvc.pszText = columns[i].szTitle;
+		lvc.fmt = columns[i].nFormat;
+		lvc.cx = columns[i].nWidth;
+		ListView_InsertColumn(hList, i, &lvc);
+	}
+	ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT);
+	FOR_EACH_PROGRAM(nPMTIndex)
+	{
+		LV_ITEM lvi = {0};
+
+		lvi.pszText = LPSTR_TEXTCALLBACK;
+		lvi.mask = LVIF_TEXT | LVIF_PARAM;
+		lvi.iItem = nPMTIndex;
+		lvi.lParam = (LPARAM)nPMTIndex;
+		ListView_InsertItem(hList, &lvi);
+	}
+
+	for (i = 0; setupflags[i].nID; i++)
+		CheckDlgButton(hDlg, setupflags[i].nID, ARCHIVE_FIELD(BOOL, setupflags[i].nOffset) != 0);
+	for (i = 0; setupnumbers[i].nID; i++)
+		SetDlgItemInt(hDlg, setupnumbers[i].nID, ARCHIVE_FIELD(int, setupnumbers[i].nOffset), FALSE);
+	for (i = 0; setuptexts[i].nID; i++)
+	{
+		SendDlgItemMessage(hDlg, setuptexts[i].nID, EM_LIMITTEXT, setuptexts[i].nSize - 1, 0);
+		SetDlgItemText(hDlg, setuptexts[i].nID, &ARCHIVE_FIELD(char, setuptexts[i].nOffset));
+	}
+	CheckDlgButton(hDlg, IDC_ARCHIVE_AUTO_DELETE, archive->nAutoRemoveOldFiles != 0);
+	CheckDlgButton(hDlg, archive->nAutoRemoveOldFiles == 2 ? IDC_ARCHIVE_AUTO_DELETE_MOVE : IDC_ARCHIVE_AUTO_DELETE_DELETE, BST_CHECKED);
+	SetCalculatedMemory(hDlg);
+	EnableSetupControls(hDlg);
+
+	if (archive->fDirtyShutdown)
+	{
+		ShowWindow(GetDlgItem(hDlg, IDC_ARCHIVE_UNCLEAN), SW_SHOW);
+		archive->fDirtyShutdown = FALSE;
+		SaveArchiveSetting("DirtyShutdown", FALSE);
+	}
+
+	hWaitingForEPGDialog = NULL;
+	nWaitedSeconds = 0;
+	if (v->fAutomaticRecordAll)
+		PostMessage(hDlg, WM_COMMAND, IDOK, 0);
+	SetFocus(GetDlgItem(hDlg, IDOK));
+}
+
+static BOOL SetupError(HWND hDlg, int nID, char * szText)
+{
+	MessageBox(hDlg, szText, gszAppName, MB_ICONSTOP);
+	SetFocus(GetDlgItem(hDlg, nID));
+	return FALSE;
+}
+
+static BOOL IsFolder(char * szFolder)
+{
+	DWORD dwAttributes = GetFileAttributes(szFolder);
+	return lstrlen(szFolder) && dwAttributes != 0xffffffff && (dwAttributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL ReadArchiveSetup(HWND hDlg)
+{
+	int i;
+
+	for (i = 0; setupflags[i].nID; i++)
+		ARCHIVE_FIELD(BOOL, setupflags[i].nOffset) = IsDlgButtonChecked(hDlg, setupflags[i].nID);
+	for (i = 0; setupnumbers[i].nID; i++)
+		ARCHIVE_FIELD(int, setupnumbers[i].nOffset) = max((int)GetDlgItemInt(hDlg, setupnumbers[i].nID, NULL, FALSE), 0);
+	for (i = 0; setuptexts[i].nID; i++)
+		GetDlgItemText(hDlg, setuptexts[i].nID, &ARCHIVE_FIELD(char, setuptexts[i].nOffset), setuptexts[i].nSize);
+	archive->nAutoRemoveOldFiles = !IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE) ? 0
+								 : IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE) ? 2 : 1;
+
+	if (archive->nBlockSize == 0)
+		return SetupError(hDlg, IDC_ARCHIVE_BLOCKSIZE, "Block size must be set to a non-zero value");
+	if (archive->nBlockSize > 4096)
+		return SetupError(hDlg, IDC_ARCHIVE_BLOCKSIZE, "Block size can't be more than 4096 KB");
+	if (archive->nAutoRemoveOldFiles && archive->nAutoRemoveSizeGB <= 0)
+		return SetupError(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB, "Auto remove parameter is incorrect - must be greater than zero");
+	if (!v->fAutomaticRecordAll)		// it may be a network drive that isn't there yet
+	{
+		if (archive->nAutoRemoveOldFiles == 2 && !IsFolder(archive->szAutoRemoveLocation))
+			return SetupError(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION, "The location files should be moved to doesn't exist");
+		if (archive->fLogEnabled && !IsFolder(archive->szLogFolder))
+			return SetupError(hDlg, IDC_ARCHIVE_LOG_FOLDER, "The folder for the archive status log doesn't exist");
+	}
+	return TRUE;
+}
+
 BOOL CALLBACK ArchiveWaitEPGDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+	if (uMsg == WM_CLOSE || (uMsg == WM_COMMAND && LOWORD(wParam) == IDCANCEL))
+	{
+		// Start now
+		nWaitedSeconds = EPG_WAIT_SECONDS;
+		EnableWindow(GetDlgItem(hDlg, IDCANCEL), FALSE);
+		PostMessage(GetWindow(hDlg, GW_OWNER), WM_COMMAND, IDOK, 0);
+	}
 	return FALSE;
+}
+
+static void StartArchive(HWND hDlg)
+{
+	int nResult;
+
+	KillTimer(hDlg, 1);
+	if (!ReadArchiveSetup(hDlg))
+	{
+		v->fAutomaticRecordAll = FALSE;
+		return;
+	}
+	nResult = CheckActiveArchiveChannels(hDlg, !v->fAutomaticRecordAll);
+	if (v->fAutomaticRecordAll)
+	{
+		if (nResult == CHECK_WRONG)
+		{
+			v->fAutomaticRecordAll = FALSE;
+			CheckActiveArchiveChannels(hDlg, TRUE);
+			return;
+		}
+		if (nResult == CHECK_WAIT && nWaitedSeconds < EPG_WAIT_SECONDS)
+		{
+			if (hWaitingForEPGDialog == NULL)
+			{
+				hWaitingForEPGDialog = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_WAIT_EPG), hDlg, ArchiveWaitEPGDlgProc);
+				ShowWindow(hWaitingForEPGDialog, SW_SHOW);
+			}
+			SetTimer(hDlg, 1, 1000, NULL);
+			return;
+		}
+		// Otherwise start anyway: channels without EPG begin with 30 minute recordings
+	}
+	else if (nResult != CHECK_OK)
+		return;
+	SaveArchiveSettings();
+	EndDialog(hDlg, TRUE);
+}
+
+static void SelectAlarmSound(HWND hDlg)
+{
+	OPENFILENAME ofn;
+	char szEditAlarmSoundFilename[MAX_PATH] = {0};
+
+	lstrcpy(szEditAlarmSoundFilename, archive->szAlarmSoundFilename);
+
+	memset( &(ofn), 0, sizeof(ofn));
+	ofn.lStructSize	= sizeof(ofn);
+	ofn.hwndOwner = hDlg;
+	ofn.lpstrFile = szEditAlarmSoundFilename;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = TEXT("Wave Files (*.wav)\0*.wav\0All Files (*.*)\0*.*\0\0");	
+	ofn.lpstrTitle = TEXT("Select Archive Alarm Sound");
+	ofn.lpstrDefExt = TEXT("wav");
+	ofn.Flags =  OFN_HIDEREADONLY;
+	ofn.lpstrInitialDir = v->szRecordPIDFolder;				
+	if (SourceHelper_myGetOpenFileName(&ofn) == TRUE)
+		lstrcpy(archive->szAlarmSoundFilename, szEditAlarmSoundFilename);
+}
+
+static void CloneChannel(HWND hDlg)
+{
+	HWND hList = GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST);
+	int nPMTIndex;
+
+	if (archive->nListSelectedPMT == -1)
+	{
+		MessageBeep(0);
+		return;
+	}
+	FOR_EACH_PROGRAM(nPMTIndex)
+	{
+		PARCHIVEPROGRAM ap = archive->ap[archive->nListSelectedPMT];
+
+		if (nPMTIndex == archive->nListSelectedPMT)
+			continue;
+		archive->ap[nPMTIndex]->fEnabled = ap->fEnabled;
+		archive->ap[nPMTIndex]->fAudioFiles = ap->fAudioFiles;
+		archive->ap[nPMTIndex]->fNoDelete = ap->fNoDelete;
+		archive->ap[nPMTIndex]->nEPGType = ap->nEPGType;
+		lstrcpy(archive->ap[nPMTIndex]->szOutputLocation, ap->szOutputLocation);
+	}
+	ListView_RedrawItems(hList, 0, ListView_GetItemCount(hList));
+	SetCalculatedMemory(hDlg);
+}
+
+static void ArchiveSetupButton(HWND hDlg, int nID)
+{
+	PARCHIVEPROGRAM ap = archive->nListSelectedPMT == -1 ? NULL : archive->ap[archive->nListSelectedPMT];
+	int i;
+
+	switch (nID)
+	{
+	case IDOK:
+		StartArchive(hDlg);
+		return;
+	case IDC_SAVE_SETTINGS:
+		if (ReadArchiveSetup(hDlg))
+			SaveArchiveSettings();
+		return;
+	case IDCANCEL:
+		EndDialog(hDlg, FALSE);
+		return;
+	case IDC_ARCHIVE_AUTO_DELETE:
+	case IDC_ARCHIVE_AUTO_DELETE_DELETE:
+	case IDC_ARCHIVE_AUTO_DELETE_MOVE:
+	case IDC_ARCHIVE_EMAIL_LIMIT:
+	case IDC_ARCHIVE_EPG_WARNING:
+	case IDC_ARCHIVE_LOG:
+		EnableSetupControls(hDlg);
+		return;
+	case IDC_ARCHIVE_CHANNELS_DEFAULT_NAME:
+		SetupDefaultChannelNames(hDlg);
+		return;
+	case IDC_ARCHIVE_SELECT_ALARM_SOUND:
+		SelectAlarmSound(hDlg);
+		return;
+	case IDC_ARCHIVE_CLONE:
+		CloneChannel(hDlg);
+		return;
+	case IDC_ARCHIVE_CONSOLIDATE:
+		Archive_Consolidate(hDlg);
+		ShowWindow(GetDlgItem(hDlg, IDC_ARCHIVE_UNCLEAN), SW_HIDE);
+		return;
+	}
+
+	// The others belong to the selected channel
+	if (ap == NULL)
+		return;
+	switch (nID)
+	{
+	case IDC_ARCHIVE_CHANNEL_ENABLED:
+		ap->fEnabled = IsDlgButtonChecked(hDlg, nID);
+		SetCalculatedMemory(hDlg);
+		break;
+	case IDC_ARCHIVE_CHANNEL_AUDIO:
+		ap->fAudioFiles = IsDlgButtonChecked(hDlg, nID);
+		break;
+	case IDC_ARCHIVE_CHANNEL_NO_DELETE:
+		ap->fNoDelete = IsDlgButtonChecked(hDlg, nID);
+		break;
+	default:
+		for (i = 0; epgbuttons[i].nID && epgbuttons[i].nID != nID; i++)
+			;
+		if (epgbuttons[i].nID == 0)
+			return;
+		ap->nEPGType = epgbuttons[i].nEPGType;
+		ShowChannelEPGType(hDlg);
+		if (ap->nEPGType == EPG_TYPE_REMOTE_EPG)
+			SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER));
+		break;
+	}
+	RedrawChannel(hDlg);
+}
+
+static void SelectArchiveChannel(HWND hDlg, int nItem, int nPMTIndex)
+{
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	static int nControls[] = {IDC_ARCHIVE_CHANNEL_ENABLED, IDC_ARCHIVE_CHANNEL_AUDIO, IDC_ARCHIVE_CHANNEL_NO_DELETE, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION,
+							  IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, IDC_ARCHIVE_CHANNEL_CURRENTEPG, IDC_ARCHIVE_CHANNEL_REMOTE_EPG,
+							  IDC_ARCHIVE_CHANNEL_HALFHOUR, IDC_ARCHIVE_CHANNEL_HOUR, IDC_ARCHIVE_CHANNEL_10SEC, 0};
+	int i;
+
+	for (i = 0; nControls[i]; i++)
+		EnableWindow(GetDlgItem(hDlg, nControls[i]), TRUE);
+	archive->nListSelectedProgram = nItem;
+	archive->nListSelectedPMT = nPMTIndex;
+	SendDlgItemMessage(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION, EM_LIMITTEXT, sizeof(ap->szOutputLocation) - 1, 0);
+	SendDlgItemMessage(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, EM_LIMITTEXT, sizeof(ap->szChannelName) - 1, 0);
+	SendDlgItemMessage(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER, EM_LIMITTEXT, sizeof(ap->szRemoteEPGServer) - 1, 0);
+	CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED, ap->fEnabled != 0);
+	CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_AUDIO, ap->fAudioFiles != 0);
+	CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_NO_DELETE, ap->fNoDelete != 0);
+	SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION, ap->szOutputLocation);
+	SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, ap->szChannelName);
+	SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER, ap->szRemoteEPGServer);
+	ShowChannelEPGType(hDlg);
 }
 
 BOOL CALLBACK ArchiveSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
-	static BOOL fFirstTime;
-	static HWND hWaitingForEPGDialog;
-
 	switch(uMsg)
 	{
 	case WM_INITDIALOG:
-		{
-			HWND hWndArchiveChannelList = GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST);
-			int nColumnPosition = 0;
-			int nPMTIndex;
-			LV_COLUMN lvc; 
-			char szTemp[128];
-
-			archive->nListSelectedProgram = -1;
-			archive->nListSelectedPMT = -1;
-			LoadArchiveSettings();
-
-			// Setup list view columns. 
-			lvc.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM; 
-			lvc.pszText = szTemp; 
-
-			lvc.fmt = LVCFMT_CENTER; 
-			lvc.cx = 50; 
-			lstrcpy(szTemp, TEXT("Program"));
-			ListView_InsertColumn(hWndArchiveChannelList, nColumnPosition++, &lvc); 
-
-			lvc.fmt = LVCFMT_CENTER; 
-			lvc.cx = 60; 
-			lstrcpy(szTemp, TEXT("Enabled"));
-			ListView_InsertColumn(hWndArchiveChannelList, nColumnPosition++, &lvc); 
-
-			lvc.fmt = LVCFMT_CENTER; 
-			lvc.cx = 60; 
-			lstrcpy(szTemp, TEXT("EPG"));
-			ListView_InsertColumn(hWndArchiveChannelList, nColumnPosition++, &lvc); 
-
-			lvc.fmt = LVCFMT_LEFT; 
-			lvc.cx = 100; 
-			lstrcpy(szTemp, TEXT("Channel Name"));
-			ListView_InsertColumn(hWndArchiveChannelList, nColumnPosition++, &lvc); 
-
-			lvc.fmt = LVCFMT_LEFT; 
-			lvc.cx = 150; 
-			lstrcpy(szTemp, TEXT("Output Location"));
-			ListView_InsertColumn(hWndArchiveChannelList, nColumnPosition++, &lvc); 
-
-			ListView_SetExtendedListViewStyle(hWndArchiveChannelList, LVS_EX_FULLROWSELECT);
-			
-			// Load the list view
-			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-			{
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-				{
-					LV_ITEM lvi;
-
-					memset(&lvi, 0, sizeof(lvi));
-					lvi.state = 0; 
-					lvi.stateMask = 0; 
-					lvi.pszText = LPSTR_TEXTCALLBACK;   // app. maintains text 
-					lvi.mask = LVIF_TEXT | LVIF_PARAM | LVIF_STATE; 
-					lvi.iItem = nPMTIndex; 
-					lvi.iSubItem = 0; 
-					lvi.lParam = (LPARAM) nPMTIndex;    // item data 
-					ListView_InsertItem(hWndArchiveChannelList, &lvi);
-				}
-			}
-
-			// Setup global stuff
-			SetDlgItemInt(hDlg, IDC_ARCHIVE_BLOCKSIZE, archive->nBlockSize, FALSE);
-			SetCalculatedMemory(hDlg);
-
-			CheckDlgButton(hDlg, IDC_ARCHIVE_AUTO_DELETE, archive->nAutoRemoveOldFiles);
-			SetDlgItemInt(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB, archive->nAutoRemoveSizeGB, FALSE);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB), archive->nAutoRemoveOldFiles);
-			SetDlgItemText(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION, archive->szAutoRemoveLocation);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_DELETE), archive->nAutoRemoveOldFiles);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE), archive->nAutoRemoveOldFiles);
-			EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION), archive->nAutoRemoveOldFiles == 2);
-			if (archive->nAutoRemoveOldFiles == 1)
-				CheckDlgButton(hDlg, IDC_ARCHIVE_AUTO_DELETE_DELETE, BST_CHECKED);
-			else
-				CheckDlgButton(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE, BST_CHECKED);
-
-			if (archive->nWarningGB == 0)
-				archive->nWarningGB = 50;
-			if (archive->nErrorGB == 0)
-				archive->nErrorGB = 10;
-			SetDlgItemInt(hDlg, IDC_ARCHIVE_WARNING_GB, archive->nWarningGB, FALSE);
-			SetDlgItemInt(hDlg, IDC_ARCHIVE_ERROR_GB, archive->nErrorGB, FALSE);
-			CheckDlgButton(hDlg, IDC_ARCHIVE_RESTART, archive->fAutoRestart);
-
-			fFirstTime = TRUE;
-			hWaitingForEPGDialog = NULL;
-			SetFocus(GetDlgItem(hDlg, IDOK));
-		}
+		InitArchiveSetup(hDlg);
 		break;
 	case WM_DESTROY:
 		v->fAutomaticRecordAll = FALSE;
 		break;
-	case WM_ACTIVATE:
-		if (fFirstTime)
-		{
-			fFirstTime = FALSE;
-			if (v->fAutomaticRecordAll)
-				PostMessage(hDlg, WM_COMMAND, IDOK, 0);
-		}
+	case WM_TIMER:
+		nWaitedSeconds++;
+		StartArchive(hDlg);
 		break;
 	case WM_CLOSE:
 		EndDialog(hDlg, FALSE);
@@ -1363,1599 +1220,54 @@ BOOL CALLBACK ArchiveSetupDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 		switch(HIWORD(wParam))
 		{
 		case BN_CLICKED:
-			switch(LOWORD(wParam))
-			{
-			case IDC_SAVE_SETTINGS:
-			case IDOK:
-				{
-					BOOL fFixThumbnail = FALSE;
-
-					if (LOWORD(wParam) != IDC_SAVE_SETTINGS)
-					{
-						if (v->fAutomaticRecordAll == TRUE)
-						{
-							if (CheckActiveArchiveChannels(hDlg, FALSE) == FALSE)
-							{
-								int nWaitCount = 100;
-
-								if (hWaitingForEPGDialog == NULL)
-								{
-									hWaitingForEPGDialog = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_WAIT_EPG), hDlg, ArchiveWaitEPGDlgProc);
-									ShowWindow(hWaitingForEPGDialog, SW_SHOW);
-								}
-
-								while (nWaitCount--)
-								{
-									MSG msg;
-
-									while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
-									{
-										TranslateMessage(&msg);
-										DispatchMessage(&msg);
-									}
-									Sleep(10);
-								}
-								PostMessage(hDlg, WM_COMMAND, IDOK, 0);
-								break;
-							}
-							else
-							{
-								if (hWaitingForEPGDialog != NULL)
-									DestroyWindow(hWaitingForEPGDialog);
-							}
-						}
-						else
-						{
-							if (CheckActiveArchiveChannels(hDlg, TRUE) == FALSE)
-								break;
-						}
-					}
-
-					archive->nBlockSize = GetDlgItemInt(hDlg, IDC_ARCHIVE_BLOCKSIZE, NULL, FALSE);
-					if (archive->nBlockSize == 0)
-					{
-						MessageBox(hDlg, "Block size must be set to a non-zero value", gszAppName, MB_ICONSTOP);
-						SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_BLOCKSIZE));
-						break;
-					}
-					archive->nAutoRemoveOldFiles = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE);
-					if (archive->nAutoRemoveOldFiles)
-					{
-						if (IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE))
-						{
-							archive->nAutoRemoveOldFiles = 2;
-							GetDlgItemText(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION, archive->szAutoRemoveLocation, sizeof(archive->szAutoRemoveLocation));
-						}
-					}
-					archive->nAutoRemoveSizeGB = GetDlgItemInt(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB, NULL, FALSE);
-					if (archive->nAutoRemoveOldFiles && archive->nAutoRemoveSizeGB <= 0)
-					{
-						MessageBox(hDlg, "Auto remove parameter is incorrect - must be greater than zero", gszAppName, MB_ICONWARNING);
-						SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB));
-						break;
-					}
-					archive->nWarningGB = GetDlgItemInt(hDlg, IDC_ARCHIVE_WARNING_GB, NULL, FALSE);
-					archive->nErrorGB = GetDlgItemInt(hDlg, IDC_ARCHIVE_ERROR_GB, NULL, FALSE);
-					archive->fAutoRestart = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_RESTART);
-
-					if (v->nThumbnailProcessingThreadPriority == 3)
-						fFixThumbnail = TRUE;
-					if (v->nESParsingCounterReload != 60)
-						fFixThumbnail = TRUE;
-					if (v->fThumbnailThreadAnimated == TRUE)
-						fFixThumbnail = TRUE;
-					if (v->fAudioThumbnails == TRUE)
-						fFixThumbnail = TRUE;
-					if (v->nMaximumThumbnailThreads != 1)
-						fFixThumbnail = TRUE;
-					if (fFixThumbnail && LOWORD(wParam) != IDC_SAVE_SETTINGS)
-					{
-						if (MessageBox(hDlg, "The thumbnail generation settings are incorrect. Would you like these fixed?", gszAppName, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON1) == IDYES)
-						{
-							SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREADPRIORITY_NORMAL, 0);
-							if (v->fThumbnailThreadAnimated == TRUE)
-								SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREADPRIORITY_ANIMATED, 0);
-							if (v->fAudioThumbnails == TRUE)
-								SendMessage(v->hWndMainWindow, WM_COMMAND, ID_SETTINGS_THUMBNAILTHREAD_ENABLEAUDIOTHUMBNAILS, 0);								
-							v->nESParsingCounterReload = 60;
-							v->nMaximumThumbnailThreads = 1;
-						}
-					}
-					SaveArchiveSettings();
-					if (LOWORD(wParam) != IDC_SAVE_SETTINGS)
-					{
-						v->fArchiveRunning = TRUE;
-						EndDialog(hDlg, TRUE);
-					}
-				}
-				break;
-			case IDCANCEL:
-				EndDialog(hDlg, FALSE);
-				break;
-			case IDC_ARCHIVE_AUTO_DELETE:
-				{
-					BOOL fEnableLocation = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE) && IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE);
-					EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_GB), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE));
-					EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_DELETE), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE));
-					EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE));
-					EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION), fEnableLocation);
-				}
-				break;
-			case IDC_ARCHIVE_AUTO_DELETE_DELETE:
-			case IDC_ARCHIVE_AUTO_DELETE_MOVE:
-				EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE_LOCATION), IsDlgButtonChecked(hDlg, IDC_ARCHIVE_AUTO_DELETE_MOVE));
-				break;
-			case IDC_ARCHIVE_CHANNEL_ENABLED:
-				archive->ap[archive->nListSelectedPMT]->fEnabled = IsDlgButtonChecked(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED);
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
-				SetCalculatedMemory(hDlg);
-				break;
-			case IDC_ARCHIVE_CHANNEL_CURRENTEPG:
-				archive->ap[archive->nListSelectedPMT]->nEPGType = EPG_TYPE_LOCAL_EPG;
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
-				EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), FALSE);
-				break;
-			case IDC_ARCHIVE_CHANNEL_REMOTE_EPG:
-				archive->ap[archive->nListSelectedPMT]->nEPGType = EPG_TYPE_REMOTE_EPG;
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
-				EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), TRUE);
-				SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER));
-				break;
-			case IDC_ARCHIVE_CHANNEL_HALFHOUR:
-				archive->ap[archive->nListSelectedPMT]->nEPGType = EPG_TYPE_30_MIN;
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
-				EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), FALSE);
-				break;
-			case IDC_ARCHIVE_CHANNELS_DEFAULT_NAME:
-				SetupDefaultChannelNames(hDlg);
-				break;
-			case IDC_ARCHIVE_SELECT_ALARM_SOUND:
-				{
-					OPENFILENAME ofn;
-					char szEditAlarmSoundFilename[MAX_PATH] = {0};
-
-					lstrcpy(szEditAlarmSoundFilename, archive->szAlarmSoundFilename);
-
-					memset( &(ofn), 0, sizeof(ofn));
-					ofn.lStructSize	= sizeof(ofn);
-					ofn.hwndOwner = hDlg;
-					ofn.lpstrFile = szEditAlarmSoundFilename;
-					ofn.nMaxFile = MAX_PATH;
-					ofn.lpstrFilter = TEXT("Wave Files (*.wav)\0*.wav\0All Files (*.*)\0*.*\0\0");	
-					ofn.lpstrTitle = TEXT("Select Archive Alarm Sound");
-					ofn.lpstrDefExt = TEXT("wav");
-					ofn.Flags =  OFN_HIDEREADONLY;
-					ofn.lpstrInitialDir = v->szRecordPIDFolder;				
-					if (SourceHelper_myGetOpenFileName(&ofn) == TRUE)
-						lstrcpy(archive->szAlarmSoundFilename, szEditAlarmSoundFilename);
-				}
-				break;
-			case IDC_ARCHIVE_CLONE:
-				{
-					int nPMTIndex;
-
-					if (archive->nListSelectedPMT == -1)
-					{
-						MessageBeep(0);
-						break;
-					}
-					for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-					{
-						if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-							break;
-						if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-						{
-							if (nPMTIndex != archive->nListSelectedPMT)
-							{
-								archive->ap[nPMTIndex]->fEnabled = archive->ap[archive->nListSelectedPMT]->fEnabled;
-								archive->ap[nPMTIndex]->nEPGType = archive->ap[archive->nListSelectedPMT]->nEPGType;
-								lstrcpy(archive->ap[nPMTIndex]->szOutputLocation, archive->ap[archive->nListSelectedPMT]->szOutputLocation);
-							}
-						}
-					}
-					ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), 0, ListView_GetItemCount(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST)));
-					SetCalculatedMemory(hDlg);
-				}
-				break;
-			}
+			ArchiveSetupButton(hDlg, LOWORD(wParam));
 			break;
 		case EN_CHANGE:
+			if (LOWORD(wParam) == IDC_ARCHIVE_BLOCKSIZE)
+				SetCalculatedMemory(hDlg);
+			if (archive->nListSelectedPMT == -1)
+				break;
 			switch(LOWORD(wParam))
 			{
 			case IDC_ARCHIVE_CHANNEL_EPG_SERVER:
 				GetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER, archive->ap[archive->nListSelectedPMT]->szRemoteEPGServer, sizeof(archive->ap[archive->nListSelectedPMT]->szRemoteEPGServer));
 				break;
-			case IDC_ARCHIVE_BLOCKSIZE:
-				SetCalculatedMemory(hDlg);
-				break;
 			case IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION:
 				GetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION, archive->ap[archive->nListSelectedPMT]->szOutputLocation, sizeof(archive->ap[archive->nListSelectedPMT]->szOutputLocation));
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
+				RedrawChannel(hDlg);
 				break;
 			case IDC_ARCHIVE_CHANNEL_OUTPUT_NAME:
 				GetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, archive->ap[archive->nListSelectedPMT]->szChannelName, sizeof(archive->ap[archive->nListSelectedPMT]->szChannelName));
-				ListView_RedrawItems(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_LIST), archive->nListSelectedProgram, archive->nListSelectedProgram);
+				RedrawChannel(hDlg);
 				break;
 			}
 			break;
 		}
 		break;
 	case WM_NOTIFY: 
+		if (((LPNMHDR)lParam)->idFrom != IDC_ARCHIVE_CHANNEL_LIST)
+			break;
 		switch (((LPNMHDR) lParam)->code)
 		{ 
 		case LVN_GETDISPINFO:
-			{
-				NMLVDISPINFO * pnmv = (NMLVDISPINFO *)lParam;
-				GetArchiveChannelListDispInfo((LV_DISPINFO *) lParam);
-			}
+			GetArchiveChannelListDispInfo((LV_DISPINFO *) lParam);
 			break;
 		case LVN_ITEMCHANGED:
 			{
 				LPNMLISTVIEW pnmv = (LPNMLISTVIEW)lParam;
-				if (pnmv->uNewState & LVIS_SELECTED)
-				{
-					if (archive->nListSelectedProgram == -1)
-					{
-						// First time - enable controls
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_CURRENTEPG), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_REMOTE_EPG), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_HALFHOUR), TRUE);
-					}
-					archive->nListSelectedProgram = pnmv->iItem;
-					archive->nListSelectedPMT = pnmv->lParam;
-					CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED, archive->ap[archive->nListSelectedPMT]->fEnabled);
-					SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_LOCATION, archive->ap[archive->nListSelectedPMT]->szOutputLocation);
-					SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME, archive->ap[archive->nListSelectedPMT]->szChannelName);
-					SetDlgItemText(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER, archive->ap[archive->nListSelectedPMT]->szRemoteEPGServer);
-					switch(archive->ap[archive->nListSelectedPMT]->nEPGType)
-					{
-					case EPG_TYPE_LOCAL_EPG:
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_CURRENTEPG, TRUE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_REMOTE_EPG, FALSE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_HALFHOUR, FALSE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), FALSE);
-						break;
-					case EPG_TYPE_REMOTE_EPG:
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_CURRENTEPG, FALSE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_REMOTE_EPG, TRUE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_HALFHOUR, FALSE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), TRUE);
-						break;
-					case EPG_TYPE_30_MIN:
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_CURRENTEPG, FALSE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_REMOTE_EPG, FALSE);
-						CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_HALFHOUR, TRUE);
-						EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_EPG_SERVER), FALSE);
-						break;
-					}
-				}
+				if ((pnmv->uNewState & LVIS_SELECTED) && !(pnmv->uOldState & LVIS_SELECTED))
+					SelectArchiveChannel(hDlg, pnmv->iItem, pnmv->lParam);
+			}
+			break;
+		case NM_DBLCLK:
+			if (archive->nListSelectedPMT != -1)
+			{
+				CheckDlgButton(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED, BST_CHECKED);
+				ArchiveSetupButton(hDlg, IDC_ARCHIVE_CHANNEL_ENABLED);
+				SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_CHANNEL_OUTPUT_NAME));
 			}
 			break;
 		}
-		break;
-	}
-
-	return FALSE;
-}
-
-void CALLBACK FileIOCompletionRoutine(DWORD dwErrorCode, DWORD dwNumberOfBytesTransfered, LPOVERLAPPED lpOverlapped)
-{
-	int nPMTIndex = (int)lpOverlapped->hEvent;
-	int nAyncBufferIndex;
-	char szTemp[128];
-
-	for (nAyncBufferIndex = 0; nAyncBufferIndex < MAX_ASYNC_IO; nAyncBufferIndex++)
-	{
-		if (lpOverlapped == &archive->ap[nPMTIndex]->overlappedWrites[nAyncBufferIndex])
-		{
-			archive->ap[nPMTIndex]->hAsyncOutputFile[nAyncBufferIndex] = NULL;
-			archive->ap[nPMTIndex]->nWriteBufferOffset[nAyncBufferIndex] = 0;
-			memset(&archive->ap[nPMTIndex]->overlappedWrites[nAyncBufferIndex], 0, sizeof(OVERLAPPED));
-			return;
-		}
-	}
-	wsprintf(szTemp, "?Unable to locate overlapped I/O channel %d\n", v->pat.pmt[nPMTIndex].nProgramNumber);
-	OutputDebugString(szTemp);
-}
-
-BOOL FlushBufferData(int nPMTIndex)
-{
-	archive->ap[nPMTIndex]->overlappedWrites[archive->ap[nPMTIndex]->nCurrentAsyncIO].Offset = archive->ap[nPMTIndex]->lnCurrentFileWritePtr.LowPart;
-	archive->ap[nPMTIndex]->overlappedWrites[archive->ap[nPMTIndex]->nCurrentAsyncIO].OffsetHigh = archive->ap[nPMTIndex]->lnCurrentFileWritePtr.HighPart;
-
-	archive->ap[nPMTIndex]->overlappedWrites[archive->ap[nPMTIndex]->nCurrentAsyncIO].hEvent = (HANDLE)nPMTIndex;
-	archive->ap[nPMTIndex]->hAsyncOutputFile[archive->ap[nPMTIndex]->nCurrentAsyncIO] = archive->ap[nPMTIndex]->hOutputFile;
-	if (WriteFileEx(archive->ap[nPMTIndex]->hOutputFile,
-					archive->ap[nPMTIndex]->pBlockBuffer[archive->ap[nPMTIndex]->nCurrentAsyncIO],
-					archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO],
-					&archive->ap[nPMTIndex]->overlappedWrites[archive->ap[nPMTIndex]->nCurrentAsyncIO],
-					FileIOCompletionRoutine) == FALSE)
-	{
-		int nGLE = GetLastError();
-		char szTemp[128];
-		wsprintf(szTemp, "WriteFileEx returned %d on channel %d\n", nGLE, v->pat.pmt[nPMTIndex].nProgramNumber);
-		OutputDebugString(szTemp);
-		archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO] = 0;
-		return FALSE;
-	}
-	EnterCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);	
-	archive->ap[nPMTIndex]->lnCurrentFileWritePtr.QuadPart += archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO];
-	LeaveCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-
-	archive->ap[nPMTIndex]->nCurrentAsyncIO++;
-	if (archive->ap[nPMTIndex]->nCurrentAsyncIO >= MAX_ASYNC_IO)
-		archive->ap[nPMTIndex]->nCurrentAsyncIO = 0;
-	if (archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO] != 0)
-	{
-		char szTemp[128];
-		wsprintf(szTemp, "No async I/O channel %d nCurrentAsyncIO = %d\n", v->pat.pmt[nPMTIndex].nProgramNumber, archive->ap[nPMTIndex]->nCurrentAsyncIO);
-		OutputDebugString(szTemp);
-		return FALSE;
-	}
-	//archive->ap[nPMTIndex]->nWriteBufferOffset = 0;
-	//if (dwWritten != (DWORD)archive->ap[nPMTIndex]->nWriteBufferOffset)
-	//{
-	//	return FALSE;
-	//}
-
-	return TRUE;
-}
-
-void WriteArchiveBlockBuffer(int nPMTIndex, BYTE * pData, int nLength)
-{
-	int nRemainingInBuffer = (archive->nBlockSize * 1024) - archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO];
-	int nRemainingThisPacket = nLength;
-
-	if (nRemainingInBuffer >= nRemainingThisPacket)
-	{
-		memcpy(&archive->ap[nPMTIndex]->pBlockBuffer[archive->ap[nPMTIndex]->nCurrentAsyncIO][archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO]],
-			   pData,
-			   nRemainingThisPacket);
-		archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO] += nRemainingThisPacket;
-	}
-	else
-	{
-		memcpy(&archive->ap[nPMTIndex]->pBlockBuffer[archive->ap[nPMTIndex]->nCurrentAsyncIO][archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO]],
-			   pData,
-			   nRemainingInBuffer);
-		archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO] += nRemainingInBuffer;
-		if (FlushBufferData(nPMTIndex) == TRUE)
-		{
-			memcpy(&archive->ap[nPMTIndex]->pBlockBuffer[archive->ap[nPMTIndex]->nCurrentAsyncIO][archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO]],
-				   &pData[nRemainingInBuffer],
-				   nRemainingThisPacket - nRemainingInBuffer);
-			archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO] = nRemainingThisPacket - nRemainingInBuffer;
-			archive->ap[nPMTIndex]->nStatus &= ~STATUS_NO_ASYNC_IO;
-		}
-		else
-			archive->ap[nPMTIndex]->nStatus |= STATUS_NO_ASYNC_IO;
-	}
-}
-
-void GetRecordedString(char * szOutput, double dTotal)
-{
-	if (dTotal / 1024.0 / 1024.0 / 1024.0 > 1000)
-		sprintf(szOutput, "%.3f TB", dTotal / 1024.0 / 1024.0 / 1024.0 / 1024.0);
-	else if (dTotal / 1024.0 / 1024.0 > 1000)
-		sprintf(szOutput, "%.3f GB", dTotal / 1024.0 / 1024.0 / 1024.0);
-	else			
-		sprintf(szOutput, "%.1f MB", dTotal / 1024.0 / 1024.0);
-}
-
-void SetupArchiveStatusFonts(HDC hDC)
-{
-	archive->hSmallTextFont = CreateFont(-MulDiv(75, GetDeviceCaps(hDC, LOGPIXELSY), 720),
-							   0,
-							   0,
-							   0,
-							   400,
-							   FALSE,
-							   FALSE,
-							   FALSE,
-							   ANSI_CHARSET,
-							   OUT_DEFAULT_PRECIS,
-							   CLIP_DEFAULT_PRECIS,
-							   ANTIALIASED_QUALITY,
-							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
-	archive->hSmallTextFontBold = CreateFont(-MulDiv(90, GetDeviceCaps(hDC, LOGPIXELSY), 720),
-							   0,
-							   0,
-							   0,
-							   500,
-							   FALSE,
-							   FALSE,
-							   FALSE,
-							   ANSI_CHARSET,
-							   OUT_DEFAULT_PRECIS,
-							   CLIP_DEFAULT_PRECIS,
-							   ANTIALIASED_QUALITY,
-							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
-}
-
-DWORD WINAPI BeepThread(LPVOID pvarg)
-{
-	int nErrorBeep = 0;
-	int nErrorBit;
-	DWORD i;
-	DWORD dwLastErrorTime[sizeof(archive->nErrorBeep) * 8];
-	
-	archive->fBeepThreadRunning = TRUE;
-	
-	for (nErrorBit = 0; nErrorBit < sizeof(archive->nErrorBeep) * 8; nErrorBit++)
-		dwLastErrorTime[nErrorBit] = 0;
-	
-	Sleep(1000);	// snooze while the data thread starts
-	while (archive->fTerminateBeepThread == FALSE)
-	{
-		// See if the state has changed so we can send warnings
-		if (archive->nErrorBeep != nErrorBeep)
-		{
-			DWORD dwBitCompare = 1;
-			DWORD dwNotifyBits = 0;
-
-			for (nErrorBit = 0; nErrorBit < sizeof(archive->nErrorBeep) * 8; nErrorBit++)
-			{
-				if (archive->nErrorBeep & dwBitCompare)
-				{
-					// Error bit is on - see if a timer is running
-					if (dwLastErrorTime[nErrorBit])
-					{
-						// timer running. expired?
-						if (GetTickCount() > dwLastErrorTime[nErrorBit] + (5 * 60 * 1000))
-							dwLastErrorTime[nErrorBit] = 0;
-					}
-					if (!dwLastErrorTime[nErrorBit])
-					{
-						// timer not running so send email
-						dwLastErrorTime[nErrorBit] = GetTickCount();
-						dwNotifyBits |= dwBitCompare;
-					}
-				}
-				dwBitCompare = dwBitCompare << 1;
-			}
-			if (dwNotifyBits)
-			{
-				char szError[1024] = {0};
-
-				wsprintf(szError, "%s: ", v->szEmailFrom);
-				if (dwNotifyBits & ERROR_BEEP_MPEG)
-				{
-					char szTemp[128];
-					wsprintf(szTemp, "MPEG error channel %d ", v->pat.pmt[archive->nErrorPMTIndex].nProgramNumber);
-					lstrcat(szError, szTemp);
-				}
-				if (dwNotifyBits & ERROR_BEEP_DISK_SPACE)
-					lstrcat(szError, "Low space ");
-				ArchiveEventListWrite(EVENT_ICON_WARNING, szError, "");
-			}
-			nErrorBeep = archive->nErrorBeep;
-		}
-
-		// Now actually do the beep
-		if (archive->nErrorBeep & !archive->fSilent)
-		{
-			PlaySound(archive->szAlarmSoundFilename, NULL, SND_FILENAME | SND_SYNC);
-			for (i = 0; i < 100 && archive->fTerminateBeepThread == FALSE; i++)
-				Sleep(100);
-		}
-		else
-			Sleep(100);
-	}
-
-	archive->fTerminateBeepThread = FALSE;
-	archive->fBeepThreadRunning = FALSE;
-	
-	return 0;
-}
-
-BOOL LocateXMLTag(char * szXMLBuffer, char * szTag, char * szDestination, int nDestinationSize)
-{
-	int nOutputSize;
-	char * szStartTagPtr, * szEndTagPtr;
-	char szStartTag[128];
-	char szEndTag[128];
-
-	wsprintf(szStartTag, "<%s>", szTag);
-	wsprintf(szEndTag, "</%s>", szTag);
-
-	szStartTagPtr = strstr(szXMLBuffer, szStartTag);
-	if (szStartTagPtr == NULL)
-		return FALSE;
-	szEndTagPtr = strstr(szStartTagPtr, szEndTag);
-	if (szEndTagPtr == NULL)
-		return FALSE;
-	szStartTagPtr += lstrlen(szStartTag);
-	nOutputSize = szEndTagPtr - szStartTagPtr;
-	if (nOutputSize > nDestinationSize - 1)
-		nOutputSize = nDestinationSize - 1;
-	memcpy(szDestination, szStartTagPtr, nOutputSize);
-	szDestination[nOutputSize] = '\0';
-
-	return TRUE;
-}
- 
-BOOL ParseArchiveXML(HANDLE hInputXMLFile, PARCHIVEDPROGRAMS thisarcprog)
-{
-	BOOL fRetVal = TRUE;
-	BYTE * pXML;
-	DWORD dwInputFileSize = GetFileSize(hInputXMLFile, NULL);
-	HANDLE hMap;
-
-	hMap = CreateFileMapping(hInputXMLFile, NULL, PAGE_READONLY | SEC_COMMIT, 0,  (DWORD)dwInputFileSize, NULL);
-	if (hMap == NULL)
-		return FALSE;
-
-	pXML = (BYTE *)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, (DWORD)dwInputFileSize);
-	if (pXML == NULL)
-	{
-		CloseHandle(hMap);
-		return FALSE;
-	}
-
-	if (LocateXMLTag(pXML, "CHANNEL", thisarcprog->szChannel, sizeof(thisarcprog->szChannel)) == FALSE)
-		fRetVal = FALSE;
-	if (LocateXMLTag(pXML, "ACTUAL-START-DATE", thisarcprog->szStartDate, sizeof(thisarcprog->szStartDate)) == FALSE)
-	{
-		if (LocateXMLTag(pXML, "START-DATE", thisarcprog->szStartDate, sizeof(thisarcprog->szStartDate)) == FALSE)
-			fRetVal = FALSE;
-	}
-	if (LocateXMLTag(pXML, "ACTUAL-START-TIME", thisarcprog->szStartTime, sizeof(thisarcprog->szStartTime)) == FALSE)
-	{
-		if (LocateXMLTag(pXML, "START-TIME", thisarcprog->szStartTime, sizeof(thisarcprog->szStartTime)) == FALSE)
-			fRetVal = FALSE;
-	}
-	if (LocateXMLTag(pXML, "DURATION", thisarcprog->szDuration, sizeof(thisarcprog->szDuration)) == FALSE)
-		fRetVal = FALSE;
-	if (LocateXMLTag(pXML, "PROGRAM", thisarcprog->szProgram, sizeof(thisarcprog->szProgram)) == FALSE)
-		fRetVal = FALSE;
-	if (LocateXMLTag(pXML, "DESCRIPTION", thisarcprog->szDescription, sizeof(thisarcprog->szDescription)) == FALSE)
-		fRetVal = FALSE;
-	if (fRetVal == TRUE)
-	{
-		int nThumbnailIndex;
-		char szThumbnailXMLData[8192];
-
-		for (nThumbnailIndex = 0; nThumbnailIndex < 512; nThumbnailIndex++)
-		{
-			char szTargetTag[64];
-
-			wsprintf(szTargetTag, "THUMBNAIL%d", nThumbnailIndex + 1);
-			if (LocateXMLTag(pXML, szTargetTag, szThumbnailXMLData, sizeof(szThumbnailXMLData)) == TRUE)
-			{
-				LocateXMLTag(szThumbnailXMLData, "FILENAME", thisarcprog->at[nThumbnailIndex].szFilename, sizeof(thisarcprog->at[nThumbnailIndex].szFilename));
-			}
-			else
-				break;
-		}
-	}
-
-	UnmapViewOfFile(pXML);
-	CloseHandle(hMap);
-
-	return fRetVal;
-}
-
-BOOL MoveArchiveFile(char * szKillFilename)
-{
-	BOOL fRetVal;
-	int nIndex;
-	char szNewFile[MAX_PATH];
-	char szTemp[MAX_PATH * 2];
-
-	for (nIndex = lstrlen(szKillFilename); nIndex > 0; nIndex--)
-	{
-		if (szKillFilename[nIndex] == '\\')
-			break;
-	}
-	if (nIndex == 0)
-		return TRUE;
-	lstrcpy(szNewFile, archive->szAutoRemoveLocation);
-	if (szNewFile[lstrlen(szNewFile) - 1] != '\\')
-		lstrcat(szNewFile, "\\");
-	lstrcat(szNewFile, &szKillFilename[nIndex + 1]);
-
-	wsprintf(szTemp, "Archiver: Moving %s to %s\n", szKillFilename, szNewFile);
-	OutputDebugString(szTemp);
-	DeleteFile(szNewFile);
-	fRetVal = MoveFile(szKillFilename, szNewFile);
-	if (!fRetVal)
-	{
-		int nLastError = GetLastError();
-		char szError[1024];
-
-		if (nLastError != 2)
-		{
-			wsprintf(szError, "Unable to move (GLE = %d) %s to %s",
-					 nLastError, szKillFilename, szNewFile);
-			ArchiveEventListWrite(EVENT_ICON_WARNING, szError, "");
-		}
-		else
-			fRetVal = TRUE;	// deleted text file - that's OK
-	}
-
-	return fRetVal;
-}
-
-DWORD WINAPI RemoveOldestFilesThread(LPVOID lpv)
-{
-	int nDriveIndex;
-	HANDLE hFind;
-	ULARGE_INTEGER ulOldestFile;
-	WIN32_FIND_DATA fd;
-	char szOutputLocation[MAX_PATH];
-	char szSearchPath[MAX_PATH];
-	char szOldestXMLFile[MAX_PATH] = {0};
-
-	lstrcpy(szOutputLocation, (char *)lpv);
-	ulOldestFile.QuadPart = -1;
-
-	lstrcpy(szSearchPath, szOutputLocation);
-	if (szSearchPath[lstrlen(szSearchPath) - 1] != '\\')
-		lstrcat(szSearchPath, "\\");
-	lstrcat(szSearchPath, "*.xml");
-	hFind = FindFirstFile(szSearchPath, &fd);
-	if (hFind != INVALID_HANDLE_VALUE)
-	{
-		do
-		{
-			HANDLE hFile;
-			ULARGE_INTEGER ulFileDate;
-			char szFilename[MAX_PATH];
-
-			if ((fd.dwFileAttributes && FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY)
-				continue;				
-
-			lstrcpy(szFilename, szOutputLocation);
-			if (szOutputLocation[lstrlen(szOutputLocation) - 1] != '\\')
-				lstrcat(szFilename, "\\");
-			lstrcat(szFilename, fd.cFileName);
-			hFile = CreateFile(szFilename, GENERIC_READ, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES)NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE)NULL);
-			if (hFile != INVALID_HANDLE_VALUE)
-			{
-				GetFileTime(hFile, (LPFILETIME)&ulFileDate, NULL, NULL);
-				CloseHandle(hFile);
-				if (ulFileDate.QuadPart < ulOldestFile.QuadPart)
-				{
-					ulOldestFile.QuadPart = ulFileDate.QuadPart;
-					lstrcpy(szOldestXMLFile, szFilename);
-				}
-			}
-		} while (FindNextFile(hFind, &fd) == TRUE);
-		FindClose(hFind);
-
-		// Now szOldestXMLFile has the oldest XML file
-		if (lstrlen(szOldestXMLFile))
-		{
-			HANDLE hFile;
-
-			hFile = CreateFile(szOldestXMLFile, GENERIC_READ, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES)NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE)NULL);
-			if (hFile != INVALID_HANDLE_VALUE)
-			{
-				ARCHIVEDPROGRAMS deletearcprog;
-				char szShortStatus[128 + MAX_PATH];
-				char szLongStatus[] = {""};
-
-				memset(&deletearcprog, 0, sizeof(deletearcprog));
-				if (ParseArchiveXML(hFile, &deletearcprog) == TRUE)
-				{
-					int nThumbnailIndex;
-					int nKillExtensionIndex;
-					char * szExtension;
-					char szKillFile[MAX_PATH];
-					char * szKillExtensions[] = {".mpg", ".user-data",
-												 ".cc1.txt", ".cc2.txt", ".cc3.txt", ".cc4.txt",
-												 ".text1.txt", ".text2.txt", ".text3.txt", ".text4.txt",
-												 "\0"};
-
-					lstrcpy(szKillFile, szOldestXMLFile);
-					szExtension = strstr(szKillFile, ".xml");
-					for (nKillExtensionIndex = 0; szKillExtensions[nKillExtensionIndex][0] != '\0'; nKillExtensionIndex++)
-					{
-						lstrcpy(szExtension, szKillExtensions[nKillExtensionIndex]);
-						if (archive->nAutoRemoveOldFiles == 2)
-						{
-							if (MoveArchiveFile(szKillFile) != FALSE)
-								DeleteFile(szKillFile);
-						}
-						else
-							DeleteFile(szKillFile);
-					}
-
-					for (nThumbnailIndex = 0; nThumbnailIndex < MAX_THUMBNAILS; nThumbnailIndex++)
-					{
-						if (lstrlen(deletearcprog.at[nThumbnailIndex].szFilename))
-						{
-							char szThumbnailFilename[MAX_PATH];
-
-							lstrcpy(szThumbnailFilename, szOutputLocation);
-							if (szThumbnailFilename[lstrlen(szThumbnailFilename) - 1] != '\\')
-								lstrcat(szThumbnailFilename, "\\");
-							lstrcat(szThumbnailFilename, "jpg\\");
-							lstrcat(szThumbnailFilename, deletearcprog.at[nThumbnailIndex].szFilename);
-							if (archive->nAutoRemoveOldFiles == 2)
-							{
-								if (MoveArchiveFile(szThumbnailFilename) != FALSE)
-									DeleteFile(szThumbnailFilename);
-							}
-							else
-								DeleteFile(szThumbnailFilename);
-						}
-					}
-				}
-				CloseHandle(hFile);
-				if (archive->nAutoRemoveOldFiles == 2)
-				{
-					if (MoveArchiveFile(szOldestXMLFile) != FALSE)
-						DeleteFile(szOldestXMLFile);
-				}
-				else
-					DeleteFile(szOldestXMLFile);
-
-				if (archive->nAutoRemoveOldFiles != 2)
-					wsprintf(szShortStatus, "Free up: %s", szOldestXMLFile);
-				else
-					wsprintf(szShortStatus, "Moved: %s", szOldestXMLFile);
-				ArchiveEventListWrite(EVENT_ICON_INFORMATION, szShortStatus, szLongStatus);
-			}
-		}
-	}
-
-	lstrcpy(szSearchPath, szOutputLocation);
-	strupr(szSearchPath);
-	nDriveIndex = szSearchPath[0] - 'A';
-	if (nDriveIndex >= 0 && nDriveIndex <= 26)
-		archive->bFileRemovalActive[nDriveIndex] = FALSE;
-
-	return 0;
-}
-
-void UpdateOutputFreeSpace(HWND hWnd)
-{
-	int i;
-	int nPMTIndex;
-	char szTemp[128];
-
-	for (i = 0; i < 26; i++)
-		archive->bActiveDrive[i] = FALSE;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-			{
-				lstrcpy(szTemp, archive->ap[nPMTIndex]->szOutputLocation);
-				strupr(szTemp);
-				if (szTemp[0] >= 'A' && szTemp[1] <= 'Z')
-					archive->bActiveDrive[szTemp[0] - 'A'] = TRUE;
-			}
-		}
-	}
-
-	for (i = 0; i < 26; i++)
-	{
-		archive->dDriveFreeSpace[i] = 0.0;
-		if (archive->bActiveDrive[i] == TRUE)
-		{
-			ULARGE_INTEGER FreeBytesAvailable;
-			ULARGE_INTEGER TotalNumberOfBytes;
-			ULARGE_INTEGER TotalNumberOfFreeBytes;
-			char szDrive[64];
-
-			wsprintf(szDrive, "%c:", i + 'A');
-			GetDiskFreeSpaceEx(szDrive, &FreeBytesAvailable, &TotalNumberOfBytes, &TotalNumberOfFreeBytes);
-			archive->dDriveFreeSpace[i] = ((double)(__int64)FreeBytesAvailable.QuadPart / 1024.0 / 1024.0 / 1024.0);
-		}
-	}
-
-	if (archive->nAutoRemoveOldFiles)
-	{
-		for (i = 0; i < 26; i++)
-		{
-			if (archive->bActiveDrive[i] == TRUE)
-			{
-				if (archive->dDriveFreeSpace[i] < (double)archive->nAutoRemoveSizeGB)
-				{
-					for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-					{
-						if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-							break;
-						if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-						{
-							if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-							{
-								lstrcpy(szTemp, archive->ap[nPMTIndex]->szOutputLocation);
-								strupr(szTemp);
-								if (i + 'A' == szTemp[0] && !archive->bFileRemovalActive[i])
-								{
-									HANDLE hThread;
-									DWORD dwThreadID;
-
-									archive->bFileRemovalActive[i] = TRUE;
-									hThread = CreateThread(NULL, 0, RemoveOldestFilesThread, (LPVOID)archive->ap[nPMTIndex]->szOutputLocation, 0, &dwThreadID);
-									CloseHandle(hThread);
-									break;
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-}
-
-int ArchiveThumbnailCount()
-{
-	int nArchiveThumbnailCount = 0;
-	int nPMTIndex;
-
-	// First make sure there's at least one thumbnail to display (at startup)
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (archive->ap[nPMTIndex] == NULL)
-			continue;
-		if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-		{
-			int nESIndex;
-
-			for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES; nESIndex++)
-			{
-				if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
-					break;
-				if (   v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x01 // MPEG-1
-					|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x02 // MPEG-2
-					|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x10 // MPEG-4
-					|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x1b // H.264
-					|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x80 // DCII
-					|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0xea // VC1
-					)
-				{
-					if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)
-						nArchiveThumbnailCount++;
-				}
-			}
-		}
-	}
-
-	return nArchiveThumbnailCount;
-}
-
-BOOL CALLBACK ArchiveRunDialogProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-	switch(uMsg)
-	{
-	case WM_INITDIALOG:
-		{
-			HDC hDC;
-			HANDLE hThread;
-			DWORD dwThreadID;
-			char szTemp[MAX_PATH];
-
-			v->hWndArchiveRun = hWnd;
-			hDC = GetDC(hWnd);
-			SetupArchiveStatusFonts(hDC);
-			ReleaseDC(hWnd, hDC);
-			
-			archive->hGreenBrush = CreateSolidBrush(RGB(0x00, 0xff, 0x00));
-			archive->hRedBrush = CreateSolidBrush(RGB(0xff, 0x00, 0x00));
-			archive->hGreenPen = CreatePen(PS_SOLID, 1, RGB(0x00, 0xff, 0x00));
-			archive->hYellowPen = CreatePen(PS_SOLID, 1, RGB(0xff, 0xff, 0x00));
-			
-			archive->hStatusIcon[EVENT_ICON_INFORMATION - 1] = LoadImage(v->hInstance, MAKEINTRESOURCE(IDI_LOG_INFO), IMAGE_ICON, 16, 16, 0);
-			archive->hStatusIcon[EVENT_ICON_STOP - 1] = LoadImage(v->hInstance, MAKEINTRESOURCE(IDI_LOG_STOP), IMAGE_ICON, 16, 16, 0);
-			archive->hStatusIcon[EVENT_ICON_WARNING - 1] = LoadImage(v->hInstance, MAKEINTRESOURCE(IDI_LOG_WARNING), IMAGE_ICON, 16, 16, 0);
-
-			SetTimer(hWnd, 1, 250, NULL);
-			SetTimer(hWnd, 2, 1000, NULL);
-
-			if (lstrlen(v->szProfileName))
-				wsprintf(szTemp, "Archive Status - %s", v->szProfileName);
-			else
-				lstrcpy(szTemp, "Archive Status - Default");
-			SendMessage(hWnd, WM_SETTEXT, 0, (LPARAM)szTemp);
-
-			if (v->nArchiveWindowW && v->nArchiveWindowH)
-				SetWindowPos(hWnd, NULL, 
-				             v->nArchiveWindowX, v->nArchiveWindowY,
-							 v->nArchiveWindowW, v->nArchiveWindowH,
-							 0);
-			archive->fNeedNewThumbnail = TRUE;
-
-			hThread = CreateThread(NULL, 0, BeepThread, (LPVOID)0, 0, &dwThreadID);
-			CloseHandle(hThread);
-#ifndef _DEBUG
-			ShowWindow(GetDlgItem(hWnd, IDC_ARCHIVE_RUN_DEBUG), SW_HIDE);
-			EnableWindow(GetDlgItem(hWnd, IDC_ARCHIVE_RUN_DEBUG), FALSE);
-#endif _DEBUG
-			CheckDlgButton(hWnd, IDC_ARCHIVE_SILENT, archive->fSilent);
-			CheckDlgButton(hWnd, IDC_ARCHIVE_LOCAL_TIME, archive->fLocalTime);
-		}
-		break;
-	case WM_CLOSE:
-		{
-			v->fArchiveTerminate = FALSE;
-			if (v->fStopping == TRUE)
-				v->fArchiveTerminate = TRUE;
-			else
-				if (MessageBox(hWnd, "This will terminate archiving. Are you sure you want to stop?", gszAppName, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) == IDYES)
-					v->fArchiveTerminate = TRUE;
-			if (v->fArchiveTerminate)
-				PostMessage(v->hWndMainWindow, WM_COMMAND, ID_RECORD_RECORDALLPROGRAMS, 0);
-			else
-				return FALSE;
-		}
-		break;
-	case WM_DESTROY:
-		{
-			BOOL fRemoveThreadActive;
-			RECT rcArchiveWindow;
-
-			archive->fTerminateBeepThread = TRUE;
-			while (archive->fBeepThreadRunning == TRUE)
-				Sleep(50);
-
-			do
-			{
-				int i;
-				
-				fRemoveThreadActive = FALSE;
-				for (i = 0; i < 26; i++)
-				{
-					if (archive->bFileRemovalActive[i] == TRUE)
-					{
-						fRemoveThreadActive = TRUE;
-						break;
-					}
-				}
-				if (fRemoveThreadActive)
-					Sleep(50);
-			} while (fRemoveThreadActive);
-
-			KillTimer(hWnd, 1);
-			KillTimer(hWnd, 2);
-			DeleteObject(archive->hSmallTextFont);
-			DeleteObject(archive->hSmallTextFontBold);
-			DeleteObject(archive->hGreenBrush);
-			DeleteObject(archive->hRedBrush);
-			DeleteObject(archive->hGreenPen);
-			DeleteObject(archive->hYellowPen);
-			
-			DestroyIcon(archive->hStatusIcon[EVENT_ICON_INFORMATION - 1]);
-			DestroyIcon(archive->hStatusIcon[EVENT_ICON_STOP - 1]);
-			DestroyIcon(archive->hStatusIcon[EVENT_ICON_WARNING - 1]);
-
-			GetWindowRect(hWnd, &rcArchiveWindow);
-			v->nArchiveWindowX = rcArchiveWindow.left;
-			v->nArchiveWindowY = rcArchiveWindow.top;
-			v->nArchiveWindowW = rcArchiveWindow.right - rcArchiveWindow.left;
-			v->nArchiveWindowH = rcArchiveWindow.bottom - rcArchiveWindow.top;
-
-			//ImageList_Destroy(archive->ghimlEventSmall);
-		}
-		break;
-	case WM_COMMAND:
-		switch(LOWORD(wParam))
-		{
-#ifdef _DEBUG
-		case IDC_ARCHIVE_RUN_DEBUG:
-			ArchiveEventListWrite(EVENT_ICON_WARNING, "Debug", "debug long");
-			break;
-#endif _DEBUG
-		case IDC_ARCHIVE_SILENT:
-			archive->fSilent = IsDlgButtonChecked(hWnd, IDC_ARCHIVE_SILENT);
-			SaveArchiveSettings();
-			break;
-		case IDC_ARCHIVE_LOCAL_TIME:
-			archive->fLocalTime = IsDlgButtonChecked(hWnd, IDC_ARCHIVE_LOCAL_TIME);
-			SaveArchiveSettings();
-			InvalidateRect(hWnd, NULL, FALSE);
-			break;
-		case IDC_ARCHIVE_RUN_FORCE_NEW:
-			archive->fForceNew = TRUE;
-			break;
-		case IDC_ARCHIVE_RUN_RESET_MIN_MAX:
-			{
-				int nPMTIndex;
-
-				for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-				{
-					if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-						break;
-					if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-					{
-						if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-						{
-							archive->ap[nPMTIndex]->nGraphBytesMin = 1024 * 1024 * 1024;
-							archive->ap[nPMTIndex]->nGraphBytesMax = 0;
-						}
-					}
-				}
-				archive->nMaxIOsPending = 0;
-			}
-			break;
-		}
-		break;
-	case WM_ACTIVATE:
-		PostMessage(v->hWndMainWindow, WM_ACTIVATE, 0, 0);
-		break;
-	case WM_TIMER:
-		switch(wParam)
-		{
-		case 1:			// 4Hz
-			{
-				/*int nPMTIndex;
-
-				for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-				{
-					int i;
-
-					if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-						continue;
-					if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-						break;
-					if (archive->ap[nPMTIndex]->fEnabled)
-					{
-						archive->ap[nPMTIndex]->nLastSampleGraphBytes = archive->ap[nPMTIndex]->nGraphBytes * 4;
-						if (archive->ap[nPMTIndex]->nLastSampleGraphBytes == 0)
-						{
-							archive->ap[nPMTIndex]->nNoDataCounter++;
-							if (archive->ap[nPMTIndex]->nNoDataCounter > 4)
-								archive->ap[nPMTIndex]->nStatus |= STATUS_NO_DATA;
-						}
-						else
-						{
-							archive->ap[nPMTIndex]->nNoDataCounter = 0;
-							archive->ap[nPMTIndex]->nStatus &= ~STATUS_NO_DATA;
-						}
-						archive->ap[nPMTIndex]->nGraphBytes = 0;
-						archive->ap[nPMTIndex]->dGraphBytesTotal += archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-						archive->ap[nPMTIndex]->dGraphBytesTotalCount += 1.0;
-
-						if (archive->ap[nPMTIndex]->nLastSampleGraphBytes > archive->ap[nPMTIndex]->nGraphBytesMax)
-							archive->ap[nPMTIndex]->nGraphBytesMax = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-						if (archive->ap[nPMTIndex]->nLastSampleGraphBytes && archive->ap[nPMTIndex]->nLastSampleGraphBytes < archive->ap[nPMTIndex]->nGraphBytesMin)
-							archive->ap[nPMTIndex]->nGraphBytesMin = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-
-						for (i = 0; i < MAX_HISTORIC_SAMPLES - 1; i++)
-							archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[i] = archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[i + 1];
-						archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[MAX_HISTORIC_SAMPLES - 1] = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-					}
-				}*/
-				InvalidateRect(hWnd, NULL, FALSE);
-			}
-			break;
-		case 2: // 1 Hz
-			{
-				int nPMTIndex;
-
-				for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-				{
-					if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-						continue;
-					if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-						break;
-					if (archive->ap[nPMTIndex]->fEnabled)
-					{
-						archive->ap[nPMTIndex]->stCurrentFileRun.wSecond++;
-						if (archive->ap[nPMTIndex]->stCurrentFileRun.wSecond > 59)
-						{
-							archive->ap[nPMTIndex]->stCurrentFileRun.wSecond = 0;
-							//archive->ap[nPMTIndex]->nStatus = STATUS_NORMAL;	// gets reset quickly if errors exist
-							archive->ap[nPMTIndex]->stCurrentFileRun.wMinute++;
-							if (archive->ap[nPMTIndex]->stCurrentFileRun.wMinute > 59)
-							{
-								archive->ap[nPMTIndex]->stCurrentFileRun.wMinute = 0;
-								archive->ap[nPMTIndex]->stCurrentFileRun.wHour++;
-								if (archive->ap[nPMTIndex]->stCurrentFileRun.wHour > 23)
-								{
-									archive->ap[nPMTIndex]->stCurrentFileRun.wHour = 0;
-									archive->ap[nPMTIndex]->stCurrentFileRun.wDay++;
-								}
-							}
-						}
-					}
-				}
-
-				archive->stTotalRun.wSecond++;
-				if (archive->stTotalRun.wSecond > 59)
-				{
-					archive->stTotalRun.wSecond = 0;
-					archive->stTotalRun.wMinute++;
-					if (archive->stTotalRun.wMinute > 59)
-					{
-						archive->stTotalRun.wMinute = 0;
-						archive->stTotalRun.wHour++;
-						if (archive->stTotalRun.wHour > 23)
-						{
-							archive->stTotalRun.wHour = 0;
-							archive->stTotalRun.wDay++;
-						}
-					}
-				}
-
-				if (archive->nThumbnailCounter++ >= 5)
-				{
-					archive->nCurrentThumbnailDisplay++;
-					archive->fNeedNewThumbnail = TRUE;
-					archive->nThumbnailCounter = 0;
-
-					// Also might as well update the free space
-					UpdateOutputFreeSpace(hWnd);
-				}
-			}
-			break;
-		}
-		break;
-	case WM_PAINT:
-		{
-			int nPMTIndex;
-			int nCurrentY = 0;
-			int nIOPending = 0;
-			int nDrive;
-			int nTotalAverageBitrate = 0;
-			int nTotalAverageBitrateSamples = 0;
-			int nEstimatedRemainingTimeY, nEstimatedRemainingTimeX;
-			int nActiveChannels, nOKChannels;
-			int nThumbnailWidth;
-			int nMaximumIOs = 0;
-			HDC hDC, hRealDC;
-			HBITMAP memBM;
-			double dMinimumFreeSpace;
-			double dTotalDriveFreeSpace = 0;
-			PAINTSTRUCT ps;
-			RECT rc;
-			SIZE sizeText;
-			SYSTEMTIME stNow;
-			LARGE_INTEGER ftNow;
-			char szTemp[128];
-			char szFreeSpaceString[256] = {0};
-						
-			GetSystemTime(&stNow);
-			SystemTimeToFileTime(&stNow, (FILETIME*)&ftNow);
-
-			GetClientRect(hWnd, &rc);
-			hRealDC = BeginPaint(hWnd, &ps);
-			hDC = CreateCompatibleDC(hRealDC);
-			memBM = CreateCompatibleBitmap (hRealDC, rc.right, rc.bottom);
-			SelectObject(hDC, memBM);
-			SetBkMode(hDC, TRANSPARENT);
-
-			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-			{
-				if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-					continue;
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-				{
-					int nAsync;
-
-					for (nAsync = 0; nAsync < MAX_ASYNC_IO; nAsync++)
-					{
-						if (archive->ap[nPMTIndex]->nWriteBufferOffset[nAsync])
-							nIOPending++;
-
-					}
-					nMaximumIOs += MAX_ASYNC_IO;
-				}
-			}
-
-			// First line shows I/O pending and free space usage
-			if (nIOPending > archive->nMaxIOsPending)
-				archive->nMaxIOsPending = nIOPending;
-			wsprintf(szTemp, "I/Os %d (max %d/%d)", nIOPending, archive->nMaxIOsPending, nMaximumIOs);
-			if (archive->nMaxIOsPending > nMaximumIOs / 2)
-				SetTextColor(hDC, RGB(0xff, 0xff, 0x00));
-			else
-				SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-			TextOut(hDC, 5, nCurrentY, szTemp, lstrlen(szTemp));
-
-			wsprintf(szTemp, "%03d:%02d:%02d:%02d", 
-					 archive->stTotalRun.wDay,
-					 archive->stTotalRun.wHour,
-					 archive->stTotalRun.wMinute,
-					 archive->stTotalRun.wSecond);
-			GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-			nEstimatedRemainingTimeY = nCurrentY;
-			nEstimatedRemainingTimeX = rc.right - sizeText.cx - 5;
-			SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-			TextOut(hDC, nEstimatedRemainingTimeX, nCurrentY, szTemp, lstrlen(szTemp));
-
-			// Free space
-			dMinimumFreeSpace = 1024.0 * 1024.0 * 1024.0;
-			for (nDrive = 0; nDrive < 26; nDrive++)
-			{
-				if (archive->bActiveDrive[nDrive] == TRUE)
-				{
-					sprintf(szTemp, "%c: %.1f GB", nDrive + 'A', archive->dDriveFreeSpace[nDrive]);
-					if (archive->bFileRemovalActive[nDrive])
-						lstrcat(szTemp, "*");
-					lstrcat(szTemp, " ");
-
-					lstrcat(szFreeSpaceString, szTemp);
-					dTotalDriveFreeSpace += archive->dDriveFreeSpace[nDrive];
-					if (archive->dDriveFreeSpace[nDrive] < dMinimumFreeSpace)
-						dMinimumFreeSpace = archive->dDriveFreeSpace[nDrive];					
-				}
-			}
-			
-			if (lstrlen(szFreeSpaceString))
-			{
-				if (dMinimumFreeSpace < (double)archive->nErrorGB)
-				{
-					SetTextColor(hDC, RGB(0xff, 0x00, 0x00));
-					archive->nErrorBeep |= ERROR_BEEP_DISK_SPACE;
-				}
-				else
-				{
-					archive->nErrorBeep &= ~ERROR_BEEP_DISK_SPACE;
-					if (dMinimumFreeSpace < (double)archive->nWarningGB)
-						SetTextColor(hDC, RGB(0xff, 0xff, 0x00));
-				}
-				TextOut(hDC, 150, nCurrentY, szFreeSpaceString, lstrlen(szFreeSpaceString));
-			}
-			SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-			nCurrentY += 20;
-			nActiveChannels = nOKChannels = 0;
-
-			for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-			{
-				char szDisplayChannelName[64];
-
-				if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-					break;
-				if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-					continue;
-				if (archive->ap[nPMTIndex]->fEnabled)
-				{
-					char szRecorded[64];
-					
-					nActiveChannels++;
-					SelectObject(hDC, archive->hSmallTextFontBold);
-					if (archive->ap[nPMTIndex]->nStatus == STATUS_NORMAL)
-					{
-						SetTextColor(hDC, RGB(0x00, 0xff, 0x00));	// green for OK
-						lstrcpy(szTemp, "Normal");
-						nOKChannels++;
-					}
-					else
-					{
-						SetTextColor(hDC, RGB(0xff, 0x00, 0x00));
-						if (archive->ap[nPMTIndex]->nStatus & STATUS_SCRAMBLED)
-							lstrcpy(szTemp, "Scrambled");
-						else if (archive->ap[nPMTIndex]->nStatus & STATUS_NO_DATA)
-							lstrcpy(szTemp, "No Data");
-						else if (archive->ap[nPMTIndex]->nStatus & STATUS_NO_ASYNC_IO)
-							lstrcpy(szTemp, "No I/Os");
-						else
-							lstrcpy(szTemp, "Invalid");
-						archive->nErrorBeep |= ERROR_BEEP_MPEG;
-						archive->nErrorPMTIndex = nPMTIndex;
-					}
-					TextOut(hDC, 5, nCurrentY, szTemp, lstrlen(szTemp));
-
-					SelectObject(hDC, archive->hSmallTextFont);
-					SetTextColor(hDC, RGB(0x00, 0xff, 0xff));
-					lstrcpy(szDisplayChannelName, archive->ap[nPMTIndex]->szChannelName);
-					do
-					{
-						SIZE sizeChannelName;
-
-						wsprintf(szTemp, "%d [%s]", v->pat.pmt[nPMTIndex].nProgramNumber, szDisplayChannelName);
-						GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeChannelName);
-						if (sizeChannelName.cx + 80 <= 215)
-							break;
-						szDisplayChannelName[lstrlen(szDisplayChannelName) - 1] = '\0';
-					} while (lstrlen(szDisplayChannelName));
-					TextOut(hDC, 80, nCurrentY, szTemp, lstrlen(szTemp));
-
-					GetRecordedString(szRecorded, archive->ap[nPMTIndex]->dCurrentFileWritten);
-					wsprintf(szTemp, "Current: %s", szRecorded);
-					GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-					TextOut(hDC, rc.right - sizeText.cx - 5, nCurrentY, szTemp, lstrlen(szTemp));
-			
-					// Current file runtime
-					wsprintf(szTemp, "%03d:%02d:%02d:%02d", 
-						     archive->ap[nPMTIndex]->stCurrentFileRun.wDay,
-							 archive->ap[nPMTIndex]->stCurrentFileRun.wHour,
-							 archive->ap[nPMTIndex]->stCurrentFileRun.wMinute,
-							 archive->ap[nPMTIndex]->stCurrentFileRun.wSecond);
-					GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-					TextOut(hDC, rc.right - sizeText.cx - 5, nCurrentY + 13, szTemp, lstrlen(szTemp));
-
-					// Remaining time for this program
-					{
-						LARGE_INTEGER ftEventStart;
-						DWORD64 dwDuration;
-						LARGE_INTEGER ftTimeRemaining;
-						SYSTEMTIME stRemaining;
-
-						SystemTimeToFileTime(&archive->ap[nPMTIndex]->stCurrentStart, (FILETIME*)&ftEventStart);
-						dwDuration = (DWORD64)10000000 * (DWORD64)archive->ap[nPMTIndex]->stCurrentDuration.wHour * (DWORD64)60 * (DWORD64)60
-			                       + (DWORD64)10000000 * (DWORD64)archive->ap[nPMTIndex]->stCurrentDuration.wMinute * (DWORD64)60
-								   + (DWORD64)10000000 * (DWORD64)archive->ap[nPMTIndex]->stCurrentDuration.wSecond;
-						ftTimeRemaining.QuadPart = (ftEventStart.QuadPart + dwDuration) - ftNow.QuadPart;
-						if (ftTimeRemaining.QuadPart < 0)
-							ftTimeRemaining.QuadPart = 0;
-						FileTimeToSystemTime((FILETIME*)&ftTimeRemaining, &stRemaining);
-						wsprintf(szTemp, "%02d:%02d:%02d", 
-								 stRemaining.wHour,
-								 stRemaining.wMinute,
-								 stRemaining.wSecond);
-						GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-						TextOut(hDC, rc.right - sizeText.cx - 5, nCurrentY + 25, szTemp, lstrlen(szTemp));
-					}
-
-
-					GetRecordedString(szRecorded, archive->ap[nPMTIndex]->dAllBytesWritten);
-					wsprintf(szTemp, "All: %s", szRecorded);
-					TextOut(hDC, 220, nCurrentY, szTemp, lstrlen(szTemp));
-					
-					// Output EPG name
-					switch(archive->ap[nPMTIndex]->nEPGType)
-					{
-					case EPG_TYPE_30_MIN:
-						lstrcpy(szTemp, "30 minute recordings");
-						break;
-					default:
-						lstrcpy(szTemp, archive->ap[nPMTIndex]->szCurrentProgram);
-						break;
-					}
-					while (TRUE)
-					{
-						GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-						if (sizeText.cx < 320 - 5)
-							break;
-						szTemp[lstrlen(szTemp) - 1] = '\0';
-					}
-					TextOut(hDC, 5, nCurrentY + 13, szTemp, lstrlen(szTemp));
-					
-					// Output filename
-					TextOut(hDC, 5, nCurrentY + 25, archive->ap[nPMTIndex]->szOutputFileName, lstrlen(archive->ap[nPMTIndex]->szOutputFileName));
-
-					// Draw graph to indicate bytes coming through on the channel
-					if (archive->ap[nPMTIndex]->nGraphBytesMax)
-					{
-						int nBytesRange;
-						int i;
-						int nGraphSamples = 0;
-						int nGraphStart;
-						double dFactor;
-						RECT rectGraph;
-						RECT rectGraphFrame;
-						POINT pt[MAX_HISTORIC_SAMPLES];
-						
-						// Frame for the graph
-						rectGraphFrame.top = nCurrentY + 40;
-						rectGraphFrame.bottom = nCurrentY + 40 + 15 + 10;
-						rectGraphFrame.left = 2;
-						rectGraphFrame.right = rc.right - 5;
-						FrameRect(hDC, &rectGraphFrame, archive->hGreenBrush);
-
-						rectGraph.top = nCurrentY + 40 + 3;
-						rectGraph.bottom = nCurrentY + 40 + 15 - 10;
-						rectGraph.left = 55;
-						rectGraph.right = rc.right - 5 - 55;
-						nBytesRange = archive->ap[nPMTIndex]->nGraphBytesMax;
-						dFactor = (double)nBytesRange / (double)(rectGraph.right - rectGraph.left);
-						rectGraph.right = rectGraph.left + (int)((double)archive->ap[nPMTIndex]->nLastSampleGraphBytes / dFactor);
-						if (rectGraph.right < rectGraph.left)
-							rectGraph.right = rectGraph.left;
-						if (archive->ap[nPMTIndex]->nStatus == STATUS_NORMAL)
-							FillRect(hDC, &rectGraph, archive->hGreenBrush);
-						else
-							FillRect(hDC, &rectGraph, archive->hRedBrush);
-
-						wsprintf(szTemp, "%d Kb", (archive->ap[nPMTIndex]->nGraphBytesMin * 8) / 1000);
-						TextOut(hDC, 5, nCurrentY + 40, szTemp, lstrlen(szTemp));
-						
-						wsprintf(szTemp, "%d Kb", (archive->ap[nPMTIndex]->nGraphBytesMax * 8) / 1000);
-						TextOut(hDC, 5, nCurrentY + 51, szTemp, lstrlen(szTemp));
-						
-						wsprintf(szTemp, "%d Kb", (archive->ap[nPMTIndex]->nLastSampleGraphBytes * 8) / 1000);
-						TextOut(hDC, rc.right - 55, nCurrentY + 40, szTemp, lstrlen(szTemp));
-
-						if (archive->ap[nPMTIndex]->dGraphBytesTotalCount > 0.0)
-						{
-							int nChannelKBAverage = (int)((archive->ap[nPMTIndex]->dGraphBytesTotal * 8) / archive->ap[nPMTIndex]->dGraphBytesTotalCount);
-							wsprintf(szTemp, "%d Kb", nChannelKBAverage / 1000);
-							TextOut(hDC, rc.right - 55, nCurrentY + 51, szTemp, lstrlen(szTemp));
-							nTotalAverageBitrate += nChannelKBAverage / 1000;
-							nTotalAverageBitrateSamples++;
-						}
-
-						nGraphStart = MAX_HISTORIC_SAMPLES - (rc.right - rectGraph.left - 55 - 5);
-						for (i = nGraphStart; i < MAX_HISTORIC_SAMPLES; i++)
-						{
-							int nOffset;
-							dFactor = (double)nBytesRange / (double)(15);
-							nOffset = (int)((double)archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[i] / dFactor);
-
-							pt[nGraphSamples].x = nGraphSamples + rectGraph.left;
-							pt[nGraphSamples].y = (rectGraph.bottom + 15) - nOffset;
-							nGraphSamples++;
-						}
-						SelectObject(hDC, archive->hYellowPen);
-						Polyline(hDC, pt, nGraphSamples);
-					}
-
-					// Onto the next archiving channel
-					nCurrentY += 68;
-					if (nCurrentY > rc.bottom)
-						break;
-				}
-			}
-
-			// Turn off beep if all OK
-			if (nActiveChannels == nOKChannels)
-				archive->nErrorBeep &= ~ERROR_BEEP_MPEG;
-
-			// Now we know the average bitrate for all active chnnels, we can estimate running time left
-			if (nTotalAverageBitrate && dTotalDriveFreeSpace)
-			{
-				int nRemainingSeconds, nDays, nHours, nMinutes;
-				// dAverageBitrate is the average data in Kbps for all active channels
-				double dAverageBitrate = (double)nTotalAverageBitrate / (double)nTotalAverageBitrateSamples;
-				
-				dAverageBitrate /= 8.0; // convert to KBps
-				dAverageBitrate /= 1024.0; // convert to MBps
-				dTotalDriveFreeSpace *= 1024.0; // convert total space from GB to MB
-				nRemainingSeconds = (int)(dTotalDriveFreeSpace / (dAverageBitrate * (double)nTotalAverageBitrateSamples));
-				nDays = nRemainingSeconds / 86400;
-				nRemainingSeconds -= nDays * 86400;
-				nHours = nRemainingSeconds / 3600;
-				nRemainingSeconds -= nHours * 3600;
-				nMinutes = nRemainingSeconds / 60;
-				nRemainingSeconds -= nMinutes * 60;
-				if (nDays)
-					wsprintf(szTemp, "%dd%02dh%02dm", nDays, nHours, nMinutes);
-				else
-					wsprintf(szTemp, "%dh%02dm", nHours, nMinutes);
-				GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
-				SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-				TextOut(hDC, nEstimatedRemainingTimeX - sizeText.cx - 5, nEstimatedRemainingTimeY, szTemp, lstrlen(szTemp));
-			}
-			
-			// Output the thumbnail at the bottom			
-			EnterCriticalSection(&v->csThumbnails);
-			if (archive->fNeedNewThumbnail)
-			{
-				BOOL fFoundNextThumbnail = FALSE;
-
-				if (ArchiveThumbnailCount() == 0)
-				{
-					nThumbnailWidth = 0;
-					goto ArchivePaint_DoneThumbnails;
-				}
-
-				archive->fNeedNewThumbnail = FALSE;
-				for (nPMTIndex = archive->nCurrentThumbnailDisplay; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-				{
-					int nESIndex;
-					
-					// If we got to the end, start at the begining again
-					if (v->pat.pmt[nPMTIndex].nPMTPID == 0 && v->pat.pmt[nPMTIndex].nProgramNumber == 0)
-					{
-						nPMTIndex = -1;
-						archive->nCurrentThumbnailDisplay = 0;
-						continue;
-					}
-					if (archive->ap[nPMTIndex] == NULL)
-						continue;
-					if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-					{
-						for (nESIndex = 0; nESIndex < MAX_ESLIST_ENTRIES; nESIndex++)
-						{
-							if (v->pat.pmt[nPMTIndex].es[nESIndex].nESPID == 0)
-								break;
-							if (   v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x01 // MPEG-1
-								|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x02 // MPEG-2
-								|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x10 // MPEG-4
-								|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x1b // H.264
-								|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x80 // DCII
-								|| v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0xea // VC1
-								)
-							{
-								if (v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame != NULL)
-								{
-									archive->nCurrentThumbnailDisplay = nPMTIndex;
-									archive->nThumbnailWidth = v->pat.pmt[nPMTIndex].es[nESIndex].nVideoWidth;
-									archive->nThumbnailHeight = v->pat.pmt[nPMTIndex].es[nESIndex].nVideoHeight;
-									archive->pThumbnailRGB = v->pat.pmt[nPMTIndex].es[nESIndex].pRGBVideoFrame;
-									fFoundNextThumbnail = TRUE;
-									break;
-								}
-							}
-						}
-					}
-					if (fFoundNextThumbnail)
-						break;
-				}
-			}
-			{
-				char szChannelName[128] = {0};
-
-				if (archive->ap[archive->nCurrentThumbnailDisplay] != NULL)
-					wsprintf(szChannelName, "%d [%s]", 
-							 v->pat.pmt[archive->nCurrentThumbnailDisplay].nProgramNumber,
-							 archive->ap[archive->nCurrentThumbnailDisplay]->szChannelName);
-
-				_ISDrawRGB(hDC,
-						   archive->pThumbnailRGB,
-						   archive->nThumbnailWidth, archive->nThumbnailHeight,
-						   5, nCurrentY + 5,
-						   archive->nThumbnailWidth, archive->nThumbnailHeight,
-						   NULL);
-				SetBkMode(hDC, TRANSPARENT);
-				SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-				TextOut(hDC, 5, nCurrentY + 5, szChannelName, lstrlen(szChannelName));
-
-				nThumbnailWidth = archive->nThumbnailWidth;
-ArchivePaint_DoneThumbnails:
-				LeaveCriticalSection(&v->csThumbnails);
-			}
-
-			// Now draw the event list
-			{
-				int i;
-
-				EnterCriticalSection(&archive->csEventList);
-				SetTextColor(hDC, RGB(0x00, 0xff, 0x00));
-				SelectObject(hDC, archive->hSmallTextFontBold);
-				for (i = 0; i < MAX_EVENTS && nCurrentY < rc.bottom; i++)
-				{			
-					char szTemp2[32];
-
-					if (archive->eventlist[i].nEventType == 0)
-						break;
-					
-					DrawIconEx(hDC, 
-						       nThumbnailWidth + 10, nCurrentY + 5,
-							   archive->hStatusIcon[archive->eventlist[i].nEventType - 1],
-							   16, 16,
-							   0,
-							   NULL,
-							   DI_NORMAL);
-					if (!archive->fLocalTime)
-					{
-						wsprintf(szTemp2, "%02d:%02d:%02d",
-								 archive->eventlist[i].stEvent.wHour, archive->eventlist[i].stEvent.wMinute, archive->eventlist[i].stEvent.wSecond);
-					}
-					else
-					{
-						SYSTEMTIME stLocal;
-						
-						SystemTimeToTzSpecificLocalTime(NULL, &archive->eventlist[i].stEvent, &stLocal);
-						wsprintf(szTemp2, "%02d:%02d:%02d",
-								 stLocal.wHour, stLocal.wMinute, stLocal.wSecond);
-					}
-					wsprintf(szTemp, "%s %s", 
-						     szTemp2,
-							 archive->eventlist[i].szShort);
-					TextOut(hDC, nThumbnailWidth + 10 + 16 + 2, nCurrentY + 5, szTemp, lstrlen(szTemp));
-					nCurrentY += 16;
-				}
-				LeaveCriticalSection(&archive->csEventList);
-			}
-
-			BitBlt(hRealDC, 0, 25, rc.right, rc.bottom, hDC, 0, 0, SRCCOPY);
-			DeleteObject(memBM);
-			DeleteDC(hDC);
-			EndPaint(hWnd, &ps);
-		}
-		break;
-	case WM_SIZE:
-		InvalidateRect(hWnd, NULL, FALSE);
 		break;
 	}
 
@@ -3017,18 +1329,16 @@ void WriteCCCharacter(int nPMTIndex, int cc_type, BYTE cc_byte)
 	WriteFile(archive->ap[nPMTIndex]->hCaptionOutputFile[archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type]], &new_cc_byte, 1, &dwWritten, NULL);
 }
 
+static BOOL IsCaptionFileOpen(int nPMTIndex, int cc_type)
+{
+	int nFile = archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type];
+
+	return nFile != -1 && archive->ap[nPMTIndex]->hCaptionOutputFile[nFile] != NULL;
+}
+
 void WriteCCData(int nPMTIndex, int cc_valid, int cc_type, BYTE cc_data_1, BYTE cc_data_2)
 {
 	DWORD dwWritten;
-	BYTE bCCBuffer[4];
-	
-	bCCBuffer[0] = cc_valid;
-	bCCBuffer[1] = cc_type;
-	bCCBuffer[2] = cc_data_1;
-	bCCBuffer[3] = cc_data_2;
-	
-	WriteFile(archive->ap[nPMTIndex]->hUserDataOutputFile, bCCBuffer, 4, &dwWritten, NULL);
-	archive->ap[nPMTIndex]->nUserDataBytes += dwWritten;
 
 	if (cc_valid)
 	{
@@ -3042,7 +1352,7 @@ void WriteCCData(int nPMTIndex, int cc_valid, int cc_type, BYTE cc_data_1, BYTE 
 		case TYPE_CHAR_STANDARD:
 			if (cc_type == 1 && archive->ap[nPMTIndex]->fXDSActive)
 				break;
-			if (archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type] != -1)
+			if (IsCaptionFileOpen(nPMTIndex, cc_type))
 			{
 				if (cc_data_1 != 0)
 				{
@@ -3093,7 +1403,7 @@ void WriteCCData(int nPMTIndex, int cc_valid, int cc_type, BYTE cc_data_1, BYTE 
 				case 0xC: // (EDM) Erase displayed memory
 					break;
 				case 0xD: // (CR)  Carriage return
-					if (archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type] != -1)
+					if (IsCaptionFileOpen(nPMTIndex, cc_type))
 					{
 						if (archive->ap[nPMTIndex]->nCaptionOutputPosition[archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type]] > 0)
 						{
@@ -3113,7 +1423,7 @@ void WriteCCData(int nPMTIndex, int cc_valid, int cc_type, BYTE cc_data_1, BYTE 
 		case TYPE_PREAMBLE_ADDRESS:
 			if (cc_type == 1 && archive->ap[nPMTIndex]->fXDSActive)
 				break;
-			if (archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type] != -1)
+			if (IsCaptionFileOpen(nPMTIndex, cc_type))
 			{
 				if (archive->ap[nPMTIndex]->nCaptionOutputPosition[archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[cc_type]] > 0)
 				{
@@ -3150,186 +1460,159 @@ void WriteCCData(int nPMTIndex, int cc_valid, int cc_type, BYTE cc_data_1, BYTE 
 	}
 }
 
-void OutputPendingUserData(int nPMTIndex)
+// The captions that are in the user data of a picture. pUserData has 128 bytes, unused ones are 0
+void WriteUserData(int nPMTIndex, BYTE * pUserData, int nLength)
 {
-	while (archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].fActive == TRUE)
+	int i;
+
+	if (nLength < 6)
+		return;
+	set_buf(BM_ARCHIVE_THREAD, pUserData, 0, FALSE);
+	if (memcmp(pUserData, "GA94\x03", 5) == 0)
 	{
-		DWORD dwWritten;
-		BOOL fAlreadyWritten = FALSE;
+		// ATSC format
+		int cc_count;
 
-		if (archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].nUserDataLength > 5)
+		get_bits(BM_ARCHIVE_THREAD, 32);				// ATSC identifier
+		get_bits(BM_ARCHIVE_THREAD, 8);				// user data type code
+		get_bits(BM_ARCHIVE_THREAD, 3);				// process em data, process cc data, additional data
+		cc_count = get_bits(BM_ARCHIVE_THREAD, 5);
+		get_bits(BM_ARCHIVE_THREAD, 8);				// em data
+		for (i = 0; i < cc_count; i++ )
 		{
-			set_buf(BM_ARCHIVE_THREAD, archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].bUserData, 0, FALSE);
-			{
-				DWORD ATSC_identifier = get_bits(BM_ARCHIVE_THREAD, 32);
-				BYTE user_data_type_code = get_bits(BM_ARCHIVE_THREAD, 8);
-				if (user_data_type_code == 0x03 && ATSC_identifier == 0x47413934)
-				{
-					// ATSC format
-					BOOL process_em_data_flag = get_bits(BM_ARCHIVE_THREAD, 1);
-					BOOL process_cc_data_flag = get_bits(BM_ARCHIVE_THREAD, 1);
-					BOOL additional_data_flag = get_bits(BM_ARCHIVE_THREAD, 1);
-					int cc_count = get_bits(BM_ARCHIVE_THREAD, 5);
-					int em_data = get_bits(BM_ARCHIVE_THREAD, 8);
-					int i;
+			int marker_bits = get_bits(BM_ARCHIVE_THREAD, 5);
+			BOOL cc_valid = get_bits(BM_ARCHIVE_THREAD, 1);
+			int cc_type = get_bits(BM_ARCHIVE_THREAD, 2);
+			BYTE cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
+			BYTE cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
 
-					for (i = 0; i < cc_count; i++ )
-					{
-						int marker_bits = get_bits(BM_ARCHIVE_THREAD, 5);
-						BOOL cc_valid = get_bits(BM_ARCHIVE_THREAD, 1);
-						int cc_type = get_bits(BM_ARCHIVE_THREAD, 2);
-						BYTE cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-						BYTE cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-
-						if (cc_type == 0 || cc_type == 1)
-							WriteCCData(nPMTIndex, cc_valid, cc_type, cc_data_1, cc_data_2);
-					}
-					fAlreadyWritten = TRUE;
-				}
-				else
-				{
-					set_buf(BM_ARCHIVE_THREAD, archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].bUserData, 0, FALSE);
-					if ((get_bits(BM_ARCHIVE_THREAD, 16) & 0xff7f) == 0x0301)
-					{
-						// SCTE 20 format
-						{
-							int cc_count = get_bits(BM_ARCHIVE_THREAD, 5);
-							int i;
-
-							for (i = 0; i < cc_count; i++)
-							{
-								int cc_priority = get_bits(BM_ARCHIVE_THREAD, 2);
-								int field_number = get_bits(BM_ARCHIVE_THREAD, 2);
-								int line_offset = get_bits(BM_ARCHIVE_THREAD, 5);
-								int cc1 = get_bits(BM_ARCHIVE_THREAD, 8);
-								int cc2 = get_bits(BM_ARCHIVE_THREAD, 8);
-								int marker_bit = get_bits(BM_ARCHIVE_THREAD, 1);
-
-								if (line_offset == 11)
-								{
-									WriteCCData(nPMTIndex, 1, (~field_number) & 1, ReverseBits(cc1) & 0x7f, ReverseBits(cc2) & 0x7f);
-								}
-							}
-							fAlreadyWritten = TRUE;
-						}
-					}
-					else
-					{
-						set_buf(BM_ARCHIVE_THREAD, archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].bUserData, 0, FALSE);
-						if (get_bits(BM_ARCHIVE_THREAD, 32) == 0x53415544)
-						{
-							// Sci. Atl. format
-							int reserved_04 = get_bits(BM_ARCHIVE_THREAD, 8);
-							int reserved_e2 = get_bits(BM_ARCHIVE_THREAD, 8);
-							int reserved_b1 = get_bits(BM_ARCHIVE_THREAD, 8);
-							int cc1 = get_bits(BM_ARCHIVE_THREAD, 8);
-							int cc2 = get_bits(BM_ARCHIVE_THREAD, 8);
-
-							WriteCCData(nPMTIndex, 1, 0, cc1 & 0x7f, cc2 & 0x7f);
-						}
-						else
-						{
-							set_buf(BM_ARCHIVE_THREAD, archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].bUserData, 0, FALSE);
-							if (get_bits(BM_ARCHIVE_THREAD, 16) == 0x0502)
-							{
-								// Dish Network format
-								int junk = get_bits(BM_ARCHIVE_THREAD, 5 * 8);		// 5 bytes of junk
-								int type = get_bits(BM_ARCHIVE_THREAD, 8);
-
-								switch(type)
-								{
-								case 0x02:		// 2 byte caption - can be repeated
-									{
-										BYTE junk = get_bits(BM_ARCHIVE_THREAD, 8);
-										BYTE cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										BYTE cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										BYTE repeater = get_bits(BM_ARCHIVE_THREAD, 8);
-										WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-										if (repeater == 0x04 && cc_data_1 < 0x20)
-											WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-									}
-									break;
-								case 0x04:		// 4 byte caption - not repeated
-									{
-										BYTE junk = get_bits(BM_ARCHIVE_THREAD, 8);
-										BYTE cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										BYTE cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-										cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-										WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-									}
-									break;
-								case 0x05:		// type 5 is used by P (Predictive) frames but we've already put
-												// the pictures into display order, so no need to hold data
-									{
-										int i;
-										for (i = 0; i < 6; i++)
-										{
-											BYTE junk = get_bits(BM_ARCHIVE_THREAD, 8);
-										}
-										{
-											BYTE type = get_bits(BM_ARCHIVE_THREAD, 8);
-											BYTE junk2 = get_bits(BM_ARCHIVE_THREAD, 8);
-											BYTE cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-											BYTE cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-											WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-
-											switch(type)
-											{
-											case 0x02:
-												break;
-											case 0x04:
-												cc_data_1 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-												cc_data_2 = get_bits(BM_ARCHIVE_THREAD, 8) & 0x7f;
-												WriteCCData(nPMTIndex, 1, 0, cc_data_1, cc_data_2);
-												break;
-											}
-										}
-									}
-									break;
-								}
-								fAlreadyWritten = TRUE;
-							}
-						}
-					}
-				}
-			}
+			if (cc_type == 0 || cc_type == 1)
+				WriteCCData(nPMTIndex, cc_valid, cc_type, cc_data_1, cc_data_2);
 		}
+	}
+	else if (pUserData[0] == 0x03 && (pUserData[1] & 0x7f) == 0x01)
+	{
+		// SCTE 20 format
+		int cc_count;
 
-		if (!fAlreadyWritten)
+		get_bits(BM_ARCHIVE_THREAD, 16);
+		cc_count = get_bits(BM_ARCHIVE_THREAD, 5);
+		for (i = 0; i < cc_count; i++)
 		{
-			WriteFile(archive->ap[nPMTIndex]->hUserDataOutputFile,
-					  archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].bUserData,
-					  archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].nUserDataLength,
-					  &dwWritten, NULL);
-			archive->ap[nPMTIndex]->nUserDataBytes += dwWritten;
+			int cc_priority = get_bits(BM_ARCHIVE_THREAD, 2);
+			int field_number = get_bits(BM_ARCHIVE_THREAD, 2);
+			int line_offset = get_bits(BM_ARCHIVE_THREAD, 5);
+			int cc1 = get_bits(BM_ARCHIVE_THREAD, 8);
+			int cc2 = get_bits(BM_ARCHIVE_THREAD, 8);
+			int marker_bit = get_bits(BM_ARCHIVE_THREAD, 1);
+
+			if (line_offset == 11)
+				WriteCCData(nPMTIndex, 1, (~field_number) & 1, ReverseBits(cc1) & 0x7f, ReverseBits(cc2) & 0x7f);
 		}
-		archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nGOPOutputPos].fActive = FALSE;
-		archive->ap[nPMTIndex]->nGOPOutputPos++;
+	}
+	else if (memcmp(pUserData, "SAUD", 4) == 0)
+	{
+		// Sci. Atl. format: 3 reserved bytes, 2 characters
+		WriteCCData(nPMTIndex, 1, 0, pUserData[7] & 0x7f, pUserData[8] & 0x7f);
+	}
+	else if (pUserData[0] == 0x05 && pUserData[1] == 0x02)
+	{
+		// Dish Network format: 5 bytes of junk, type
+		BYTE * p = &pUserData[8];
+
+		switch (pUserData[7])
+		{
+		case 0x02:		// 2 byte caption - can be repeated
+			WriteCCData(nPMTIndex, 1, 0, p[1] & 0x7f, p[2] & 0x7f);
+			if (p[3] == 0x04 && (p[1] & 0x7f) < 0x20)
+				WriteCCData(nPMTIndex, 1, 0, p[1] & 0x7f, p[2] & 0x7f);
+			break;
+		case 0x04:		// 4 byte caption - not repeated
+			WriteCCData(nPMTIndex, 1, 0, p[1] & 0x7f, p[2] & 0x7f);
+			WriteCCData(nPMTIndex, 1, 0, p[3] & 0x7f, p[4] & 0x7f);
+			break;
+		case 0x05:		// type 5 is used by P (Predictive) frames but we've already put
+						// the pictures into display order, so no need to hold data
+			p += 6;
+			WriteCCData(nPMTIndex, 1, 0, p[2] & 0x7f, p[3] & 0x7f);
+			if (p[0] == 0x04)
+				WriteCCData(nPMTIndex, 1, 0, p[4] & 0x7f, p[5] & 0x7f);
+			break;
+		}
 	}
 }
 
-void BufferAndWriteUserData(int nPMTIndex, BYTE * pUserData, int nUserDataLength)
+static BOOL IsCaptionUserData(BYTE * pUserData, int nLength)
 {
-	if (archive->ap[nPMTIndex]->nPictureCodingType == 1)
-	{
-		// I-picture so reset the buffer
-		if (archive->ap[nPMTIndex]->fUserDataArmed)
-			OutputPendingUserData(nPMTIndex);
-		memset(&archive->ap[nPMTIndex]->gopbuffer, 0, sizeof(ARCHIVEGOPBUFFER) * MAX_GOP_SIZE);
-		archive->ap[nPMTIndex]->nGOPOutputPos = 0;
-		archive->ap[nPMTIndex]->fUserDataArmed = TRUE;
-	}
-	if (archive->ap[nPMTIndex]->fUserDataArmed)
-	{
-		archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nTemporalRererence].fActive = TRUE;
-		memcpy(&archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nTemporalRererence].bUserData, pUserData, nUserDataLength);
-		archive->ap[nPMTIndex]->gopbuffer[archive->ap[nPMTIndex]->nTemporalRererence].nUserDataLength = nUserDataLength;
-		OutputPendingUserData(nPMTIndex);
-	}
+	return nLength >= 6 && (memcmp(pUserData, "GA94\x03", 5) == 0 || memcmp(pUserData, "SAUD", 4) == 0
+						 || (pUserData[0] == 0x03 && (pUserData[1] & 0x7f) == 0x01)
+						 || (pUserData[0] == 0x05 && pUserData[1] == 0x02));
 }
 
+static void OutputGOPPicture(int nPMTIndex, int nPicture)
+{
+	ARCHIVEGOPBUFFER * pBuffer = &archive->ap[nPMTIndex]->gopbuffer[nPicture];
+	int i;
+
+	for (i = 0; i < pBuffer->nParts; i++)
+		WriteUserData(nPMTIndex, pBuffer->bUserData[i], pBuffer->nLength[i]);
+	pBuffer->nParts = 0;
+}
+
+// What's left when a group of pictures ends: not all pictures have captions
+void Archive_FlushGOP(int nPMTIndex)
+{
+	int i;
+
+	for (i = 0; i < MAX_GOP_SIZE; i++)
+		OutputGOPPicture(nPMTIndex, i);
+	archive->ap[nPMTIndex]->nGOPOutputPos = 0;
+}
+
+static void BufferUserData(int nPMTIndex, BYTE * pUserData, int nLength)
+{
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	BYTE bUserData[128] = {0};
+	int nPicture = ap->nTemporalRererence;
+
+	if (!ap->fUserDataArmed || !IsCaptionUserData(pUserData, nLength))
+		return;
+	nLength = min(nLength, sizeof(bUserData));
+	memcpy(bUserData, pUserData, nLength);
+	if (nPicture < ap->nGOPOutputPos || nPicture >= MAX_GOP_SIZE)
+	{
+		// The second field of the last picture
+		WriteUserData(nPMTIndex, bUserData, nLength);
+		return;
+	}
+	if (ap->gopbuffer[nPicture].nParts < 2)
+	{
+		int nPart = ap->gopbuffer[nPicture].nParts++;
+
+		memcpy(ap->gopbuffer[nPicture].bUserData[nPart], bUserData, sizeof(bUserData));
+		ap->gopbuffer[nPicture].nLength[nPart] = nLength;
+	}
+	while (ap->nGOPOutputPos < MAX_GOP_SIZE && ap->gopbuffer[ap->nGOPOutputPos].nParts)
+		OutputGOPPicture(nPMTIndex, ap->nGOPOutputPos++);
+}
+
+static void NewPicture(int nPMTIndex, int nTemporalReference, int nType)
+{
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+	if (nTemporalReference != ap->nTemporalRererence)		// otherwise it's the second field
+	{
+		ap->nFrameCount++;
+		if (nType == 1)
+		{
+			// I-picture so the group begins again
+			Archive_FlushGOP(nPMTIndex);
+			ap->fUserDataArmed = TRUE;
+		}
+	}
+	ap->nTemporalRererence = nTemporalReference;
+	ap->nPictureCodingType = nType;
+}
 
 void ExtractSubtitleData(int nPMTIndex, BYTE * pPESPacket, int nPESLength)
 {
@@ -3539,53 +1822,45 @@ void ExtractSubtitleData(int nPMTIndex, BYTE * pPESPacket, int nPESLength)
 	}
 }
 
-void ExtractVideoUserData(int nPMTIndex, BYTE * pPESPacket, int nPESLength)
+void ExtractVideoUserData(int nPMTIndex, BYTE * pES, int nLength)
 {
-	int nCurrentPos = 0;
+	int i = 0;
 
-	while (nCurrentPos < nPESLength - 4)
+	while (i < nLength - 5)
 	{
-		if (   pPESPacket[nCurrentPos + 0] == 0x00
-			&& pPESPacket[nCurrentPos + 1] == 0x00
-			&& pPESPacket[nCurrentPos + 2] == 0x01)
+		if (pES[i + 2] > 1)
 		{
-			switch (pPESPacket[nCurrentPos + 3])
-			{
-			case 0xb2:
-				{
-					int nUserDataOffset = 0;
-					BYTE bUserData[1024];
-
-					nCurrentPos += 4;
-					while (nCurrentPos < nPESLength - 4)
-					{
-						if (   pPESPacket[nCurrentPos + 0] == 0x00
-							&& pPESPacket[nCurrentPos + 1] == 0x00
-							&& pPESPacket[nCurrentPos + 2] == 0x01)
-							break;
-						bUserData[nUserDataOffset] = pPESPacket[nCurrentPos];
-						nUserDataOffset++;
-						nCurrentPos++;
-					}
-					if (nUserDataOffset)
-						BufferAndWriteUserData(nPMTIndex, bUserData, nUserDataOffset);
-				}
-				break;
-			case 0x00:	// picture start code
-				{
-					int new_temporal_reference;
-					set_buf(BM_ARCHIVE_THREAD, &pPESPacket[nCurrentPos + 4], 0, FALSE);
-					new_temporal_reference = get_bits(BM_ARCHIVE_THREAD, 10);
-					if (new_temporal_reference < MAX_GOP_SIZE)
-					{
-						archive->ap[nPMTIndex]->nTemporalRererence = new_temporal_reference;
-						archive->ap[nPMTIndex]->nPictureCodingType = get_bits(BM_ARCHIVE_THREAD, 3);
-					}
-				}
-				break;
-			}
+			i += 3;
+			continue;
 		}
-		nCurrentPos++;
+		if (pES[i] != 0 || pES[i + 1] != 0 || pES[i + 2] != 1)
+		{
+			i++;
+			continue;
+		}
+		switch (pES[i + 3])
+		{
+		case 0xb2:
+			{
+				int nStart = i + 4;
+
+				for (i = nStart; i < nLength; i++)
+				{
+					if (i + 2 < nLength && pES[i] == 0 && pES[i + 1] == 0 && pES[i + 2] <= 1)
+						break;
+				}
+				BufferUserData(nPMTIndex, &pES[nStart], i - nStart);
+			}
+			continue;
+		case 0xb3:	// sequence
+		case 0xb8:	// group of pictures: groups can have only one picture
+			archive->ap[nPMTIndex]->nTemporalRererence = -1;
+			break;
+		case 0x00:	// picture start code
+			NewPicture(nPMTIndex, pES[i + 4] << 2 | pES[i + 5] >> 6, (pES[i + 5] >> 3) & 7);
+			break;
+		}
+		i += 4;
 	}
 }
 
@@ -3663,96 +1938,96 @@ void BufferSubtitlePESData(int nPMTIndex, BYTE * pPacket)
 	}
 }
 
+static void ProcessVideoPES(int nPMTIndex)
+{
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+	if (ap->nVideoESFillPtr)
+	{
+		switch (ap->nVideoStreamType)
+		{
+		case 0x01:	// MPEG-1
+		case 0x02:	// MPEG-2
+		case 0x80:	// DCII
+			ExtractVideoUserData(nPMTIndex, ap->bVideoESBuffer, ap->nVideoESFillPtr);
+			break;
+		case 0x1b:	// H.264
+		case 0x24:	// H.265
+			Archive_PictureCaptions(nPMTIndex, ap->bVideoESBuffer, ap->nVideoESFillPtr, ap->nPESPTS, ap->nPESDTS);
+			break;
+		default:
+			ap->nFrameCount++;
+			break;
+		}
+	}
+	ap->nVideoESFillPtr = 0;
+}
+
 void BufferVideoPESData(int nPMTIndex, BYTE * pPacket)
 {
-	int nAdaptation = (pPacket[3] >> 4) & 0x03;
-	BYTE * pWritePtr;
-	int nWriteLen = 0;
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	int nOffset = (pPacket[3] & 0x20) ? 5 + pPacket[4] : 4;
+	BYTE * pData = &pPacket[nOffset];
+	int nLength = 188 - nOffset;
 
-	switch(nAdaptation)
-	{
-	case 0:		// not allowed
-		break;	
-	case 1:		// no adaptation
-		pWritePtr = &pPacket[4];
-		nWriteLen = 184;
-		break;
-	case 2:		// entirely adaptation
-		break;
-	case 3:		// adaptation + payload
-		{
-			int nAdaptationLen = pPacket[4];
-			pWritePtr = &pPacket[5 + nAdaptationLen];
-			nWriteLen = 188 - 5 - nAdaptationLen;
-		}
-		break;
-	}
-
-	if (!nWriteLen)
+	if (!(pPacket[3] & 0x10) || nLength <= 0)
 		return;
-	if (nWriteLen < 0 || nWriteLen > 184)
-		return;
-
-	if ((pPacket[1] & 0x40) == 0x40)		// PES start?
+	if (pPacket[1] & 0x40)		// PES start?
 	{
-		BOOL fRetVal = FALSE;
-
 		// If we have data from the last packet, finish that one
-		if (archive->ap[nPMTIndex]->nVideoESFillPtr)
-		{
-			if (archive->ap[nPMTIndex]->nVideoPESLength == -1)
-				archive->ap[nPMTIndex]->nVideoPESLength = archive->ap[nPMTIndex]->nVideoESFillPtr;
-			ExtractVideoUserData(nPMTIndex, archive->ap[nPMTIndex]->bVideoESBuffer, archive->ap[nPMTIndex]->nVideoPESLength);
-		}
+		ProcessVideoPES(nPMTIndex);
 
-		// Now start a new packet
-		archive->ap[nPMTIndex]->nVideoPESLength = pWritePtr[4] << 8 | pWritePtr[5];
-		if (nWriteLen - 14 > 0)
-		{
-			if (archive->ap[nPMTIndex]->nVideoESFillPtr + nWriteLen - 14 < ES_BUFFER_SIZE)
-			{
-				memcpy(archive->ap[nPMTIndex]->bVideoESBuffer, pWritePtr + 14, nWriteLen - 14);
-				archive->ap[nPMTIndex]->nVideoESFillPtr = nWriteLen - 14;
-			}
-		}
-
-		if (archive->ap[nPMTIndex]->nVideoPESLength != 0)
-			archive->ap[nPMTIndex]->nVideoPESLength -= 8; // minus header
-		else
-			archive->ap[nPMTIndex]->nVideoPESLength = -1;
+		ap->fVideoPESActive = nLength >= 9 && pData[0] == 0 && pData[1] == 0 && pData[2] == 1;
+		if (!ap->fVideoPESActive)
+			return;
+		ap->nPESPTS = ap->nPESDTS = -1;
+		if ((pData[7] & 0x80) && nLength >= 14)
+			ap->nPESPTS = ap->nPESDTS = ReadPESTimestamp(&pData[9]);
+		if ((pData[7] & 0xc0) == 0xc0 && nLength >= 19)
+			ap->nPESDTS = ReadPESTimestamp(&pData[14]);
+		ap->nVideoSkip = 9 + pData[8];
 	}
-	else			// continuation of prior packet
+	if (!ap->fVideoPESActive)
+		return;
+	if (ap->nVideoSkip)
 	{
-		if (archive->ap[nPMTIndex]->nVideoPESLength)
-		{
-			if (nWriteLen > 0)
-			{
-				if (archive->ap[nPMTIndex]->nVideoESFillPtr + nWriteLen < ES_BUFFER_SIZE)
-				{
-					memcpy(archive->ap[nPMTIndex]->bVideoESBuffer + archive->ap[nPMTIndex]->nVideoESFillPtr, pWritePtr, nWriteLen);
-					archive->ap[nPMTIndex]->nVideoESFillPtr += nWriteLen;
-				}
-			}
-		}
+		int nSkip = min(ap->nVideoSkip, nLength);
+
+		ap->nVideoSkip -= nSkip;
+		pData += nSkip;
+		nLength -= nSkip;
+	}
+	if (ap->nVideoESFillPtr + nLength <= ES_BUFFER_SIZE)
+	{
+		memcpy(&ap->bVideoESBuffer[ap->nVideoESFillPtr], pData, nLength);
+		ap->nVideoESFillPtr += nLength;
 	}
 }
 
-int ReadFromArchivePipe(BYTE * pBuffer, int nLength)
+// The PAT and the next packet of the PMT, or the whole PMT for the beginning of a file
+void WriteArchivePATandPMT(int nPMTIndex, BOOL fWholePMT)
 {
-	int nRequestedLength = nLength;
-	DWORD dwRead;
+	PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+	int nPackets = fWholePMT ? ap->nPMTPackets : 1;
 
-	while (nLength)
+	WriteArchiveBlockBuffer(nPMTIndex, ap->pat, 188);
+	ap->pat[3] = (ap->pat[3] & 0xf0) | ((ap->pat[3] + 1) & 0x0f);
+	if (!v->pat.pmt[nPMTIndex].fCompleted || ap->nPMTPackets <= 0)
+		return;
+	if (fWholePMT)
+		ap->nPMTPacketOutputCounter = 0;
+	while (nPackets-- > 0)
 	{
-		ReadFile(v->hArchiveReadPipe, pBuffer, nLength, &dwRead, NULL);
-		if (dwRead == 0)
-			return 0;
-		pBuffer += dwRead;
-		nLength -= dwRead;
-	}
+		BYTE * pPacket = &ap->pmt[188 * ap->nPMTPacketOutputCounter];
 
-	return nRequestedLength;
+		pPacket[3] = (pPacket[3] & 0xf0) | ap->nPMTOutputContinuityCounter;
+		ap->nPMTOutputContinuityCounter = (ap->nPMTOutputContinuityCounter + 1) & 0x0f;
+		WriteArchiveBlockBuffer(nPMTIndex, pPacket, 188);
+		ap->nPMTPacketOutputCounter = (ap->nPMTPacketOutputCounter + 1) % ap->nPMTPackets;
+	}
 }
+
+#define MAX_SCRAMBLED_IN_A_ROW 128
 
 void ArchivePIDData(BYTE * pPacket, int nPID)
 {
@@ -3766,995 +2041,516 @@ void ArchivePIDData(BYTE * pPacket, int nPID)
 	{
 		// Received a PAT so output the appropriate PAT for each
 		// recording stream plus a PMT too
-		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-		{
-			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-				break;
-			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-			{
-				if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-				{
-					WriteArchiveBlockBuffer(nPMTIndex, archive->ap[nPMTIndex]->pat, 188);
-					archive->ap[nPMTIndex]->pat[3] = archive->ap[nPMTIndex]->pat[3] & 0xf0
-						                           | ((archive->ap[nPMTIndex]->pat[3] & 0x0f) + 1) & 0x0f;
+		FOR_EACH_RECORDED(nPMTIndex)
+			WriteArchivePATandPMT(nPMTIndex, FALSE);
+		return;
+	}
 
-					if (v->pat.pmt[nPMTIndex].fCompleted)
-					{
-						archive->ap[nPMTIndex]->pmt[(188 * archive->ap[nPMTIndex]->nPMTPacketOutputCounter) + 3] = 
-							archive->ap[nPMTIndex]->pmt[(188 * archive->ap[nPMTIndex]->nPMTPacketOutputCounter) + 3] & 0xf0 |
-							archive->ap[nPMTIndex]->nPMTOutputContinuityCounter;
-						archive->ap[nPMTIndex]->nPMTOutputContinuityCounter++;
-						archive->ap[nPMTIndex]->nPMTOutputContinuityCounter &= 0x0f;
-						WriteArchiveBlockBuffer(nPMTIndex, &archive->ap[nPMTIndex]->pmt[188 * archive->ap[nPMTIndex]->nPMTPacketOutputCounter], 188);
-						archive->ap[nPMTIndex]->nPMTPacketOutputCounter++;
-						if (archive->ap[nPMTIndex]->nPMTPacketOutputCounter == archive->ap[nPMTIndex]->nPMTPackets)
-							archive->ap[nPMTIndex]->nPMTPacketOutputCounter = 0;
-					}
-				}
-			}
+	for (i = 0; i < MAX_ARCHIVE_PID_STREAMS && archive->nArchivePIDs[nPID][i] != 0; i++)
+	{
+		PARCHIVEPROGRAM ap;
+
+		nPMTIndex = archive->nArchivePIDs[nPID][i] - 1;
+		ap = archive->ap[nPMTIndex];
+		if (ap->fSwitchPending && Archive_IsStartPacket(nPMTIndex, pPacket, nPID))
+			Archive_SwitchPending(nPMTIndex);
+		InterlockedExchangeAdd(&ap->nGraphBytes, 188);
+		if (ap->hOutputFile != INVALID_HANDLE_VALUE)
+		{
+			WriteArchiveBlockBuffer(nPMTIndex, pPacket, 188);
+			ap->dCurrentFileWritten += 188.0;
+			ap->dAllBytesWritten += 188.0;
 		}
-	}
-	else
-	{
-		for (i = 0; i < MAX_ARCHIVE_PID_STREAMS; i++)
+		if ((pPacket[3] & 0xc0) != 0)
 		{
-			if (archive->nArchivePIDs[nPID][i] == 0)
-				return;
-			nPMTIndex = archive->nArchivePIDs[nPID][i] - 1;
-			if (nPMTIndex < 0)
-				continue;
-
-			if (archive->ap[nPMTIndex]->fEnabled && archive->ap[nPMTIndex]->hOutputFile != INVALID_HANDLE_VALUE)
-			{
-				WriteArchiveBlockBuffer(nPMTIndex, pPacket, 188);
-				archive->ap[nPMTIndex]->dCurrentFileWritten += 188.0;
-				archive->ap[nPMTIndex]->dAllBytesWritten += 188.0;
-				archive->ap[nPMTIndex]->nGraphBytes += 188;
-				if ((pPacket[3] & 0xc0) != 0)
-				{
-					archive->ap[nPMTIndex]->nStatus |= STATUS_SCRAMBLED;
-					continue;
-				}
-				archive->ap[nPMTIndex]->nStatus &= ~STATUS_SCRAMBLED;
-
-				// Build PES packets for the video stream to get the user data
-				if (archive->ap[nPMTIndex]->nVideoPID != 0x1fff)
-				{
-					if (archive->ap[nPMTIndex]->nVideoPID == nPID)
-						BufferVideoPESData(nPMTIndex, pPacket);
-				}
-				// Build PES packets for the DVB subtitle stream
-				if (archive->ap[nPMTIndex]->nSubtitlePID != 0x1fff)
-				{
-					if (archive->ap[nPMTIndex]->nSubtitlePID == nPID)
-						BufferSubtitlePESData(nPMTIndex, pPacket);
-				}
-			}
-		}
-	}
-}
-
-void WriteXMLFile(int nPMTIndex)
-{
-	HANDLE hXMLFile;
-	char * szExtensionPtr;
-	char szXMLName[MAX_PATH];
-
-	lstrcpy(szXMLName, archive->ap[nPMTIndex]->szOutputFileName);
-	szExtensionPtr = GetExtensionPtr(szXMLName);
-	lstrcpy(szExtensionPtr, ".xml");
-	
-	hXMLFile = CreateFile(szXMLName, GENERIC_WRITE, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES) NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-	if (hXMLFile != INVALID_HANDLE_VALUE)
-	{
-		DWORD dwWritten;
-		int nThumbnailIndex;
-		int nSyncLosses = 0;
-		int nCCErrorCount = 0;
-		int nTEICount = 0;
-		char szTemp[1024];
-
-		lstrcpy(szTemp, "<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>\r\n");
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		lstrcpy(szTemp, "<EVENT>\r\n");
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		wsprintf(szTemp, "<CHANNEL>%s</CHANNEL>\r\n", archive->ap[nPMTIndex]->szChannelName);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<SCHEDULED-START-DATE>%04d/%02d/%02d</SCHEDULED-START-DATE>\r\n", 
-			     archive->ap[nPMTIndex]->stCurrentStart.wYear,
-				 archive->ap[nPMTIndex]->stCurrentStart.wMonth,
-				 archive->ap[nPMTIndex]->stCurrentStart.wDay);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<SCHEDULED-START-TIME>%02d:%02d:%02d</SCHEDULED-START-TIME>\r\n",
-				 archive->ap[nPMTIndex]->stCurrentStart.wHour,
-				 archive->ap[nPMTIndex]->stCurrentStart.wMinute,
-				 archive->ap[nPMTIndex]->stCurrentStart.wSecond);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<ACTUAL-START-DATE>%04d/%02d/%02d</ACTUAL-START-DATE>\r\n", 
-			     archive->ap[nPMTIndex]->stActualStart.wYear,
-				 archive->ap[nPMTIndex]->stActualStart.wMonth,
-				 archive->ap[nPMTIndex]->stActualStart.wDay);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<ACTUAL-START-TIME>%02d:%02d:%02d</ACTUAL-START-TIME>\r\n",
-				 archive->ap[nPMTIndex]->stActualStart.wHour,
-				 archive->ap[nPMTIndex]->stActualStart.wMinute,
-				 archive->ap[nPMTIndex]->stActualStart.wSecond);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		wsprintf(szTemp, "<DURATION>%02d:%02d:%02d</DURATION>\r\n",
-				 archive->ap[nPMTIndex]->stCurrentDuration.wHour,
-				 archive->ap[nPMTIndex]->stCurrentDuration.wMinute,
-				 archive->ap[nPMTIndex]->stCurrentDuration.wSecond);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<PROGRAM>%s</PROGRAM>\r\n", archive->ap[nPMTIndex]->szCurrentProgram);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<DESCRIPTION>%s</DESCRIPTION>\r\n", archive->ap[nPMTIndex]->szCurrentDescription);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		wsprintf(szTemp, "<RATING>%s</RATING>\r\n", archive->ap[nPMTIndex]->szCurrentRating);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		if (v->nSyncLossCount > archive->ap[nPMTIndex]->nSyncLossCount)
-			nSyncLosses = v->nSyncLossCount - archive->ap[nPMTIndex]->nSyncLossCount;
-		wsprintf(szTemp, "<SYNC-LOSSES>%d</SYNC-LOSSES>\r\n", nSyncLosses);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		if (GetProgramCCorTEICount(nPMTIndex, TRUE) > archive->ap[nPMTIndex]->nContinuityErrorCount)
-			nCCErrorCount = GetProgramCCorTEICount(nPMTIndex, TRUE) - archive->ap[nPMTIndex]->nContinuityErrorCount;
-		wsprintf(szTemp, "<ES-CC-ERRORS>%d</ES-CC-ERRORS>\r\n", nCCErrorCount);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-		if (GetProgramCCorTEICount(nPMTIndex, FALSE) > archive->ap[nPMTIndex]->nTEIErrorCount)
-			nTEICount = GetProgramCCorTEICount(nPMTIndex, FALSE) - archive->ap[nPMTIndex]->nTEIErrorCount;
-		wsprintf(szTemp, "<ES-TEI-ERRORS>%d</ES-TEI-ERRORS>\r\n", nTEICount);
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		lstrcpy(szTemp, "<THUMBNAILS>\r\n");
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		EnterCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-		for (nThumbnailIndex = 0; nThumbnailIndex < MAX_THUMBNAILS; nThumbnailIndex++)
-		{
-			if (archive->ap[nPMTIndex]->tl[nThumbnailIndex]->fActive == FALSE)
-				break;
-
-			wsprintf(szTemp, "<THUMBNAIL%d>\r\n", nThumbnailIndex + 1);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-			wsprintf(szTemp, "<FILENAME>%s</FILENAME>\r\n", archive->ap[nPMTIndex]->tl[nThumbnailIndex]->szFilename);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			wsprintf(szTemp, "<TIME>%02d:%02d:%02d</TIME>\r\n",
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wHour,
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wMinute,
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wSecond);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			wsprintf(szTemp, "<DATE>%04d/%02d/%02d</DATE>\r\n", 
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wYear,
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wMonth,
-					 archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st.wDay);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			wsprintf(szTemp, "<MPEG-OFFSET-H>%u</MPEG-OFFSET-H>\r\n",  archive->ap[nPMTIndex]->tl[nThumbnailIndex]->lnByteOffset.HighPart);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			wsprintf(szTemp, "<MPEG-OFFSET-L>%u	</MPEG-OFFSET-L>\r\n",  archive->ap[nPMTIndex]->tl[nThumbnailIndex]->lnByteOffset.LowPart);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			
-			wsprintf(szTemp, "</THUMBNAIL%d>\r\n", nThumbnailIndex + 1);
-			WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-			
-			archive->ap[nPMTIndex]->tl[nThumbnailIndex]->fActive = FALSE;
-		}
-		LeaveCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-		lstrcpy(szTemp, "</THUMBNAILS>\r\n");
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		lstrcpy(szTemp, "</EVENT>\r\n");
-		WriteFile(hXMLFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
-
-		CloseHandle(hXMLFile);
-	}
-	else
-	{
-		char szTemp[128 + MAX_PATH];
-		wsprintf(szTemp, "TSReader: Archive.c: Unable to open XML file %s\n", szXMLName);
-		OutputDebugString(szTemp);
-	}
-}
-
-void RestartArchiveChannel(int nPMTIndex)
-{
-	int nSyncLosses = 0;
-	int nCCErrorCount = 0;
-	int nTEICount = 0;
-	char szTemp[1024];
-	char szChannelName[256];
-
-	CloseUserDataAndCaptionFiles(nPMTIndex);
-	FlushBufferData(nPMTIndex);
-	WriteXMLFile(nPMTIndex);
-
-	if (v->nSyncLossCount > archive->ap[nPMTIndex]->nSyncLossCount)
-		nSyncLosses = v->nSyncLossCount - archive->ap[nPMTIndex]->nSyncLossCount;
-	if (GetProgramCCorTEICount(nPMTIndex, TRUE) > archive->ap[nPMTIndex]->nContinuityErrorCount)
-		nCCErrorCount = GetProgramCCorTEICount(nPMTIndex, TRUE) - archive->ap[nPMTIndex]->nContinuityErrorCount;
-	if (GetProgramCCorTEICount(nPMTIndex, FALSE) > archive->ap[nPMTIndex]->nTEIErrorCount)
-		nTEICount = GetProgramCCorTEICount(nPMTIndex, FALSE) - archive->ap[nPMTIndex]->nTEIErrorCount;
-
-	lstrcpy(szChannelName, archive->ap[nPMTIndex]->szChannelName);
-	if (lstrlen(szChannelName) == 0)
-		wsprintf(szChannelName, "%05d", v->pat.pmt[nPMTIndex].nProgramNumber);	
-	wsprintf(szTemp, "Stop: %s - cc:%d,tei:%d,sync:%d %s",
-		     szChannelName, 
-			 nCCErrorCount, nTEICount, nSyncLosses,
-			 archive->ap[nPMTIndex]->szCurrentProgram);
-	ArchiveEventListWrite(EVENT_ICON_INFORMATION, szTemp, "");
-	
-	archive->ap[nPMTIndex]->hPriorOutputFile = archive->ap[nPMTIndex]->hOutputFile;
-	archive->ap[nPMTIndex]->nSyncLossCount = v->nSyncLossCount;
-	archive->ap[nPMTIndex]->nContinuityErrorCount = GetProgramCCorTEICount(nPMTIndex, TRUE);
-	archive->ap[nPMTIndex]->nTEIErrorCount = GetProgramCCorTEICount(nPMTIndex, FALSE);
-}
-
-BOOL EPGDataWithin15SecondsPresent(int nPMTIndex)
-{
-	BOOL fRetVal = FALSE;
-	int nServiceID = v->pat.pmt[nPMTIndex].nProgramNumber;
-	PEITEVENT pCurrent;
-	SYSTEMTIME stSystemTime;
-
-	EnterCriticalSection(&v->csEIT);
-	pCurrent = v->pEvents[nServiceID];
-	if (pCurrent != NULL)
-	{
-		DWORD64 lnProgramStart, lnNow;
-		DWORD64 lnDifference;
-		DWORD64 lnMultiplier = 10000000;
-
-		GetSystemTime(&stSystemTime);
-		SystemTimeToFileTime(&stSystemTime, (FILETIME *)&lnNow);
-		do
-		{
-			SystemTimeToFileTime(&pCurrent->stStartTime, (FILETIME *)&lnProgramStart);
-			lnDifference = (lnProgramStart - lnNow) / lnMultiplier;
-			{
-				char szTemp[256];
-				wsprintf(szTemp, "TSReader: %02d:%02d:%02d %02d:%02d:%02d %d %s\n",
-					pCurrent->stStartTime.wHour, pCurrent->stStartTime.wMinute, pCurrent->stStartTime.wSecond,
-					stSystemTime.wHour, stSystemTime.wMinute, stSystemTime.wSecond,
-					(int)lnDifference,
-					pCurrent->szEventName);
-				OutputDebugString(szTemp);
-			}
-			
-			if (lnDifference >= 0 && lnDifference <= 15)
-			{
-				fRetVal = TRUE;
-				break;
-			}
-			pCurrent = (PEITEVENT)pCurrent->dwNextEvent;
-		} while (pCurrent != NULL);
-	}
-	LeaveCriticalSection(&v->csEIT);
-	return fRetVal;
-}
-
-void CheckEPG()
-{
-	SYSTEMTIME stNow;
-	__int64 ftNow, ftTimeCheck;
-
-
-	GetSystemTime(&stNow);
-	stNow.wMilliseconds = 0;
-	SystemTimeToFileTime(&stNow, (FILETIME *)&ftNow);
-	SystemTimeToFileTime(&archive->stTimeCheck, (FILETIME *)&ftTimeCheck);
-	if (ftNow > ftTimeCheck || archive->fForceNew)
-	{
-		int nPMTIndex;
-		
-		memcpy(&archive->stTimeCheck, &stNow, sizeof(SYSTEMTIME));
-
-		for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-		{
-			if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-				break;
-			if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-			{
-				if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-				{
-ReCheckEPG:
-					switch(archive->ap[nPMTIndex]->nEPGType)
-					{
-					case EPG_TYPE_30_MIN:
-						if (archive->ap[nPMTIndex]->fPreviouslyLocalEPG == TRUE)
-						{
-							// See if there's EPG data for the channel now
-							if (LocateCurrentProgram(nPMTIndex, NULL, NULL, NULL, NULL, FALSE) == TRUE)
-							{
-								archive->ap[nPMTIndex]->fPreviouslyLocalEPG = FALSE;
-								archive->ap[nPMTIndex]->nEPGType = EPG_TYPE_LOCAL_EPG;
-								archive->fForceNew = TRUE;
-								goto ReCheckEPG;
-							}
-						}
-						else if (archive->ap[nPMTIndex]->fPreviouslyRemoteEPG == TRUE)
-						{
-							if (!--archive->ap[nPMTIndex]->nRemoteEPGReconnectCounter)
-							{
-								if (OpenRemoteEPGConnection(nPMTIndex) == TRUE)
-								{
-									int nTimeout = 1000;
-
-									// Wait for the event name to arrive on the socket
-									do
-									{
-										if (archive->ap[nPMTIndex]->fNewRemoteProgramDetected)
-											break;
-										Sleep(10);
-									} while (nTimeout-- > 0);
-									archive->ap[nPMTIndex]->fPreviouslyRemoteEPG = FALSE;
-									archive->ap[nPMTIndex]->nEPGType = EPG_TYPE_REMOTE_EPG;
-									goto ReCheckEPG;
-								}
-								else
-								{
-									// Still can't connect - retry again in a minute
-									archive->ap[nPMTIndex]->nRemoteEPGReconnectCounter = 60;
-								}
-							}
-						}
-
-						if (    stNow.wSecond == 0
-							&& (stNow.wMinute == 0 || stNow.wMinute == 30)
-							|| archive->fForceNew)
-						{
-							RestartArchiveChannel(nPMTIndex);
-							archive->ap[nPMTIndex]->szCurrentProgram[0] = '\0';
-							archive->ap[nPMTIndex]->szCurrentDescription[0] = '\0';
-							GetSystemTime(&archive->ap[nPMTIndex]->stCurrentStart);
-							memset(&archive->ap[nPMTIndex]->stCurrentDuration, 0, sizeof(archive->ap[nPMTIndex]->stCurrentDuration));							
-							archive->ap[nPMTIndex]->stCurrentDuration.wMinute = 30;
-							OpenCurrentArchiveFile(nPMTIndex);
-						}
-						break;
-					case EPG_TYPE_LOCAL_EPG:
-						{
-							SYSTEMTIME stStart, stDuration;
-							char szCurrentProgram[1024];
-							char szCurrentDescription[4096];
-							char szCurrentRating[64];
-
-							if (LocateCurrentProgram(nPMTIndex, szCurrentProgram, szCurrentDescription, &stStart, &stDuration, FALSE) == TRUE)
-							{
-								if (lstrlen(szCurrentProgram) == 0)
-									break;		// ignore null length programs
-								RemoveATSCRatingFromProgram(szCurrentProgram, szCurrentRating);							
-								if (memcmp(&archive->ap[nPMTIndex]->stCurrentStart, &stStart, sizeof(SYSTEMTIME)) != 0
-									|| archive->fForceNew)
-								{
-									RestartArchiveChannel(nPMTIndex);
-									lstrcpy(archive->ap[nPMTIndex]->szCurrentProgram, szCurrentProgram);
-									lstrcpy(archive->ap[nPMTIndex]->szCurrentDescription, szCurrentDescription);
-									memcpy(&archive->ap[nPMTIndex]->stCurrentStart, &stStart, sizeof(SYSTEMTIME));
-									memcpy(&archive->ap[nPMTIndex]->stCurrentDuration, &stDuration, sizeof(SYSTEMTIME));
-									lstrcpy(archive->ap[nPMTIndex]->szCurrentRating, szCurrentRating);
-									OpenCurrentArchiveFile(nPMTIndex);
-								}
-							}
-							else
-							{
-								// No EPG data for this channel - there was before
-								// but there isn't now. Switch to 30 minute mode and
-								// flag to see if we can switch back when the EPG returns
-								// First check to see if there's an event starting within 15 seconds
-								// if so, we'll wait until it starts
-								if (EPGDataWithin15SecondsPresent(nPMTIndex) == TRUE)
-									break;
-								archive->ap[nPMTIndex]->nEPGType = EPG_TYPE_30_MIN;
-								archive->ap[nPMTIndex]->fPreviouslyLocalEPG = TRUE;
-								archive->fForceNew = TRUE;
-								goto ReCheckEPG;
-							}
-						}
-						break;
-					case EPG_TYPE_REMOTE_EPG:
-						{
-							if (archive->ap[nPMTIndex]->fNewRemoteProgramDetected || archive->fForceNew)
-							{
-								RestartArchiveChannel(nPMTIndex);
-								if (archive->ap[nPMTIndex]->fNewRemoteProgramDetected)
-								{
-									SetupNewRemoteEPGProgramDetails(nPMTIndex);
-									archive->ap[nPMTIndex]->fNewRemoteProgramDetected = FALSE;
-								}
-								OpenCurrentArchiveFile(nPMTIndex);
-							}
-							else if (!archive->ap[nPMTIndex]->fRemoteEPGThreadRunning)
-							{
-								// There is an issue with the socket - switch to 30 minute mode
-								// We check every 60 seconds to see if we can reconnect
-								archive->ap[nPMTIndex]->nEPGType = EPG_TYPE_30_MIN;
-								archive->ap[nPMTIndex]->fPreviouslyRemoteEPG = TRUE;
-								archive->ap[nPMTIndex]->nRemoteEPGReconnectCounter = 61;
-								archive->fForceNew = TRUE;
-								goto ReCheckEPG;
-							}
-						}
-						break;
-					}
-				}
-			}
-		}
-		if (archive->fForceNew)
-			archive->fForceNew = FALSE;
-	}
-}
-
-void CheckOutstandingFileCloses()
-{
-	int nPMTIndex;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-			{
-				if (archive->ap[nPMTIndex]->hPriorOutputFile != NULL)
-				{
-					int nAsyncBufferIndex;
-
-					for (nAsyncBufferIndex = 0; nAsyncBufferIndex < MAX_ASYNC_IO; nAsyncBufferIndex++)
-					{
-						if (archive->ap[nPMTIndex]->hAsyncOutputFile[nAsyncBufferIndex] == archive->ap[nPMTIndex]->hPriorOutputFile)
-						{
-							// still outstanding I/Os for this file
-							continue;
-						}
-					}
-					CloseHandle(archive->ap[nPMTIndex]->hPriorOutputFile);
-					archive->ap[nPMTIndex]->hPriorOutputFile = NULL;
-					{
-						char szTemp[128];
-						wsprintf(szTemp, "TSReader: Closed prior file on channel %d\n", v->pat.pmt[nPMTIndex].nProgramNumber);
-						OutputDebugString(szTemp);
-					}
-				}
-			}
-		}
-	}
-}
-
-void AllocateOrDeAllocateThumbnailBuffers(BOOL fAllocate)
-{
-	int nPMTIndex;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
-		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-			{
-				int i;
-
-				for (i = MAX_THUMBNAILS - 1; i >= 0 ; i--)
-				{
-					if (fAllocate)
-					{
-						archive->ap[nPMTIndex]->tl[i] = LocalAlloc(LPTR, sizeof(THUMBNAILLIST));
-						if (archive->ap[nPMTIndex]->tl[i] == NULL)
-						{
-							OutputDebugString("TSReader: Archive - can't allocate thumbnail buffer\n");
-						}
-					}
-					else
-					{
-						LocalFree(archive->ap[nPMTIndex]->tl[i]);
-						archive->ap[nPMTIndex]->tl[i] = NULL;
-					}
-				}
-			}
-		}
-	}
-}
-
-void UpdateGraphData()
-{
-	int nPMTIndex;
-
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		int i;
-
-		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
+			ap->nScrambledPackets++;
+			if (++ap->nScrambledInARow > MAX_SCRAMBLED_IN_A_ROW)
+				SET_STATUS(ap, STATUS_SCRAMBLED);
 			continue;
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (archive->ap[nPMTIndex]->fEnabled)
-		{
-			archive->ap[nPMTIndex]->nLastSampleGraphBytes = archive->ap[nPMTIndex]->nGraphBytes * 4;
-			if (archive->ap[nPMTIndex]->nLastSampleGraphBytes == 0)
-			{
-				archive->ap[nPMTIndex]->nNoDataCounter++;
-				if (archive->ap[nPMTIndex]->nNoDataCounter > 4)
-					archive->ap[nPMTIndex]->nStatus |= STATUS_NO_DATA;
-			}
-			else
-			{
-				archive->ap[nPMTIndex]->nNoDataCounter = 0;
-				archive->ap[nPMTIndex]->nStatus &= ~STATUS_NO_DATA;
-			}
-			archive->ap[nPMTIndex]->nGraphBytes = 0;
-			archive->ap[nPMTIndex]->dGraphBytesTotal += archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-			archive->ap[nPMTIndex]->dGraphBytesTotalCount += 1.0;
-
-			if (archive->ap[nPMTIndex]->nLastSampleGraphBytes > archive->ap[nPMTIndex]->nGraphBytesMax)
-				archive->ap[nPMTIndex]->nGraphBytesMax = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-			if (archive->ap[nPMTIndex]->nLastSampleGraphBytes && archive->ap[nPMTIndex]->nLastSampleGraphBytes < archive->ap[nPMTIndex]->nGraphBytesMin)
-				archive->ap[nPMTIndex]->nGraphBytesMin = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
-
-			for (i = 0; i < MAX_HISTORIC_SAMPLES - 1; i++)
-				archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[i] = archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[i + 1];
-			archive->ap[nPMTIndex]->nHistoricLastSampleGraphBytes[MAX_HISTORIC_SAMPLES - 1] = archive->ap[nPMTIndex]->nLastSampleGraphBytes;
 		}
+		ap->nScrambledInARow = 0;
+		if (ap->nStatus & STATUS_SCRAMBLED)
+			CLEAR_STATUS(ap, STATUS_SCRAMBLED);
+		if (ap->hOutputFile == INVALID_HANDLE_VALUE)
+			continue;
+
+		if (ap->nAudio)
+			Archive_AudioPacket(nPMTIndex, pPacket, nPID);
+		// Build PES packets for the video stream to get the user data
+		if (ap->nVideoPID == nPID && !archive->fNoCaptions)
+			BufferVideoPESData(nPMTIndex, pPacket);
+		// Build PES packets for the DVB subtitle stream
+		if (ap->nSubtitlePID == nPID)
+			BufferSubtitlePESData(nPMTIndex, pPacket);
+	}
+}
+
+// ---- Threads ----
+
+static void UpdateGraphData(DWORD dwMilliseconds)
+{
+	int nPMTIndex;
+
+	FOR_EACH_RECORDED(nPMTIndex)
+	{
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+		int nBytes = MulDiv(InterlockedExchange(&ap->nGraphBytes, 0), 1000, dwMilliseconds);
+
+		if (nBytes == 0)
+		{
+			if (++ap->nNoDataCounter > 4)
+				SET_STATUS(ap, STATUS_NO_DATA);
+		}
+		else
+		{
+			ap->nNoDataCounter = 0;
+			if (ap->nStatus & STATUS_NO_DATA)
+				CLEAR_STATUS(ap, STATUS_NO_DATA);
+		}
+		ap->dGraphBytesTotal += nBytes;
+		ap->dGraphBytesTotalCount += 1.0;
+		ap->nLastSampleGraphBytes = nBytes;
+		ap->nGraphBytesMax = max(ap->nGraphBytesMax, nBytes);
+		if (nBytes)
+			ap->nGraphBytesMin = min(ap->nGraphBytesMin, nBytes);
+
+		memmove(&ap->nHistoricLastSampleGraphBytes[0], &ap->nHistoricLastSampleGraphBytes[1], sizeof(int) * (MAX_HISTORIC_SAMPLES - 1));
+		ap->nHistoricLastSampleGraphBytes[MAX_HISTORIC_SAMPLES - 1] = nBytes;
 	}
 }
 
 DWORD WINAPI ArchiveGraphThread(LPVOID lpv)
 {
 	DWORD dwTickCount = GetTickCount();
+
 	while (!archive->fTerminateGraphThread)
 	{
-		if (GetTickCount() > dwTickCount + 250)
+		DWORD dwElapsed = GetTickCount() - dwTickCount;
+
+		if (dwElapsed >= 250)
 		{
-			dwTickCount = GetTickCount();
-			UpdateGraphData();
+			dwTickCount += dwElapsed;
+			UpdateGraphData(dwElapsed);
 		}
 		Sleep(10);	
 	}
+	InterlockedDecrement(&archive->lThreads);
 	return 0;
 }
+
+#define ARCHIVE_READ_PACKETS 512
 
 DWORD WINAPI ArchiveThread(LPVOID lpv)
 {
 	int nPMTIndex;
-	HANDLE hThread;
-	DWORD dwThreadID;
-	BYTE tspacket[188];
-
-	archive->fTerminateGraphThread = FALSE;
-	hThread = CreateThread(NULL, 0, ArchiveGraphThread, (LPVOID)0, 0, &dwThreadID);
-	CloseHandle(hThread);
+	BYTE * pPackets = LocalAlloc(LMEM_FIXED, ARCHIVE_READ_PACKETS * 188);
 
 	BuildArchivePIDList();
 	GenerateArchivePATs();
+	if (archive->fFilterPIDs)
+		Archive_FilterPIDs(FALSE);
+	SaveArchiveSetting("DirtyShutdown", TRUE);
 	GenerateInitialArchiveFiles();
-	AllocateOrDeAllocateThumbnailBuffers(TRUE);
+	Archive_StartThread(ArchiveGraphThread, NULL);
+	archive->fReadyForData = TRUE;
 
-	while (ReadFromArchivePipe(tspacket, 188) != 0)
+	while (pPackets != NULL)
 	{
-		BOOL fSleep = FALSE;
-		int nPID = (tspacket[1] << 8 | tspacket[2]) & 0x1fff;
-		ArchivePIDData(tspacket, nPID);
-		EnterCriticalSection(&archive->csPipeBytes);
-		archive->nPipeBytes -= 188;
-		if (archive->nPipeBytes == 0)
-			fSleep = TRUE;
-		LeaveCriticalSection(&archive->csPipeBytes);
+		DWORD dwRead = 0, dwAvailable = 0, i;
 
-		if (fSleep)
+		if (!PeekNamedPipe(v->hArchiveReadPipe, NULL, 0, NULL, &dwAvailable, NULL))
+			break;						// the end was closed and everything has been read
+		if (dwAvailable < 188)
 		{
-			CheckEPG();
-			CheckOutstandingFileCloses();
+			if (!v->fArchiveRunning && !archive->fReadyForData)
+				break;
 			SleepEx(5, TRUE);
 		}
-	}
-	archive->fTerminateGraphThread = TRUE;
-	
-	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
-	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+		else
 		{
-			if (archive->ap[nPMTIndex]->fEnabled == TRUE)
-			{
-				int i;
-				BOOL fAllEmpty = FALSE;
-
-				// Flush any outstanding buffers
-				if (archive->ap[nPMTIndex]->nWriteBufferOffset[archive->ap[nPMTIndex]->nCurrentAsyncIO])
-					FlushBufferData(nPMTIndex);
-
-				// Wait for them to flush
-				while (fAllEmpty == FALSE)
-				{
-					for (i = 0; i < MAX_ASYNC_IO; i++)
-					{
-						if (archive->ap[nPMTIndex]->nWriteBufferOffset[i] != 0)
-							break;
-					}
-					if (i == MAX_ASYNC_IO)
-						fAllEmpty = TRUE;
-					else
-						SleepEx(5, TRUE);
-				}
-
-				// Wait for the remote EPG to shutdown
-				if (archive->ap[nPMTIndex]->nEPGType == EPG_TYPE_REMOTE_EPG)
-				{
-					if (archive->ap[nPMTIndex]->fRemoteEPGThreadRunning == TRUE)
-					{
-						int nTimeout = 100;
-						closesocket(archive->ap[nPMTIndex]->EPGSocket);
-						while (archive->ap[nPMTIndex]->fRemoteEPGThreadRunning && nTimeout-- > 0)
-							Sleep(50);
-					}
-				}				
-
-				for (i = 0; i < MAX_ASYNC_IO; i++)	
-					LocalFree(archive->ap[nPMTIndex]->pBlockBuffer[i]);
-				CloseUserDataAndCaptionFiles(nPMTIndex);
-				CloseHandle(archive->ap[nPMTIndex]->hOutputFile);
-				WriteXMLFile(nPMTIndex);
-				DeleteCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-			}
+			dwAvailable = min(dwAvailable / 188, ARCHIVE_READ_PACKETS) * 188;
+			if (!ReadFile(v->hArchiveReadPipe, pPackets, dwAvailable, &dwRead, NULL) || dwRead == 0)
+				break;
+			for (i = 0; i + 188 <= dwRead; i += 188)
+				ArchivePIDData(&pPackets[i], (pPackets[i + 1] << 8 | pPackets[i + 2]) & 0x1fff);
+			SleepEx(0, TRUE);
 		}
+		if (v->fArchiveRunning)
+			CheckEPG();
+		CheckOutstandingFileCloses();
 	}
 
-	//AllocateOrDeAllocateThumbnailBuffers(FALSE);
-	
-	OutputDebugString("ArchiveThread-\n");
+	archive->fTerminateGraphThread = TRUE;
+	FOR_EACH_RECORDED(nPMTIndex)
+	{
+		CloseEPGSocket(archive->ap[nPMTIndex]);
+		Archive_CompleteLastFile(nPMTIndex);
+	}
+	SaveArchiveSetting("DirtyShutdown", FALSE);
+	if (archive->fFilterPIDs)
+		Archive_FilterPIDs(TRUE);
+	LocalFree(pPackets);
+	InterlockedDecrement(&archive->lThreads);
 	return 0;
 }
 
 void ArchiveProgramData(BYTE * pData, int nLength)
 {
-	if (v->fArchiveRunning && archive->fReadyForData)
-	{
-		DWORD dwWritten;
-	
-		WriteFile(v->hArchiveWritePipe, pData, nLength, &dwWritten, NULL);
-		if (dwWritten != (DWORD)nLength)
-		{
-			OutputDebugString("*************ARCHIVE BUFFER WRITE PROBLEM**************\n");
-		}
-		EnterCriticalSection(&archive->csPipeBytes);
-		archive->nPipeBytes += dwWritten;
-		LeaveCriticalSection(&archive->csPipeBytes);
-	}
+	DWORD dwWritten = 0;
+
+	if (!Archive_Enter())
+		return;
+	WriteFile(v->hArchiveWritePipe, pData, nLength, &dwWritten, NULL);
+	if (dwWritten != (DWORD)nLength)
+		OutputDebugString("*************ARCHIVE BUFFER WRITE PROBLEM**************\n");
+	Archive_Leave();
 }
 
-void AllocateOrDeAllocateArchiveProgramBuffers(BOOL fAllocate)
+// ---- Start and stop ----
+
+static void FreeArchive()
 {
-	int nPMTIndex;
+	int nPMTIndex, i;
 
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 	{
-		if (v->pat.pmt[nPMTIndex].nPMTPID == 0)
-			break;
-		if (v->pat.pmt[nPMTIndex].nProgramNumber != 0)
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+		if (ap == NULL)
+			continue;
+		for (i = 0; i < MAX_ASYNC_IO; i++)
+			LocalFree(ap->pBlockBuffer[i]);
+		LocalFree(ap->tl);
+		DeleteCriticalSection(&ap->csThumbnailList);
+		LocalFree(ap);
+	}
+	DeleteCriticalSection(&archive->csEventList);
+	LocalFree(archive);
+	archive = NULL;
+}
+
+static BOOL AllocateArchive()
+{
+	int nPMTIndex;
+
+	archive = LocalAlloc(LPTR, sizeof(ARCHIVE));
+	if (archive == NULL)
+		return FALSE;
+	InitializeCriticalSection(&archive->csEventList);
+	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES && v->pat.pmt[nPMTIndex].nPMTPID != 0; nPMTIndex++)
+	{
+		if (v->pat.pmt[nPMTIndex].nProgramNumber == 0)
+			continue;
+		archive->ap[nPMTIndex] = LocalAlloc(LPTR, sizeof(ARCHIVEPROGRAM));
+		if (archive->ap[nPMTIndex] == NULL)
+			return FALSE;
+		InitializeCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
+		archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[0] = archive->ap[nPMTIndex]->nCaptionCurrentOutputFileIndex[1] = -1;
+		archive->ap[nPMTIndex]->fXDSActive = TRUE;
+	}
+	return TRUE;
+}
+
+// What only the programs that are recorded need
+static BOOL AllocateBuffers()
+{
+	int nPMTIndex, i;
+
+	FOR_EACH_RECORDED(nPMTIndex)
+	{
+		PARCHIVEPROGRAM ap = archive->ap[nPMTIndex];
+
+		ap->hOutputFile = INVALID_HANDLE_VALUE;
+		ap->nStatus = STATUS_NORMAL;
+		ap->nGraphBytesMin = 1024 * 1024 * 1024;
+		ap->nTemporalRererence = -1;
+		ap->tl = LocalAlloc(LPTR, sizeof(THUMBNAILLIST) * MAX_THUMBNAILS);
+		if (ap->tl == NULL)
+			return FALSE;
+		for (i = 0; i < MAX_ASYNC_IO; i++)
 		{
-			if (fAllocate)
-				archive->ap[nPMTIndex] = LocalAlloc(LPTR, sizeof(ARCHIVEPROGRAM));
-			else
-				LocalFree(archive->ap[nPMTIndex]);
+			ap->pBlockBuffer[i] = LocalAlloc(LPTR, archive->nBlockSize * 1024);
+			if (ap->pBlockBuffer[i] == NULL)
+				return FALSE;
 		}
 	}
+	return TRUE;
+}
+
+static void StartArchiveMonitor()
+{
+	char szExecutable[MAX_PATH + 32];
+	char szTemp[2048];
+
+	SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szExecutable, MAX_PATH);
+	lstrcat(szExecutable, "\\TSReader_ArchiveMonitor.exe");
+	_snprintf(szTemp, sizeof(szTemp) - 1, "\"%s\" %s,%s", szExecutable, v->szProfileName, v->szSourceParametersPtr);
+	szTemp[sizeof(szTemp) - 1] = '\0';
+	WinExec(szTemp, SW_SHOW);
 }
 
 BOOL StartArchivePrograms(HWND hWnd)
 {
-	archive = LocalAlloc(LPTR, sizeof(ARCHIVE));
-	AllocateOrDeAllocateArchiveProgramBuffers(TRUE);
-	if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_SETUP), hWnd, ArchiveSetupDlgProc) == TRUE)
+	if (archive != NULL)
 	{
-		HANDLE hThread;
-		DWORD dwThreadID;
-
-		if (archive->fAutoRestart)
+		if (archive->lThreads != 0)
 		{
-			char szExecutable[MAX_PATH];
-			char szCommandLine[MAX_PATH] = {""};
-			char szTemp[MAX_PATH * 2];
-
-			SourceHelper_GetTSReaderEXEDirectory(v->hInstance, szExecutable, sizeof(szExecutable));
-			lstrcat(szExecutable, "\\TSReader_ArchiveMonitor.exe");
-
-			if (lstrlen(v->szProfileName))
-				lstrcpy(szCommandLine, v->szProfileName);
-			lstrcat(szCommandLine, ",");
-			lstrcat(szCommandLine, v->szSourceParametersPtr);
-			wsprintf(szTemp, "\"%s\" %s", szExecutable, szCommandLine);
-			WinExec(szTemp, SW_SHOW);
+			MessageBox(hWnd, "The last recording of all programs is still being finished. Please try again in a moment.", gszAppName, MB_ICONWARNING);
+			return FALSE;
 		}
-
-		InitCCDecoder();
-		InitializeCriticalSection(&archive->csEventList);
-		InitializeCriticalSection(&archive->csPipeBytes);
-
-		CreatePipe(&v->hArchiveReadPipe, &v->hArchiveWritePipe, NULL, 1024 * 1024 * 15);
-		hThread = CreateThread(NULL, 0, ArchiveThread, (LPVOID)0, 0, &dwThreadID);
-		CloseHandle(hThread);
-		GetSystemTime(&archive->stTimeCheck);
-		archive->stTimeCheck.wMilliseconds = 0;
-		
-		archive->hWndStatus = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_RUN), hWnd, ArchiveRunDialogProc);
-		ShowWindow(archive->hWndStatus, SW_SHOW);		
-		archive->fReadyForData = TRUE;
-
-		return TRUE;
+		FreeArchive();
 	}
 
-	AllocateOrDeAllocateArchiveProgramBuffers(FALSE);
-	LocalFree(archive);
-	return FALSE;
+	if (!AllocateArchive())
+	{
+		MessageBox(hWnd, "There isn't enough memory to record all programs", gszAppName, MB_ICONSTOP);
+		if (archive != NULL)
+			FreeArchive();
+		return FALSE;
+	}
+	if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_SETUP), hWnd, ArchiveSetupDlgProc) != TRUE)
+	{
+		FreeArchive();
+		return FALSE;
+	}
+	if (!AllocateBuffers() || !CreatePipe(&v->hArchiveReadPipe, &v->hArchiveWritePipe, NULL, 1024 * 1024 * 15))
+	{
+		MessageBox(hWnd, "There isn't enough memory for the buffers. Please use a smaller blocking factor or record less programs.", gszAppName, MB_ICONSTOP);
+		FreeArchive();
+		return FALSE;
+	}
+
+	if (archive->fAutoRestart)
+		StartArchiveMonitor();
+
+	InitCCDecoder();
+	gethostname(archive->szHostName, sizeof(archive->szHostName) - 1);
+	GetSystemTime(&archive->stTimeCheck);
+	archive->stTimeCheck.wMilliseconds = 0;
+	v->fArchiveRunning = TRUE;
+	CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_ARCHIVE_RUN), hWnd, ArchiveRunDialogProc);
+	ShowWindow(archive->hWndStatus, SW_SHOW);
+	Archive_StartThread(ArchiveThread, NULL);
+	return TRUE;
 }
 
 void StopArchivePrograms(HWND hWnd)
 {
+	int nPMTIndex, nWait;
+	BOOL fMonitor = archive->fAutoRestart;
+
+	// No more data and thumbnails, then the thread writes what's in the pipe and ends
 	v->fArchiveRunning = FALSE;
-
+	Archive_WaitForUsers();
+	archive->fReadyForData = FALSE;
 	CloseHandle(v->hArchiveWritePipe);
-	Sleep(1000);
+	FOR_EACH_RECORDED(nPMTIndex)
+		CloseEPGSocket(archive->ap[nPMTIndex]);
 
+	CursorWait(hWnd);
 	DestroyWindow(archive->hWndStatus);
-	DeleteCriticalSection(&archive->csEventList);
-	DeleteCriticalSection(&archive->csPipeBytes);
+	for (nWait = 0; nWait < 3000 && archive->lThreads != 0; nWait++)
+		Sleep(10);
+	CursorNormal();
 
-	AllocateOrDeAllocateArchiveProgramBuffers(FALSE);
-
-	if (archive->fAutoRestart)
+	if (fMonitor && v->hWndArchiveMonitor != NULL)
 	{
-		if (v->hWndArchiveMonitor != NULL)
-		{
-			SendMessage(v->hWndArchiveMonitor, WM_USER + 2, 0, 0);
-			v->hWndArchiveMonitor = NULL;
-		}
+		SendMessage(v->hWndArchiveMonitor, WM_USER + 2, 0, 0);
+		v->hWndArchiveMonitor = NULL;
 	}
-	LocalFree(archive);
+	if (archive->lThreads == 0)
+	{
+		CloseHandle(v->hArchiveReadPipe);
+		FreeArchive();
+	}
+	else
+		OutputDebugString("TSReader: Archive - the threads didn't end\n");		// they still need the memory
 }
 
-BOOL GetArchiveThumbnailName(int nPMTIndex, char * szThumbnailName)
+// ---- View archived recordings ----
+
+static void FreeArchivedPrograms()
 {
-	int nThumbnailIndex;
-	SYSTEMTIME st;
-	char szChannelName[128];
-	char szTemp[256];
+	int i;
 
-	if (archive->ap[nPMTIndex]->fEnabled == FALSE)
-		return FALSE;
-
-	lstrcpy(szThumbnailName, archive->ap[nPMTIndex]->szOutputLocation);
-	if (szThumbnailName[lstrlen(szThumbnailName) - 1] != '\\')
-		lstrcat(szThumbnailName, "\\");
-	lstrcat(szThumbnailName, "jpg\\");
-	
-	GetSystemTime(&st);
-	lstrcpy(szChannelName, archive->ap[nPMTIndex]->szChannelName);
-	if (lstrlen(szChannelName) == 0)
-		wsprintf(szChannelName, "%05d", v->pat.pmt[nPMTIndex].nProgramNumber);
-	wsprintf(szTemp, "%s_%04d%02d%02d_%02d%02d%02d.jpg", 
-			 szChannelName,
-			 st.wYear, st.wMonth, st.wDay,
-			 st.wHour, st.wMinute, st.wSecond);
-	lstrcat(szThumbnailName, szTemp);
-
-	EnterCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-	for (nThumbnailIndex = 0; nThumbnailIndex < MAX_THUMBNAILS; nThumbnailIndex++)
-	{
-		if (archive->ap[nPMTIndex]->tl[nThumbnailIndex] == NULL)
-			continue;
-		if (archive->ap[nPMTIndex]->tl[nThumbnailIndex]->fActive == FALSE)
-		{
-			memcpy(&archive->ap[nPMTIndex]->tl[nThumbnailIndex]->st, &st, sizeof(SYSTEMTIME));
-			lstrcpy(archive->ap[nPMTIndex]->tl[nThumbnailIndex]->szFilename, szTemp);
-			archive->ap[nPMTIndex]->tl[nThumbnailIndex]->fActive = TRUE;
-			archive->ap[nPMTIndex]->tl[nThumbnailIndex]->lnByteOffset.QuadPart = archive->ap[nPMTIndex]->lnCurrentFileWritePtr.QuadPart;
-			break;
-		}
-	}
-	LeaveCriticalSection(&archive->ap[nPMTIndex]->csThumbnailList);
-	if (nThumbnailIndex == MAX_THUMBNAILS)
-		OutputDebugString("No space left for thumbnails\n");
-
-	return TRUE;
+	for (i = 0; arcprogs != NULL && i < v->nARCHIVEDPROGRAMSCount; i++)
+		Archive_FreeXML(&arcprogs[i]);
+	LocalFree(arcprogs);
+	arcprogs = NULL;
+	v->nARCHIVEDPROGRAMSCount = 0;
 }
 
 void LoadArchiveXML(HWND hDlg)
 {
-	BOOL fOneOrMoreXMLBad = FALSE;
-	HANDLE hFind;
 	HWND hWndArchiveList = GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST);
-	WIN32_FIND_DATA fd;
-	char szSearchName[MAX_PATH];
+	PARCHIVEDPROGRAMS pPrograms = NULL;
+	int nMaximum = 0, nCount = 0, nBad = 0, nFolder, i;
 
-	GetDlgItemText(hDlg, IDC_ARCHIVE_VIEW_BASE_FOLDER, v->szBaseArchiveFolder, sizeof(v->szBaseArchiveFolder));
-	if (v->szBaseArchiveFolder[lstrlen(v->szBaseArchiveFolder) - 1] != '\\')
+	ListView_DeleteAllItems(hWndArchiveList);
+	v->nSelectedArchiveProgram = -1;
+	FreeArchivedPrograms();
+	SetDlgItemText(hDlg, IDC_VIEW_ARCHIVE_DESCRIPTION, "");
+
+	GetDlgItemText(hDlg, IDC_ARCHIVE_VIEW_BASE_FOLDER, v->szBaseArchiveFolder, sizeof(v->szBaseArchiveFolder) - 1);
+	Archive_AddBackslash(v->szBaseArchiveFolder);
+	SetDlgItemText(hDlg, IDC_ARCHIVE_VIEW_BASE_FOLDER, v->szBaseArchiveFolder);
+
+	// Up to 2.8.53 the XML files were next to the recordings
+	for (nFolder = 0; nFolder < 2 && lstrlen(v->szBaseArchiveFolder); nFolder++)
 	{
-		lstrcat(v->szBaseArchiveFolder, "\\");
-		SetDlgItemText(hDlg, IDC_ARCHIVE_VIEW_BASE_FOLDER, v->szBaseArchiveFolder);
-	}
-	lstrcpy(szSearchName, v->szBaseArchiveFolder);
-	lstrcat(szSearchName, "*.xml");
+		HANDLE hFind;
+		WIN32_FIND_DATA fd;
+		char szFolder[MAX_PATH + 8], szFile[MAX_PATH * 2 + 8];
 
-	SendMessage(hWndArchiveList, WM_SETREDRAW, FALSE, 0);
-	if (arcprogs != NULL)
-	{
-		ListView_DeleteAllItems(hWndArchiveList);
-		LocalFree(arcprogs);
-	}
-
-	hFind = FindFirstFile(szSearchName, &fd);
-	if (hFind == INVALID_HANDLE_VALUE)
-	{
-		SetDlgItemText(hDlg, IDC_VIEW_ARCHIVE_LOAD_PROGRESS, "");
-		MessageBox(hDlg, "Location doesn't contain any archive XML files", gszAppName, MB_ICONSTOP);
-		return;
-	}
-
-	// Allocate initial buffers
-	v->nARCHIVEDPROGRAMSMax = 512;
-	v->nARCHIVEDPROGRAMSCount = 0;
-	arcprogs = LocalAlloc(LPTR, sizeof(ARCHIVEDPROGRAMS) * v->nARCHIVEDPROGRAMSMax);
-
-	do
-	{
-		HANDLE hInputXMLFile;
-		char szTargetXMLFile[MAX_PATH];
-
-		lstrcpy(szTargetXMLFile, v->szBaseArchiveFolder);
-		lstrcat(szTargetXMLFile, fd.cFileName);
-		hInputXMLFile = CreateFile(szTargetXMLFile, GENERIC_READ, FILE_SHARE_READ, (LPSECURITY_ATTRIBUTES)NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (HANDLE)NULL);
-		if (hInputXMLFile != INVALID_HANDLE_VALUE)
+		wsprintf(szFolder, "%s%s", v->szBaseArchiveFolder, nFolder == 0 ? "data\\" : "");
+		wsprintf(szFile, "%s*.xml", szFolder);
+		hFind = FindFirstFile(szFile, &fd);
+		if (hFind == INVALID_HANDLE_VALUE)
+			continue;
+		do
 		{
-			if (ParseArchiveXML(hInputXMLFile, &arcprogs[v->nARCHIVEDPROGRAMSCount]) == TRUE)
+			wsprintf(szFile, "%s%s", szFolder, fd.cFileName);
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || lstrlen(szFile) >= MAX_PATH)
+				continue;
+			if (nCount == nMaximum)
 			{
-				char * szExtension;
-				LV_ITEM lvi;
+				PARCHIVEDPROGRAMS pNew = LocalAlloc(LPTR, sizeof(ARCHIVEDPROGRAMS) * (nMaximum + 512));
 
-				memset(&lvi, 0, sizeof(lvi));
-				lvi.state = 0; 
-				lvi.stateMask = 0; 
-				lvi.pszText = LPSTR_TEXTCALLBACK;   // app. maintains text 
-				lvi.mask = LVIF_TEXT | LVIF_PARAM | LVIF_STATE; 
-				lvi.iItem = v->nARCHIVEDPROGRAMSCount; 
-				lvi.iSubItem = 0; 
-				lvi.lParam = (LPARAM) v->nARCHIVEDPROGRAMSCount;    // item data 
-				ListView_InsertItem(hWndArchiveList, &lvi);
-				lstrcpy(arcprogs[v->nARCHIVEDPROGRAMSCount].szMPEGFile, szTargetXMLFile);
-				
-				szExtension = strstr(arcprogs[v->nARCHIVEDPROGRAMSCount].szMPEGFile, ".xml");
-				lstrcpy(szExtension, ".mpg");
-
-				v->nARCHIVEDPROGRAMSCount++;
-				if (v->nARCHIVEDPROGRAMSCount == v->nARCHIVEDPROGRAMSMax)
-				{
-					PARCHIVEDPROGRAMS new_arcprogs;
-
-					v->nARCHIVEDPROGRAMSMax += 512;
-					new_arcprogs = LocalAlloc(LPTR, sizeof(ARCHIVEDPROGRAMS) * v->nARCHIVEDPROGRAMSMax);
-					memcpy(new_arcprogs, arcprogs, sizeof(ARCHIVEDPROGRAMS) * v->nARCHIVEDPROGRAMSCount);
-					LocalFree(arcprogs);
-					arcprogs = new_arcprogs;
-				}
-				SetDlgItemInt(hDlg, IDC_VIEW_ARCHIVE_LOAD_PROGRESS, v->nARCHIVEDPROGRAMSCount, FALSE);
+				if (pNew == NULL)
+					break;
+				if (nCount)
+					memcpy(pNew, pPrograms, sizeof(ARCHIVEDPROGRAMS) * nCount);
+				LocalFree(pPrograms);
+				pPrograms = pNew;
+				nMaximum += 512;
+			}
+			if (Archive_LoadXML(szFile, &pPrograms[nCount]))
+			{
+				nCount++;
+				SetDlgItemInt(hDlg, IDC_VIEW_ARCHIVE_LOAD_PROGRESS, nCount, FALSE);
 			}
 			else
-				fOneOrMoreXMLBad = TRUE;
+			{
+				Archive_FreeXML(&pPrograms[nCount]);
+				nBad++;
+			}
+		} while (FindNextFile(hFind, &fd) == TRUE);
+		FindClose(hFind);
+	}
 
-			CloseHandle(hInputXMLFile);
-		}
-	} while (FindNextFile(hFind, &fd) == TRUE);
-	FindClose(hFind);
+	arcprogs = pPrograms;
+	v->nARCHIVEDPROGRAMSCount = nCount;
+	v->nARCHIVEDPROGRAMSMax = nMaximum;
+	SendMessage(hWndArchiveList, WM_SETREDRAW, FALSE, 0);
+	for (i = 0; i < nCount; i++)
+	{
+		LV_ITEM lvi;
+
+		memset(&lvi, 0, sizeof(lvi));
+		lvi.pszText = LPSTR_TEXTCALLBACK;   // app. maintains text 
+		lvi.mask = LVIF_TEXT | LVIF_PARAM; 
+		lvi.iItem = i; 
+		lvi.lParam = (LPARAM)i;    // item data 
+		ListView_InsertItem(hWndArchiveList, &lvi);
+	}
 	SendMessage(hWndArchiveList, WM_SETREDRAW, TRUE, 0);
 	SetDlgItemText(hDlg, IDC_VIEW_ARCHIVE_LOAD_PROGRESS, "");
-	if (fOneOrMoreXMLBad)
+	if (nCount == 0 && nBad == 0)
+		MessageBox(hDlg, "Location doesn't contain any archive XML files", gszAppName, MB_ICONSTOP);
+	else if (nBad)
 		MessageBox(hDlg, "One or more of the XML files didn't contain the required tags or was otherwise unprocessable", gszAppName, MB_ICONWARNING);
 }
 
 void GetArchiveFileListDispInfo(LV_DISPINFO *pnmv) 
 { 
-    // Provide the item or subitem's text, if requested. 
-    if (pnmv->item.mask & LVIF_TEXT)
-	{ 
-        int nArchiveItemIndex = (int)(pnmv->item.lParam);
-		switch(pnmv->item.iSubItem)
+	int nArchiveItemIndex = (int)(pnmv->item.lParam);
+	char szTemp[64];
+	char * szText = "";
+
+	if (!(pnmv->item.mask & LVIF_TEXT) || pnmv->item.cchTextMax <= 0 || arcprogs == NULL || nArchiveItemIndex >= v->nARCHIVEDPROGRAMSCount)
+		return;
+	switch(pnmv->item.iSubItem)
+	{
+	case 0:
+		szText = arcprogs[nArchiveItemIndex].szChannel;
+		break;
+	case 1:
+		wsprintf(szTemp, "%s %s", arcprogs[nArchiveItemIndex].szStartDate, arcprogs[nArchiveItemIndex].szStartTime);
+		szText = szTemp;
+		if (v->fShowArchiveLocalTime)
 		{
-		case 0:
-			lstrcpy(pnmv->item.pszText, arcprogs[nArchiveItemIndex].szChannel);
-			break;
-		case 1:
-			if (!v->fShowArchiveLocalTime)
-				wsprintf(pnmv->item.pszText, "%s %s", arcprogs[nArchiveItemIndex].szStartDate, arcprogs[nArchiveItemIndex].szStartTime);
-			else
-			{
-				SYSTEMTIME stUTC, stLocal;
-				char szTemp[128];
+			SYSTEMTIME stUTC = {0}, stLocal;
+			int n[6] = {0};
 
-				lstrcpy(szTemp, arcprogs[nArchiveItemIndex].szStartDate);
-				szTemp[4] = '\0';
-				sscanf(szTemp, "%d", &stUTC.wYear);
-				szTemp[7] = '\0';
-				sscanf(&szTemp[5], "%d", &stUTC.wMonth);
-				sscanf(&szTemp[8], "%d", &stUTC.wDay);
-				
-				lstrcpy(szTemp, arcprogs[nArchiveItemIndex].szStartTime);
-				szTemp[2] = '\0';
-				sscanf(szTemp, "%d", &stUTC.wHour);
-				szTemp[5] = '\0';
-				sscanf(&szTemp[3], "%d", &stUTC.wMinute);
-				sscanf(&szTemp[6], "%d", &stUTC.wSecond);
-				SystemTimeToTzSpecificLocalTime(NULL, &stUTC, &stLocal);
-
-				wsprintf(pnmv->item.pszText, "%04d/%02d/%02d %02d:%02d:%02d",
-					     stLocal.wYear, stLocal.wMonth, stLocal.wDay,
+			sscanf(szTemp, "%d/%d/%d %d:%d:%d", &n[0], &n[1], &n[2], &n[3], &n[4], &n[5]);
+			stUTC.wYear = n[0];
+			stUTC.wMonth = n[1];
+			stUTC.wDay = n[2];
+			stUTC.wHour = n[3];
+			stUTC.wMinute = n[4];
+			stUTC.wSecond = n[5];
+			if (SystemTimeToTzSpecificLocalTime(NULL, &stUTC, &stLocal))
+				wsprintf(szTemp, "%04d/%02d/%02d %02d:%02d:%02d",
+						 stLocal.wYear, stLocal.wMonth, stLocal.wDay,
 						 stLocal.wHour, stLocal.wMinute, stLocal.wSecond);
-	
-			}
-			break;
-		case 2:
-			lstrcpy(pnmv->item.pszText, arcprogs[nArchiveItemIndex].szDuration);
-			break;
-		case 3:
-			lstrcpy(pnmv->item.pszText, arcprogs[nArchiveItemIndex].szProgram);
-			break;
 		}
+		break;
+	case 2:
+		szText = arcprogs[nArchiveItemIndex].szDuration;
+		break;
+	case 3:
+		szText = arcprogs[nArchiveItemIndex].szProgram;
+		break;
 	}
+	lstrcpyn(pnmv->item.pszText, szText, pnmv->item.cchTextMax);
 }
 
 DWORD WINAPI ShowArchiveThumbnails(LPVOID lpv)
 {
 	HWND hDlg = (HWND)lpv;
-	int nThumbnailIndex;
-	int nMaximumThumbnails;
+	PARCHIVEDPROGRAMS pRecording = &arcprogs[v->nSelectedArchiveProgram];
+	int nThumbnailIndex = 0;
+	RECT rc, rcTop = {0, 0, 0, 172};		// below the group
 
-	v->fArchiveViewThumbnailThreadRunning = TRUE;
-
-	for (nMaximumThumbnails = 0; nMaximumThumbnails < 512; nMaximumThumbnails++)
+	MapDialogRect(hDlg, &rcTop);
+	while (!v->fTerminateArchiveViewThumbnailThread && pRecording->nThumbnails)
 	{
-		if (lstrlen(arcprogs[v->nSelectedArchiveProgram].at[nMaximumThumbnails].szFilename) == 0)
-			break;
-	}
-
-	nThumbnailIndex = 0;
-	do
-	{
-		DWORD dwMaxThumbnailWidth = 0;
-		DWORD dwMaxThumbnailHeight = 0;
-		int nCurrentThumbnailOffset;
-		int nSleep;
+		int nCurrentThumbnailOffset, nSleep, x = 0, nHeight = 0;
 		HDC hRealDC = GetDC(hDlg);
 		HDC hDC = CreateCompatibleDC(hRealDC);
-		HBITMAP memBM = CreateCompatibleBitmap(hRealDC, 600, 400);
-		SelectObject(hDC, memBM);
+		HBITMAP memBM, hOldBitmap;
 
-		for (nCurrentThumbnailOffset = 0; nCurrentThumbnailOffset < 5 && !v->fTerminateArchiveViewThumbnailThread; nCurrentThumbnailOffset++)
+		GetClientRect(hDlg, &rc);
+		memBM = CreateCompatibleBitmap(hRealDC, max(rc.right, 1), max(rc.bottom, 1));
+		hOldBitmap = SelectObject(hDC, memBM);
+
+		for (nCurrentThumbnailOffset = 0; nCurrentThumbnailOffset < 5 && x < rc.right && !v->fTerminateArchiveViewThumbnailThread; nCurrentThumbnailOffset++)
 		{
 			HISSRC hSourceObject;
 			HGLOBAL hThumbnail;
 			DWORD dwThumbnailWidth, dwThumbnailHeight;
-			char szJPGFile[MAX_PATH];
-			
-			lstrcpy(szJPGFile, v->szBaseArchiveFolder);
-			lstrcat(szJPGFile, "jpg\\");
-			lstrcat(szJPGFile, arcprogs[v->nSelectedArchiveProgram].at[nThumbnailIndex + nCurrentThumbnailOffset].szFilename);
+			char szJPGFile[MAX_PATH * 2];
+
+			if (nThumbnailIndex + nCurrentThumbnailOffset >= pRecording->nThumbnails)
+				break;
+			wsprintf(szJPGFile, "%sjpg\\%s", v->szBaseArchiveFolder, pRecording->at[nThumbnailIndex + nCurrentThumbnailOffset].szFilename);
 
 			hSourceObject = _ISOpenFileSource(szJPGFile);
 			if (hSourceObject != NULL)
 			{
-				BYTE * hDisplayThumbnail;
+				BYTE * hDisplayThumbnail = NULL;
 				DWORD dwHalfWidth;
 				DWORD dwHalfHeight;
 				char szThumbnailNumber[16];
 
 				hThumbnail = _ISReadJPGToRGB(hSourceObject, &dwThumbnailWidth, &dwThumbnailHeight);
 				_ISCloseSource(hSourceObject);
+				if (hThumbnail == NULL)
+					continue;
 				dwHalfWidth = dwThumbnailWidth / 2;
 				dwHalfHeight = dwThumbnailHeight / 2;
-				hDisplayThumbnail = LocalAlloc(LPTR, (dwHalfWidth * dwHalfHeight) * 3);
+				if (dwHalfWidth && dwHalfHeight)
+					hDisplayThumbnail = LocalAlloc(LPTR, (dwHalfWidth * dwHalfHeight) * 3);
 				if (hDisplayThumbnail != NULL)
 				{
 					_ISDecimateRGB(hThumbnail, dwThumbnailWidth, dwThumbnailHeight,
@@ -4770,28 +2566,27 @@ DWORD WINAPI ShowArchiveThumbnails(LPVOID lpv)
 					_ISDrawRGB(hDC,
 							   hDisplayThumbnail,
 							   dwHalfWidth, dwHalfHeight,
-							   nCurrentThumbnailOffset * dwHalfHeight, 0,
+							   x, 0,
 							   dwHalfWidth, dwHalfHeight,
 							   NULL);
 					LocalFree(hDisplayThumbnail);
+					x += dwHalfWidth;
+					nHeight = max(nHeight, (int)dwHalfHeight);
 				}
 				GlobalFree(hThumbnail);
-				if (dwThumbnailWidth > dwMaxThumbnailWidth)
-					dwMaxThumbnailWidth = dwThumbnailWidth;
-				if (dwThumbnailHeight > dwMaxThumbnailHeight)
-					dwMaxThumbnailHeight = dwThumbnailHeight;
 			}					
 		}
-		BitBlt(hRealDC, 5, 280, (dwMaxThumbnailWidth / 2) * 5, (dwMaxThumbnailHeight / 2), hDC, 0, 0, SRCCOPY);
+		BitBlt(hRealDC, 5, rcTop.bottom, min(x, rc.right - 5), nHeight, hDC, 0, 0, SRCCOPY);
+		SelectObject(hDC, hOldBitmap);
 		DeleteObject(memBM);
 		DeleteDC(hDC);
 		ReleaseDC(hDlg, hRealDC);
 		for (nSleep = 0; nSleep < 25 && !v->fTerminateArchiveViewThumbnailThread; nSleep++)
 			Sleep(10);
 		nThumbnailIndex++;
-		if (nThumbnailIndex >= nMaximumThumbnails - 5)
+		if (nThumbnailIndex >= pRecording->nThumbnails - 5)
 			nThumbnailIndex = 0;
-	} while (!v->fTerminateArchiveViewThumbnailThread);
+	}
 	v->fArchiveViewThumbnailThreadRunning = FALSE;
 	return 0;
 }
@@ -4825,6 +2620,67 @@ DWORD WINAPI LoadArchiveXMLThread(LPVOID pvarg)
 	EnableWindow(GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LOAD), TRUE);
 
 	return 0;
+}
+
+static void DeleteSelectedRecording(HWND hDlg)
+{
+	HWND hWndListView = GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST);
+	PARCHIVEDPROGRAMS pRecording = &arcprogs[v->nSelectedArchiveProgram];
+	char szTemp[sizeof(pRecording->szProgram) + 64];
+	BOOL fDeleted;
+
+	if (DeletedArchiveItem() == TRUE)
+		return;
+	wsprintf(szTemp, "%s - %s %s", pRecording->szProgram, pRecording->szStartDate, pRecording->szStartTime);
+	if (!Archive_ConfirmDeletion(hDlg, szTemp))
+		return;
+
+	TerminateThumbnailPreviewThread();
+	CursorWait(hDlg);
+	fDeleted = Archive_DeleteRecording(pRecording);
+	CursorNormal();
+	if (!fDeleted)
+	{
+		MessageBox(hDlg, "The recording can't be deleted. It may still be in use.", gszAppName, MB_ICONWARNING);
+		return;
+	}
+	lstrcpy(pRecording->szChannel, "---");
+	ListView_RedrawItems(hWndListView, v->nSelectedArchiveProgram, v->nSelectedArchiveProgram);
+	{
+		LVITEM lvi;
+		lvi.mask = LVIF_STATE;
+		lvi.iItem = v->nSelectedArchiveProgram + 1;
+		lvi.iSubItem = 0;
+		lvi.stateMask = LVIS_SELECTED;
+		lvi.state = LVIS_SELECTED;
+		ListView_SetItem(hWndListView, &lvi);
+		ListView_EnsureVisible(hWndListView, lvi.iItem, FALSE);
+	}
+}
+
+static void CopySelectedFileName(HWND hDlg)
+{
+	char * szFile = arcprogs[v->nSelectedArchiveProgram].szMPEGFile;
+	HGLOBAL hText;
+
+	if (!OpenClipboard(hDlg))
+	{
+		MessageBeep(0);
+		return;
+	}
+	hText = GlobalAlloc(GMEM_MOVEABLE, lstrlen(szFile) + 1);
+	if (hText != NULL)
+	{
+		lstrcpy(GlobalLock(hText), szFile);
+		GlobalUnlock(hText);
+		EmptyClipboard();
+		if (SetClipboardData(CF_TEXT, hText) == NULL)
+		{
+			OutputDebugString("Archive: copy to clipboard failed\n");
+			GlobalFree(hText);
+		}
+	}
+	CloseClipboard();
 }
 
 BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -4883,11 +2739,9 @@ BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 		break;
 	case WM_DESTROY:
 		TerminateThumbnailPreviewThread();
-		if (arcprogs != NULL)
-		{
-			ListView_DeleteAllItems(GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST));
-			LocalFree(arcprogs);
-		}
+		ListView_DeleteAllItems(GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST));
+		FreeArchivedPrograms();
+		break;
 	case WM_NOTIFY:
 		if (lParam == (LPARAM)NULL)
 			break;
@@ -4902,7 +2756,7 @@ BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 		case LVN_ITEMCHANGED:
 			{
 				LPNMLISTVIEW pnmv = (LPNMLISTVIEW)lParam;
-				if (pnmv->uNewState & LVIS_SELECTED)
+				if ((pnmv->uNewState & LVIS_SELECTED) && arcprogs != NULL)
 				{
 					DWORD dwThreadID;
 					HANDLE hThread;
@@ -4916,6 +2770,7 @@ BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 						break;
 					}
 					SetDlgItemText(hDlg, IDC_VIEW_ARCHIVE_DESCRIPTION, arcprogs[v->nSelectedArchiveProgram].szDescription);
+					v->fArchiveViewThumbnailThreadRunning = TRUE;
 					hThread = CreateThread(NULL, 0, ShowArchiveThumbnails, (LPVOID)hDlg, 0, &dwThreadID);
 					CloseHandle(hThread);
 				}
@@ -5000,15 +2855,15 @@ BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 			{
 				DWORD dwThreadID;
 				HANDLE hThread;
+				char szFile[MAX_PATH + 2];
 
 				if (DeletedArchiveItem() == TRUE)
 					break;
 
 				TerminateThumbnailPreviewThread();
-				lstrcpy(v->szArchiveVLCCommand, v->szVLCExeLocation);
-				lstrcat(v->szArchiveVLCCommand, " \"");
-				lstrcat(v->szArchiveVLCCommand, arcprogs[v->nSelectedArchiveProgram].szMPEGFile);
-				lstrcat(v->szArchiveVLCCommand, "\"");
+				_snprintf(szFile, sizeof(szFile), "\"%s\"", arcprogs[v->nSelectedArchiveProgram].szMPEGFile);
+				szFile[sizeof(szFile) - 1] = '\0';
+				BuildPlayerCommand(v->szArchiveVLCCommand, sizeof(v->szArchiveVLCCommand), v->szVLCExeLocation, szFile);
 
 				hThread = CreateThread(NULL, 0, LaunchVLCThread, (LPVOID)v->szArchiveVLCCommand, 0, &dwThreadID);
 				CloseHandle(hThread);
@@ -5018,76 +2873,13 @@ BOOL CALLBACK ViewArchiveDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 			break;
 		case IDC_ARCHIVE_VIEW_COPY_FILENAME:
 			if (v->nSelectedArchiveProgram != -1)
-			{
-				if (!OpenClipboard(hDlg))
-				{
-					MessageBeep(0);
-					break;
-				}
-				{
-					char * szBuffer = GlobalAlloc(GMEM_DDESHARE, lstrlen(arcprogs[v->nSelectedArchiveProgram].szMPEGFile) + 1);
-					lstrcpy(szBuffer, arcprogs[v->nSelectedArchiveProgram].szMPEGFile);
-
-					GlobalUnlock(szBuffer);  
-					EmptyClipboard();
-					if (SetClipboardData(CF_TEXT, szBuffer) == NULL)
-						OutputDebugString("Archive: copy to clipboard failed\n");
-					CloseClipboard();
-					GlobalFree(szBuffer);
-				}
-			}
+				CopySelectedFileName(hDlg);
+			else
+				MessageBeep(0);
 			break;
 		case IDC_VIEW_ARCHIVE_DELETE:
 			if (v->nSelectedArchiveProgram != -1)
-			{
-				char szTemp[128];
-
-				if (DeletedArchiveItem() == FALSE)
-				{				
-					wsprintf(szTemp, "Are you sure you want to delete '%s - %s %s'?",
-							 arcprogs[v->nSelectedArchiveProgram].szProgram,
-							 arcprogs[v->nSelectedArchiveProgram].szStartDate, arcprogs[v->nSelectedArchiveProgram].szStartTime);
-					if (MessageBox(hDlg, szTemp, gszAppName, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES)
-					{
-						int nThumbnailIndex;
-						char * szExtension;
-						HWND hWndListView = GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST);
-						char szDeleteFile[MAX_PATH];
-						
-						TerminateThumbnailPreviewThread();
-						CursorWait(hDlg);
-						DeleteFile(arcprogs[v->nSelectedArchiveProgram].szMPEGFile);
-						lstrcpy(szDeleteFile, arcprogs[v->nSelectedArchiveProgram].szMPEGFile);
-						szExtension = strstr(szDeleteFile, ".mpg");
-						lstrcpy(szExtension, ".xml");
-						DeleteFile(szDeleteFile);
-						lstrcpy(szExtension, ".user-data");
-						DeleteFile(szDeleteFile);
-						for (nThumbnailIndex = 0; nThumbnailIndex < 512; nThumbnailIndex++)
-						{
-							if (lstrlen(arcprogs[v->nSelectedArchiveProgram].at[nThumbnailIndex].szFilename) == 0)
-								break;
-							lstrcpy(szDeleteFile, v->szBaseArchiveFolder);
-							lstrcat(szDeleteFile, "jpg\\");
-							lstrcat(szDeleteFile, arcprogs[v->nSelectedArchiveProgram].at[nThumbnailIndex].szFilename);
-							DeleteFile(szDeleteFile);
-						}
-						lstrcpy(arcprogs[v->nSelectedArchiveProgram].szChannel, "---");
-						ListView_RedrawItems(hWndListView, v->nSelectedArchiveProgram, v->nSelectedArchiveProgram);
-						{
-							LVITEM lvi;
-							lvi.mask = LVIF_STATE;
-							lvi.iItem = v->nSelectedArchiveProgram + 1;
-							lvi.iSubItem = 0;
-							lvi.stateMask = LVIS_SELECTED;
-							lvi.state = LVIS_SELECTED;
-							ListView_SetItem(hWndListView, &lvi);
-							ListView_EnsureVisible(hWndListView, lvi.iItem, FALSE);
-						}
-						CursorNormal();
-					}
-				}
-			}
+				DeleteSelectedRecording(hDlg);
 			else
 				MessageBeep(0);
 			SetFocus(GetDlgItem(hDlg, IDC_ARCHIVE_VIEW_LIST));
@@ -5140,4 +2932,3 @@ BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 }
 
 #endif PRO
-

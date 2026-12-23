@@ -16,6 +16,7 @@
 #include "tsreader.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "charset_257.h"
 #include "formatter.h"
 
 extern PVARIABLES v;
@@ -53,25 +54,20 @@ static void AppendHexBytes(char * szOut, const char * szPrefix, int nCount)
 	lstrcat(szOut, "\r\n");
 }
 
-// Reads nCount text bytes from the bit buffer into szText, replacing control characters.
-// A leading DVB character table selector (< 0x20) is skipped.
+// Reads nCount text bytes from the bit buffer into szText, as mixed text (see charset_257.h)
 static void ReadText(char * szText, int nCount, int nMax)
 {
-	int i;
-	int n = 0;
+	BYTE bText[1024];
+	int i, n = 0;
 
 	for (i = 0; i < nCount; i++)
 	{
 		BYTE c = (BYTE) BITS(8);
 
-		if (i == 0 && c < 0x20 && nCount > 1)
-			continue;
-		if (c < 0x20 || c == 0x7f)
-			c = '.';
-		if (n < nMax - 1)
-			szText[n++] = c;
+		if (n < sizeof(bText))
+			bText[n++] = c;
 	}
-	szText[n] = '\0';
+	Text_Copy(szText, nMax, Text_Descriptor(bText, n));
 }
 
 static void FormatPIDText(char * szOut, const char * szFormat, int nPID)

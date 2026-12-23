@@ -30,12 +30,13 @@ typedef struct _tagSourceStruct
 	int nSymbolRate;			// symbol rate
 	int nLNBFrequency;			// LNB frequency
 	int n22KHz;					// 22 KHz tone status
-	int nDiSEqCInput;			// Switch input 0 = none, 1-4 = DiSEqC, 5 = TBA, 6 = TBB 7-20 = Dish switch (see below)
-	int nBandwidth;				// Signal bandwidth 0 = 6MHz, 1 = 7MHz, 2 = 8 MHz
+	int nDiSEqCInput;			// Switch input 0 = none, 1-4 = DiSEqC, 5 = TBA, 6 = TBB 7-22 = DiSEqC 1.1
+	int nBandwidth;				// Signal bandwidth 0 = 6MHz, 1 = 7MHz, 2 = 8 MHz, 3 = 5 MHz, 4 = 4 MHz, 5 = 3 MHz, 6 = 2 MHz
 	int nADVModulationMode;		// Satellite modulation mode (see above)
 	int nCodeRate;				// Code rate index
 	int nQAM;					// QAM modulation mode 0 = QAM-16, 1 = QAM-32, 2 = QAM-64, 3 = QAM-128, 4 = QAM-256
-	int nUDPMulticastPort;		// UDP source only: multicast port
+	int nUDPMulticastPort;		// UDP sources - multicast port
+								// Sources with CAPABILITIES_PLP - ISI or PLP, see SINGLE_STREAM
 	int nSourceIndex;			// Source device offset for multiple board support
 	char szUDPMulticastAddress[MAX_PATH];	// UDP source only: multicast address
 	char szUDPMulticastInterface[MAX_PATH];	// UDP source only: interface address
@@ -83,6 +84,11 @@ typedef struct _tagSourceStruct
 #define ADV_MOD_DSS_QPSK 9						// DSS (DIRECTV) QPSK
 #define ADV_MOD_DVB_BPSK 10						// DVB-S BPSK
 
+// Satellite modulation options (bit values)
+#define ADV_MODB_DVB2_PILOT 0x00010000			// DVB-S2 pilot detection enabled
+#define ADV_MODB_DVB2_RO020 0x00020000			// DVB-S2 rolloff a=0.20
+#define ADV_MODB_DVB2_RO025 0x00040000			// DVB-S2 rolloff a=0.25
+
 // Source capabilities
 #define CAPABILITIES_DISEQC 0x1					// source can send DiSEqC commands
 #define CAPABILITIES_TONEBURST 0x2				// source can send toneburst switch commands
@@ -90,7 +96,7 @@ typedef struct _tagSourceStruct
 #define CAPABILITIES_SERIAL_CONTROL 0x8			// source can use TSReader's serial control
 #define CAPABILITIES_UNIPROCESSOR 0x10			// source not MP safe so is run with only 1 processor
 #define CAPABILITIES_DISEQC_POSITIONER 0x20		// source can send DiSEqC positioner commands
-#define CAPABILITIES_DISH_SWITCH 0x40			// source supports Dish Network switch commands
+#define CAPABILITIES_DISH_SWITCH 0x40			// source supports Dish Network switch commands -- depreciated
 #define CAPABILITIES_ADV_SATELLITE 0x80			// source handles advanced modulation (DVB-S + DCII and Turbo modes)
 #define CAPABILITIES_TIMESTAMP 0x100			// source can timestamp packets
 #define CAPABILITIES_MULTICARD 0x200			// source supports multiple cards
@@ -98,21 +104,18 @@ typedef struct _tagSourceStruct
 #define CAPABILITIES_TUNE_BY_CHANNEL 0x800		// source tunes by the channel number
 #define CAPABILITIES_ACTIVE_ANTENNA 0x1000		// source has an active antenna controller
 
-// Sources with CAPABILITIES_DISH_SWITCH support Dish Network legacy switches with the following values:
-//  7 - SW21 Dish 1
-//  8 - SW21 Dish 2
-//  9 - SW42 Dish 1
-// 10 - SW42 Dish 2
-// 11 - SW44 Dish 2
-// 12 - SW64 Dish 1A
-// 13 - SW64 Dish 1B
-// 14 - SW64 Dish 2A
-// 15 - SW64 Dish 2B
-// 16 - SW64 Dish 3A
-// 17 - SW64 Dish 3B
-// 18 - Twin LNB 1
-// 19 - Twin LNB 2
-// 20 - Quad LNB 2
+#define CAPABILITIES_MULTICARD_DISPLAY 0x2000	// source supports display of multiple cards
+#define CAPABILITIES_SIGNALLED 0x4000			// buffer availability is signalled through the Win32 API (not supported: no module uses it)
+#define CAPABILITIES_AUTOSCAN 0x8000			// source supports scanning
+#define CAPABILITIES_PLP 0x10000				// DVB-S2/T2/C2 PLP/ISI capable
+#define CAPABILITIES_CI_CAM_NEEDS_PMT 0x20000	// the CI CAM interface needs a PMT rather than a CI-PMT
+#define CAPABILITIES_WINE_OK 0x40000			// source module works in WINE
+#define CAPABILITIES_ALP_TS 0x80000				// ALP packets carried over MPEG-2 TS
+
+// nUDPMulticastPort of the sources with CAPABILITIES_PLP. DVB-S2: PLS code << 14 | ISI
+#define SINGLE_STREAM -1
+#define STREAM_ISI(n) ((n) & 0xfff)
+#define STREAM_PLS(n) ((n) >> 14)
 
 // Routines exported from TSReader_SourceHelper.dll
 #ifdef  __cplusplus
@@ -133,6 +136,7 @@ int __cdecl  SourceHelper_GetATSCChannelFromFrequency(int nFrequency);
 BOOL __cdecl SourceHelper_DVBSTuneDialog(HWND hWnd);
 BOOL __cdecl SourceHelper_DVBTTuneDialog(HWND hWnd);
 BOOL __cdecl SourceHelper_DVBCTuneDialog(HWND hWnd);
+BOOL __cdecl SourceHelper_DVBC2TuneDialog(HWND hWnd);
 BOOL __cdecl SourceHelper_DSSTuneDialog(HWND hWnd);
 BOOL __cdecl SourceHelper_ATSCTuneDialog(HWND hWnd);
 BOOL __cdecl SourceHelper_ISDBTTuneDialog(HWND hWnd);
@@ -154,6 +158,20 @@ BOOL __cdecl SourceHelper_GetQAMHRCStatus();
 BOOL __cdecl SourceHelper_myGetOpenFileName(LPOPENFILENAME lpofn);
 BOOL __cdecl SourceHelper_GetTSReaderVersion(int * nMajor, int * nMinor, int * nBuild);
 BOOL __cdecl SourceHelper_GetProfileName(char * szBuffer);
+BOOL __cdecl SourceHelper_myGetOpenFileNameW(LPOPENFILENAMEW lpofn);
+void __cdecl SourceHelper_OutputDebugString(char * szDebugString);
+BOOL __cdecl SourceHelper_RunningOnWine();
+void __cdecl SourceHelper_LogRTPLoss(char * szFilename, int nCount, __int64 lnTimeDifference);
+BOOL __cdecl SourceHelper_GetProgramPIDs(int nProgramNumber, int * nPMTPID, int * nPCRPID, int * nPIDs);
+
+// Command-line parsing functions
+BOOL __cdecl SourceHelper_Parse_CommandLine_ATSC(char * szCommandLine, BOOL fQuiet, int * nFrequency);
+BOOL __cdecl SourceHelper_Parse_CommandLine_QAM(char * szCommandLine, BOOL fQuiet, int * nFrequency);
+BOOL __cdecl SourceHelper_Parse_CommandLine_DVBS(char * szCommandLine, BOOL fQuiet, int * nFrequency, int * nPolarity, int * nSymbolRate, int * nLNBFrequency, int * n22KHz, int * nDiSEqCInput);
+BOOL __cdecl SourceHelper_Parse_CommandLine_DVBT(char * szCommandLine, BOOL fQuiet, int * nFrequency, BOOL * fSpectrumInversion, int * nBandwidth);
+BOOL __cdecl SourceHelper_Parse_CommandLine_DVBC(char * szCommandLine, BOOL fQuiet, int * nFrequency, int * nSymbolRate, int * nQAM, BOOL * fSpectrumInversion, int * nBandwidth);
+BOOL __cdecl SourceHelper_Parse_CommandLine_ADV(char * szCommandLine, BOOL fQuiet, int * nFrequency, int * nPolarity, int * nSymbolRate, int * nLNBFrequency, int * n22KHz, int * nADVModulationMode, int * nCodeRate, int * nDiSEqCInput);
+BOOL __cdecl SourceHelper_Parse_CommandLine_DVBC2(char * szCommandLine, BOOL fQuiet, int * nFrequency, int * nBandwidth);
 
 // Sync functions
 BOOL __cdecl SourceHelper_StartSyncThread(PSOURCESTRUCT pss, BOOL fDSSMode);

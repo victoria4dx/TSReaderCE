@@ -130,6 +130,8 @@ DWORD WINAPI AACAudioDecoderThread(LPVOID lpv)
 					}
 					
 					pAAC = LocalAlloc(LPTR, sizeof(PARSEDAACAUDIO));
+					if (v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData)
+						memcpy(pAAC, v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData, sizeof(PARSEDAACAUDIO));	// stream header details
 					pAAC->channels = hInfo.channels;
 					pAAC->samplerate = hInfo.samplerate;
 					pAAC->sbr = hInfo.sbr;

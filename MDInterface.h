@@ -10,6 +10,8 @@ void MD__ChannelChange(int nProgramNumber,
 void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength);
 void MD__Shutdown();
 void MD__IPDataToFilters(int nPID, BYTE * pData, PMPEIPPACKET pmpeippacket);
+void MD__SourceRestart();
+void MD__PIDClick(int nPID);			// -1 for all the ones that are highlighted
 
 
 #define TSREADER_MDAPI_GET_PIDS				  0x01030000
@@ -19,3 +21,5 @@ void MD__IPDataToFilters(int nPID, BYTE * pData, PMPEIPPACKET pmpeippacket);
 
 typedef VOID (*Extern_IPData)(int nPID, BYTE * pData, PMPEIPPACKET pmpeippacket);
 typedef BOOL (*Extern_Descriptor_Decode) (BOOL fWantDescription, int nNetworkPID, BYTE * szDescriptor, char * szDecodedName);
+typedef VOID (*Extern_PID_Click)(int nPID);
+typedef VOID (*Extern_Source_Restart)();

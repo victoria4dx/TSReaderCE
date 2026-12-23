@@ -48,12 +48,14 @@ char * FormatCDTEntry(int nItemIndex);
 char * FormatDVBTOT();
 char * FormatTDTEntry(int nItemIndex);
 char * FormatMMTEntry(int nItemIndex);
-char * FormatESEntry(int nESPID);
+char * FormatESEntry(int nESPID, HTREEITEM hItem);
 char * FormatPMTEntry(int nPMTIndex, BOOL fHTMLMode);
 char * FormatSDTEntry(int nChannelNumber, BOOL fHTMLMode);
 char * FormatPAT(BOOL fIncludeHTMLTags, int nExportSITables);
 
 void FormatH264VideoParse(int nPMTIndex, int nESIndex, char * szOutput);
+void FormatH265VideoParse(int nPMTIndex, int nESIndex, char * szOutput);
+void FormatEAC3Parse(PPARSEDEAC3AUDIO pEAC3, char * szOutput);
 void FormatMPEG4VideoParse(int nPMTIndex, int nESIndex, char * szOutput);
 void FormatMPEGVideoParse(int nPMTIndex, int nESIndex, char * szOutput);
 void FormatMPEGAudioParse(PPARSEDMPEGAUDIO pMPEG, char * szOutput);

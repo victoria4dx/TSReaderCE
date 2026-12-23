@@ -4,6 +4,8 @@
 #include "Pegrpapi.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "charset_257.h"
+#include "charting_257.h"
 
 #ifdef PRO
  #include "fvd_mp4.h"
@@ -22,6 +24,7 @@ char * FormatTooltipPID(int nPID);
 BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsDTSAudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsEAC3OrAC4AudioStream(int nPMTProgramIndex, int nESIndex);
 void GetSourceInfoLine(int nLine, char * szOutput);
 
 // Stuff in CCDecoder (why there?)
@@ -84,6 +87,9 @@ BOOL CheckCommonGraphMessages(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 		{
 			int nChartIndex = GetWindowLong(hWnd, GWL_USERDATA);
 
+#ifndef LITE
+			Charts_SavePosition(nChartIndex, hWnd);
+#endif LITE
 			if (!v->fChartMinimizedFlag && !v->fChartMaximizedFlag)
 			{
 				RECT rcChartWindow;
@@ -119,6 +125,19 @@ BOOL CheckCommonGraphMessages(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 	case WM_SETFOCUS:
 		InvalidateThumbnails();
 		break;
+#ifndef LITE
+	case WM_COMMAND:
+		{
+			int nChartIndex = GetWindowLong(hWnd, GWL_USERDATA);
+
+			// The customization dialog of the chart was closed
+			if (HIWORD(wParam) == PEWN_CUSTOMIZEDLG && lParam != 0 && (HWND)lParam == v->m_hPE[nChartIndex])
+				Charts_SaveColors(nChartIndex);
+			else
+				return FALSE;
+		}
+		break;
+#endif LITE
 	default:
 		return FALSE;
 	}
@@ -134,9 +153,9 @@ void SaveChartData(int nChartIndex, char * szSaveData)
 	char szTemp[2048];
 
 	GetSystemTime(&st);
-	wsprintf(szTemp, "%04d%02d%02d,%02d%02d%02d,%s\r\n",
+	wsprintf(szTemp, "%04d%02d%02d,%02d%02d%02d:%03d,%s\r\n",
 			 st.wYear, st.wMonth, st.wDay,
-			 st.wHour, st.wMinute, st.wSecond,
+			 st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
 			 szSaveData);
 	WriteFile(v->hSaveDataFile[nChartIndex], szTemp, lstrlen(szTemp), &dwWritten, NULL);
 }
@@ -144,6 +163,10 @@ void SaveChartData(int nChartIndex, char * szSaveData)
 
 void Charting__UpdateQuickStyle(int nChartIndex)
 {
+#ifndef LITE
+	if (Charts_ApplyColors(nChartIndex))
+		return;
+#endif LITE
 	PEnset(v->m_hPE[nChartIndex], PEP_bBITMAPGRADIENTMODE, v->fChartGradientBitmap);
 	PEnset(v->m_hPE[nChartIndex], PEP_nQUICKSTYLE, v->nChartStyle);
 }
@@ -318,6 +341,9 @@ void AddVideoRateData(int nChartIndex)
 			case 0x02:	// mpeg-2 video
 			case 0x10:	// MPEG-4 video
 			case 0x1b:	// H.264 video
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 				fAddThisOne = TRUE;
 				break;
 			case 0x80:	// dc-ii video
@@ -423,6 +449,9 @@ LRESULT FAR PASCAL VideoBitrateChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 					case 0x02:	// mpeg-2 video
 					case 0x10:	// MPEG-4 video
 					case 0x1b:	// H.264 video
+					case 0x21:	// JPEG 2000 video
+					case 0x24:	// H.265 video
+					case 0x32:	// H.266 video
 						fAddThisOne = TRUE;
 						break;
 					case 0x80:	// dc-ii video
@@ -440,7 +469,7 @@ LRESULT FAR PASCAL VideoBitrateChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 						if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 						{
 							lstrcpy(szChannelName, " ");
-							lstrcat(szChannelName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+							Text_Copy(szChannelName + 1, 200, Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 						}
 						wsprintf(szTemp, "Program %d%s\t", v->pat.pmt[nPMTIndex].nProgramNumber, szChannelName);
 						lstrcat(szPointLabels, szTemp);
@@ -675,7 +704,7 @@ LRESULT FAR PASCAL MuxrateChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
 					if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 					{
 						lstrcpy(szChannelName, " ");
-						lstrcat(szChannelName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+						Text_Copy(szChannelName + 1, 200, Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 					}
 					wsprintf(szTemp, "Program %d%s\t", v->pat.pmt[nPMTIndex].nProgramNumber, szChannelName);
 					lstrcat(szPointLabels, szTemp);
@@ -900,6 +929,30 @@ void ProgramUsageCheckMaxRate(int nChartIndex, float * fBandwidth)
 	}
 }
 
+// Order of video, audio, virtual video, virtual audio and other in the bars, from the bottom up.
+// Kept per chart as "Program Usage Video First" can change while one is open.
+static int nUsageSubset[REAL_MAX_CHARTS][5];
+
+static void SetupUsageOrder(int nChartIndex)
+{
+	static int nVideoFirst[5] = {0, 2, 1, 3, 4};
+	static int nAudioFirst[5] = {3, 0, 4, 1, 2};
+	BOOL fVideoFirst = TRUE;
+
+#ifndef LITE
+	fVideoFirst = v->fProgramUsageVideoFirst;
+#endif LITE
+	memcpy(nUsageSubset[nChartIndex], fVideoFirst ? nVideoFirst : nAudioFirst, sizeof(nVideoFirst));
+}
+
+static void SetUsageBar(int nChartIndex, int nPoint, float * fBandwidth)
+{
+	int i;
+
+	for (i = 0; i < 5; i++)
+		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, nUsageSubset[nChartIndex][i], nPoint, &fBandwidth[i]);
+}
+
 void SetupProgramUsageData(int nChartIndex)
 {
 	int nPMTIndex, nESIndex;
@@ -935,6 +988,9 @@ void SetupProgramUsageData(int nChartIndex)
 			case 0x02:	// mpeg-2 video
 			case 0x10:	// MPEG-4 video
 			case 0x1b:	// H.264 video
+			case 0x21:	// JPEG 2000 video
+			case 0x24:	// H.265 video
+			case 0x32:	// H.266 video
 				nBitrateIndex = 0;
 				break;
 			case 0x80:	// dc-ii video
@@ -949,12 +1005,14 @@ void SetupProgramUsageData(int nChartIndex)
 			case 0x81:	// AC3 audio
 			case 0x83:	// LPCM audio
 			case 0x85:	// DTS audio
+			case 0x87:	// E-AC3 audio
 			case 0xe6:	// WMA9 audio
 				if (v->pat.pmt[nPMTIndex].es[nESIndex].nStreamType == 0x06)
 				{
 					if (   IsAC3AudioStream(nPMTIndex, nESIndex) == FALSE
 						&& IsPCMAudioStream(nPMTIndex, nESIndex) == FALSE
-						&& IsDTSAudioStream(nPMTIndex, nESIndex) == FALSE)
+						&& IsDTSAudioStream(nPMTIndex, nESIndex) == FALSE
+						&& IsEAC3OrAC4AudioStream(nPMTIndex, nESIndex) == FALSE)
 						break;
 				}
 				nBitrateIndex = 1;
@@ -975,11 +1033,7 @@ void SetupProgramUsageData(int nChartIndex)
 			bPIDList[nESPID] = 1;
 		}
 		ProgramUsageCheckMaxRate(nChartIndex, fBandwidth);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 0, s, &fBandwidth[0]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 1, s, &fBandwidth[1]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 2, s, &fBandwidth[2]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 3, s, &fBandwidth[3]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 4, s, &fBandwidth[4]);
+		SetUsageBar(nChartIndex, s, fBandwidth);
 		s++;
 #ifdef PRO
 		if (v->fSaveChartDataEnabled)
@@ -1017,11 +1071,7 @@ void SetupProgramUsageData(int nChartIndex)
 				fGhostBandwidth[4] += fPIDRate;
 		}
 		ProgramUsageCheckMaxRate(nChartIndex, fBandwidth);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 0, s, &fBandwidth[0]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 1, s, &fBandwidth[1]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 2, s, &fBandwidth[2]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 3, s, &fBandwidth[3]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 4, s, &fBandwidth[4]);
+		SetUsageBar(nChartIndex, s, fBandwidth);
 		s++;
 #ifdef PRO
 		if (v->fSaveChartDataEnabled)
@@ -1031,11 +1081,7 @@ void SetupProgramUsageData(int nChartIndex)
 		}
 #endif PRO
 		ProgramUsageCheckMaxRate(nChartIndex, fGhostBandwidth);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 0, s, &fGhostBandwidth[0]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 1, s, &fGhostBandwidth[1]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 2, s, &fGhostBandwidth[2]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 3, s, &fGhostBandwidth[3]);
-		PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 4, s, &fGhostBandwidth[4]);
+		SetUsageBar(nChartIndex, s, fGhostBandwidth);
 		s++;
 #ifdef PRO
 		if (v->fSaveChartDataEnabled)
@@ -1052,11 +1098,7 @@ void SetupProgramUsageData(int nChartIndex)
 	fPIDRate = ((float)v->dDisplayMuxRate / (float)v->nMuxRateCounter) * 8.0f;
 	fBandwidth[4]  = ((fPIDRate / 100.0f) * fPercent);
 	ProgramUsageCheckMaxRate(nChartIndex, fBandwidth);
-	PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 0, s, &fBandwidth[0]);
-	PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 1, s, &fBandwidth[1]);
-	PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 2, s, &fBandwidth[2]);
-	PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 3, s, &fBandwidth[3]);
-	PEvsetcellEx(v->m_hPE[nChartIndex], PEP_faYDATA, 4, s, &fBandwidth[4]);
+	SetUsageBar(nChartIndex, s, fBandwidth);
 #ifdef PRO
 	if (v->fSaveChartDataEnabled)
 	{
@@ -1085,6 +1127,7 @@ LRESULT FAR PASCAL ProgramUsageChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 			int nChartIndex = *((int*)lpcs->lpCreateParams);
 
 			v->fVideoMaxRate[nChartIndex] = 0.0f;
+			SetupUsageOrder(nChartIndex);
 			nProgramCount = GetProgramCount();
 			SendMessage(hWnd, WM_SETICON, ICON_BIG, (LPARAM)v->hDialogIcon);
 			SendMessage(hWnd, WM_SETTEXT, 0, (LPARAM)"Program Usage Chart");
@@ -1097,11 +1140,11 @@ LRESULT FAR PASCAL ProgramUsageChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 			PEnset(v->m_hPE[nChartIndex], PEP_nPOINTS, nProgramCount + 3);
 			PEnset(v->m_hPE[nChartIndex], PEP_nALTFREQTHRESHOLD, nProgramCount + 3 + 1); 
 			// subset labels //
-			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, 0, "Video" );
-			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, 1, "Audio" );
-			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, 2, "Virtual Video" );
-			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, 3, "Virtual Audio" );			
-			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, 4, "Other" );
+			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, nUsageSubset[nChartIndex][0], "Video" );
+			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, nUsageSubset[nChartIndex][1], "Audio" );
+			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, nUsageSubset[nChartIndex][2], "Virtual Video" );
+			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, nUsageSubset[nChartIndex][3], "Virtual Audio" );			
+			PEvsetcell( v->m_hPE[nChartIndex], PEP_szaSUBSETLABELS, nUsageSubset[nChartIndex][4], "Other" );
 			PEnset(v->m_hPE[nChartIndex], PEP_bXAXISVERTNUMBERING, TRUE);
 			PEnset(v->m_hPE[nChartIndex], PEP_nFORCEVERTICALPOINTS, PEFVP_VERT);
 
@@ -1144,7 +1187,7 @@ LRESULT FAR PASCAL ProgramUsageChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 					if (v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
 					{
 						lstrcpy(szChannelName, "-");
-						lstrcat(szChannelName, v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber]->szShortName);
+						Text_Copy(szChannelName + 1, 200, Text_ShortNameANSI(v->pat.pmt[nPMTIndex].nProgramNumber));
 					}
 					wsprintf(szTemp, "%d%s", v->pat.pmt[nPMTIndex].nProgramNumber, szChannelName);
 					PEvsetcell(v->m_hPE[nChartIndex], PEP_szaPOINTLABELS, nCellCount++, szTemp);
@@ -1160,7 +1203,12 @@ LRESULT FAR PASCAL ProgramUsageChartWindowProc(HWND hWnd, UINT uMsg, WPARAM wPar
 			}
 
 			// subset colors //
-			PEvsetEx(v->m_hPE[nChartIndex], PEP_dwaSUBSETCOLORS, 0, 5, dwColorArray, 0);
+			{
+				int i;
+
+				for (i = 0; i < 5; i++)
+					PEvsetcell(v->m_hPE[nChartIndex], PEP_dwaSUBSETCOLORS, nUsageSubset[nChartIndex][i], &dwColorArray[i]);
+			}
 
 			// Enable Stacked type charts //
 			PEnset(v->m_hPE[nChartIndex], PEP_bNOSTACKEDDATA, FALSE);
@@ -1433,7 +1481,7 @@ LRESULT FAR PASCAL VideoCompositionChartWindowProc(HWND hWnd, UINT uMsg, WPARAM 
 				if (v->pChannelData[nProgramNumber] != NULL)
 				{
 					lstrcpy(szChannelName, " ");
-					lstrcat(szChannelName, v->pChannelData[nProgramNumber]->szShortName);
+					Text_Copy(szChannelName + 1, 200, Text_ShortNameANSI(nProgramNumber));
 				}
 				wsprintf(szTemp, "Program %d%s", nProgramNumber, szChannelName);
 				PEszset(v->m_hPE[nChartIndex], PEP_szSUBTITLE, szTemp); 

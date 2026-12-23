@@ -48,14 +48,14 @@ endif()
 
 # ============================================================
 # TSReader_SourceHelper — built from source
-# Ordinals 1-48 are real implementations from the in-repo C source;
-# ordinals 49-63 are stubs (see TSReader_SourceHelper.c "Stubs for
-# SourceHelper functions added between 2008 and 2018"). Building it
+# Ordinals 1-48 come from the in-repo C source, the functions added
+# between 2008 and 2018 are in helper_257.c. Building it
 # ourselves means the VARIABLES struct layout always matches the host
 # regardless of MAX_SOURCE_MODULES, fixing KNOWN_ISSUES BA-1.
 # ============================================================
 add_library(TSReader_SourceHelper SHARED
     TSReader_SourceHelper/TSReader_SourceHelper.c
+    TSReader_SourceHelper/helper_257.c
     TSReader_SourceHelper/serial.c
     TSReader_SourceHelper/crc.c
     TSReader_SourceHelper/TSReader_SourceHelper.rc
@@ -72,6 +72,24 @@ target_link_libraries(TSReader_SourceHelper PRIVATE
     kernel32 user32 gdi32 advapi32 shell32
     ole32 oleaut32 comctl32 comdlg32 ws2_32 winmm
 )
+
+# ============================================================
+# TSReader_VLC: HTTP server the players read the stream from. Shares
+# VARIABLES with the host like TSReader_SourceHelper, so it has to be
+# built with it too: the TSReader_VLC.dll in the repo is older
+# ============================================================
+add_library(TSReader_VLC SHARED
+    TSReader_VLC/TSReader_VLC.cpp
+    TSReader_VLC/TSReader_VLC.rc
+    TSReader_VLC/TSReader_VLC.def
+)
+target_include_directories(TSReader_VLC PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${CMAKE_CURRENT_SOURCE_DIR}/Md/MULTIDEC
+)
+target_link_libraries(TSReader_VLC PRIVATE kernel32 user32 ws2_32)
 
 # ============================================================
 # libfaad2 (pre-built DLL + import library)
@@ -202,6 +220,7 @@ set(TSREADER_SOURCES
     settings.c
     util.c
     archive.c
+    archive_257.c
     charting.c
     ControlServer.c
     EITServer.c
@@ -214,6 +233,11 @@ set(TSREADER_SOURCES
     reed-solomon.c
     RokuTelnetInterface.c
     sky_epg.c
+    charset_257.c
+    epg_257.c
+    ui_257.c
+    record_257.c
+    switches_257.c
     sky_huffman.c
     StreamMonitor.c
     TitleThumbnails.c
@@ -229,6 +253,18 @@ set(TSREADER_SOURCES
     MPEGAudio.c
     MPEG2Decoder.c
     H264Decoder.c
+    H265Decoder.c
+    es_parse.c
+    scte35.c
+    scte104.c
+    scte_app.c
+    charting_257.c
+    viewers_257.c
+    network_257.c
+    source_257.c
+    stats_257.c
+    t2mi.c
+    cs_257.c
     MPEG4Decoder.c
     VC1Decoder.c
     SoftCSA.c
@@ -240,6 +276,10 @@ set(TSREADER_SOURCES
 add_executable(TSReader WIN32
     ${TSREADER_SOURCES}
     TSReader.rc
+    # Embedded, for version 6 of the common controls. The linker embeds a manifest of its own, so
+    # Windows ignores the file next to the program. With version 5 the profile browser has no toolbar
+    # and tooltips don't work: the structures of today's SDK are too large for it
+    TSReaderPro.exe.manifest
 )
 
 target_include_directories(TSReader PRIVATE
@@ -282,10 +322,12 @@ target_link_libraries(TSReader PRIVATE
     libvo_prebuilt
     PEGRPCS
     kernel32 user32 gdi32 advapi32 shell32
-    ole32 oleaut32 uuid setupapi comctl32
+    ole32 oleaut32 uuid mfuuid setupapi comctl32
     winmm ws2_32 wininet comdlg32 winspool
     odbc32 odbccp32
 )
+
+add_dependencies(TSReader TSReader_VLC)
 
 # Copy runtime DLLs (TSReader_SourceHelper.dll is now built directly
 # into $<TARGET_FILE_DIR:TSReader> by its own CMake target above)

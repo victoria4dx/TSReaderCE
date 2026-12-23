@@ -4,8 +4,12 @@
 #include <winsock.h>
 #include <shlobj.h>
 #include "tsreader.h"
+#include "scte35.h"
 #include "bcdmux.h"
 #include "util.h"
+#include "epg_257.h"
+#include "charset_257.h"
+#include "network_257.h"
 #include "dn_huffman.h"
 
 extern PVARIABLES v;
@@ -581,7 +585,7 @@ void ParseDVBEITPacket(BYTE * pSectionPointer, int nPacketLength)
 			int nMJD, nStartTime, nDuration;
 			int nYear, nMonth, nDay;
 			char szShortEventDescription[4096] = {0};
-			char szLongEventDescription[4096] = {0};
+			char szLongEventDescription[16384] = {0};
 
 			// Get data from each event
 			memset(&thiseitevent, 0, sizeof(thiseitevent));
@@ -628,7 +632,6 @@ void ParseDVBEITPacket(BYTE * pSectionPointer, int nPacketLength)
 						{
 							unsigned int nLength = pSectionPointer[5];
 							unsigned char * pText = &pSectionPointer[6];
-							unsigned int k;
 
 							if (v->fEITLanguageFilterEnabled)
 							{
@@ -639,60 +642,42 @@ void ParseDVBEITPacket(BYTE * pSectionPointer, int nPacketLength)
 							thiseitevent.nFlags |= EIT_FLAG_SHORT_EVENT;
 							if (nLength > 0)
 							{
-								while ( ((*pText & 0x7f) < 0x20) && (nLength > 0) )
-								{
-									nLength--;
-									pText++;
-								}
-								for (k = 0; k < nLength; k++)
-								{
-									thiseitevent.szEventName[k] = *pText++;
-									if ((BYTE)thiseitevent.szEventName[k] == 0x80 || (BYTE)thiseitevent.szEventName[k] == 0x87)
-										thiseitevent.szEventName[k] = ' ';
-								}
-								thiseitevent.szEventName[k] = '\0';
+								thiseitevent.nNameCharSet = Text_Store(thiseitevent.szEventName, sizeof(thiseitevent.szEventName), pText, nLength);
+								pText += nLength;
 								nLength = *pText++;		// text_length
 								if (nLength > 0)
-								{
-									int o = 0;
-									for (k = 0; k < nLength; k++)
-									{
-										if (*pText < ' ' || *pText == 0x80 || *pText == 0x87)
-										{
-											pText++;
-										}
-										else
-											szShortEventDescription[o++] = *pText++;
-									}
-									szShortEventDescription[o] = 0;
-								}
+									thiseitevent.nShortCharSet = Text_Store(szShortEventDescription, sizeof(szShortEventDescription), pText, nLength);
 							}
 						}
 						break;
 					case 0x4e:			// extended event descriptor
 						{
-							int nTextLength;
-							int nLengthOfItems = pSectionPointer[6];
+							// Long texts come in several of these. The items are pairs like "Director" and a name
 							unsigned char * pText = &pSectionPointer[7];
+							unsigned char * pEnd = &pSectionPointer[nDescriptorLength];
+							unsigned char * pItemsEnd = pText + pSectionPointer[6];
+							int nTextLength;
+
+							if (v->fEITLanguageFilterEnabled)
+							{
+								if (memcmp(v->szEITLanguageFilterLanguage, &pSectionPointer[3], 3) != 0)
+									goto LogDefaultEITDescriptor;
+							}
 
 							thiseitevent.nFlags |= EIT_FLAG_LONG_EVENT;
-							pText += nLengthOfItems;		// skip to text
-							nTextLength = (*pText++) & 0xff;	// get length of text
-							if (nTextLength > 0)
+							while (pText < pItemsEnd && pItemsEnd < pEnd)
 							{
-								int k;
-								int o = 0;
-
-								for (k = 0; k < nTextLength; k++)
-								{
-									if (*pText < ' ' || *pText == 0x80 || *pText == 0x87) 
-									{
-										pText++;
-									}
-									else
-										szLongEventDescription[o++] = *pText++;
-								}
-								szLongEventDescription[o] = '\0';
+								nTextLength = min(*pText, pItemsEnd - pText - 1);
+								Text_Append(szLongEventDescription, sizeof(szLongEventDescription), &thiseitevent.nLongCharSet, pText + 1, nTextLength);
+								if (nTextLength > 0)
+									Text_Append(szLongEventDescription, sizeof(szLongEventDescription), &thiseitevent.nLongCharSet, " ", 1);
+								pText += 1 + nTextLength;
+							}
+							pText = pItemsEnd;
+							if (pText < pEnd)
+							{
+								nTextLength = min(*pText, pEnd - pText - 1);
+								Text_Append(szLongEventDescription, sizeof(szLongEventDescription), &thiseitevent.nLongCharSet, pText + 1, nTextLength);
 							}
 						}
 						break;
@@ -840,6 +825,7 @@ LogDefaultEITDescriptor:
 									{
 										pCurrent->szLongEventDescription = LocalAlloc(LPTR, lstrlen(szLongEventDescription) + 1 + 4);
 										lstrcpy(pCurrent->szLongEventDescription, szLongEventDescription);
+										pCurrent->nLongCharSet = thiseitevent.nLongCharSet;
 									}
 								}
 								break;
@@ -1241,29 +1227,12 @@ void ParseDVBSDTPacket(BYTE * pSectionPointer, int nPacketLength)
 								{
 									int nLength = pSectionPointer[3];
 									unsigned char * pText;
-									int k;
-									int nOutput = 0;
 
 									pText = &pSectionPointer[4];
-									for (k = 0; k < nLength; k++)
-									{
-										if (*pText == 0x86 || *pText == 0x87 || *pText < 0x06)
-											pText++;
-										else
-											thischanneldata.szLongName[nOutput++] = *pText++;
-									}
-									thischanneldata.szLongName[nOutput] = '\0';
-									
+									thischanneldata.nLongNameCharSet = Text_Store(thischanneldata.szLongName, sizeof(thischanneldata.szLongName), pText, nLength);
+									pText += nLength;
 									nLength = *pText++;								
-									nOutput = 0;
-									for (k = 0; k < nLength; k++)
-									{
-										if (*pText == 0x86 || *pText == 0x87 || *pText < 0x06)
-											pText++;
-										else
-											thischanneldata.szShortName[nOutput++] = *pText++;
-									}
-									thischanneldata.szShortName[nOutput] = '\0';
+									thischanneldata.nShortNameCharSet = Text_Store(thischanneldata.szShortName, sizeof(thischanneldata.szShortName), pText, nLength);
 								}
 								//break;		// DON'T BREAK - we want to save this descriptor too
 							default:
@@ -1647,7 +1616,7 @@ BOOL ParsePMTPacket(BYTE * pSectionPointer, int nPacketLength, int nCurrentProgr
 				{
 					if (v->pat.pmt[nPMTIndex].fCompleted)
 					{
-						if (v->pat.pmt[nPMTIndex].nVersionNumber != nVersionNumber)
+						if (v->pat.pmt[nPMTIndex].nVersionNumber != nVersionNumber && !v->fIgnorePMTVersionChanges)
 						{
 							// PMT change!
 							int nESIndex;
@@ -1673,6 +1642,9 @@ BOOL ParsePMTPacket(BYTE * pSectionPointer, int nPacketLength, int nCurrentProgr
 								memset(&v->pat.pmt[nPMTIndex].es[nESIndex], 0, sizeof(v->pat.pmt[nPMTIndex].es[nESIndex]));
 								LeaveCriticalSection(&v->csThumbnails);
 							}
+#ifndef LITE
+							SCTE35_FreeProgram(nPMTIndex);
+#endif LITE
 							if (v->pat.pmt[nPMTIndex].hPCRTreeItem != NULL)
 							{
 								SendMessage(v->hDlgSIParser, WM_USER + 6, 0, (LPARAM)v->pat.pmt[nPMTIndex].hPCRTreeItem);	// removes the ES tree item
@@ -1714,6 +1686,10 @@ BOOL ParsePMTPacket(BYTE * pSectionPointer, int nPacketLength, int nCurrentProgr
 							{
 								v->pat.pmt[nPMTIndex].es[i].nESPID = nESPID;
 								PIDManagement(TRUE, nESPID, TRUE);
+								// The first stream of this program is H.264 although the PMT says it's private data
+								if (v->nForceH264ProgramNumber != 0 && i == 0 && nStreamType == 0x06
+									&& v->pat.pmt[nPMTIndex].nProgramNumber == v->nForceH264ProgramNumber)
+									nStreamType = 0x1b;
 								v->pat.pmt[nPMTIndex].es[i].nStreamType = nStreamType;
 								v->pat.pmt[nPMTIndex].es[i].pDescriptors = NULL;
 								if (nESInfoLength)
@@ -1731,6 +1707,10 @@ BOOL ParsePMTPacket(BYTE * pSectionPointer, int nPacketLength, int nCurrentProgr
 										}
 									}
 								}
+#ifndef LITE
+								if (nStreamType == 0x86 && IsSCTE35Stream(nPMTIndex, i))
+									SCTE35_AddStream(nPMTIndex, nESPID);
+#endif LITE
 								break;
 							}
 						}
@@ -1750,6 +1730,9 @@ ParsePMTPacket_SkipES:
 		} while (nSectionLength > 4);
 		if (nPMTIndex != -1)
 		{
+#ifndef LITE
+			MarkSCTE35Program(nPMTIndex);
+#endif LITE
 			v->pat.pmt[nPMTIndex].fCompleted = TRUE;
 		}
 		pSectionPointer += 4; // skip CRC
@@ -1768,6 +1751,35 @@ ParsePMTPacket_Windup:
 // UDP packet header - 8 bytes
 
 BOOL fSyncedUDPPacket = FALSE;
+
+// Keeps the destination ports that were seen for an IP address
+static void AddUDPPort(PIPENTRY pIP, BYTE * pPacket, int nLength)
+{
+	int nHeader = 40, i;
+	WORD wPort;
+
+	if (nLength < 20)
+		return;
+	if (pIP->nIPVersion == 4)
+	{
+		if ((((pPacket[6] << 8) + pPacket[7]) & 0x1fff) != 0)		// only the first fragment has the ports
+			return;
+		nHeader = (pPacket[0] & 0x0f) * 4;
+	}
+	if (nHeader + 4 > nLength)
+		return;
+	wPort = (pPacket[nHeader + 2] << 8) + pPacket[nHeader + 3];
+	for (i = 0; i < pIP->nUDPPorts; i++)
+	{
+		if (pIP->wUDPPort[i] == wPort)
+			return;
+	}
+	if (i < MAX_UDP_PORTS)
+	{
+		pIP->wUDPPort[i] = wPort;
+		pIP->nUDPPorts++;
+	}
+}
 
 void ParseIPPacket(BYTE * pSectionPointer, int nPacketLength, int nPID, int nBufferNumber)
 {
@@ -1997,6 +2009,8 @@ void ParseIPPacket(BYTE * pSectionPointer, int nPacketLength, int nPID, int nBuf
 
 					fAddit = FALSE;
 					pCurrentIP->nPacketCount++;
+					if (pCurrentIP->dwProtocol == IP_UDP_ID)
+						AddUDPPort(pCurrentIP, &pSectionPointer[12 + llc_snap_offset], mpe.section_length + 3 - 4 - 12 - llc_snap_offset);
 					switch(pCurrentIP->dwProtocol)
 					{
 					case IP_UDP_ID: // UDP
@@ -2129,6 +2143,8 @@ void ParseIPPacket(BYTE * pSectionPointer, int nPacketLength, int nPID, int nBuf
 				pCurrentIP->dwProtocol = mpe.IPv6Header_NextHeader;
 			}
 			pCurrentIP->nIPVersion = mpe.IPHeader_Version;
+			if (pCurrentIP->dwProtocol == IP_UDP_ID)
+				AddUDPPort(pCurrentIP, &pSectionPointer[12 + llc_snap_offset], mpe.section_length + 3 - 4 - 12 - llc_snap_offset);
 			pCurrentIP->hIPMacItem = pCurrentMac->hIPMacItem;
 			PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_IP_IP, (LPARAM)pCurrentIP);
 		}
@@ -2302,6 +2318,65 @@ ParsePATPacket_Windup:
 	return fRetVal;
 }
 
+static void StoreATSCTime(DWORD system_time, int GPS_UTC_offset, int daylight_savings)
+{
+	SYSTEMTIME st;
+
+	system_time -= GPS_UTC_offset;
+
+	ConvertATSCDateTime(system_time, &st);
+	v->dvbtdt.nYear = st.wYear;
+	v->dvbtdt.nMonth = st.wMonth;
+	v->dvbtdt.nDay = st.wDay;
+	v->dvbtdt.nHour = st.wHour;
+	v->dvbtdt.nMinute = st.wMinute;
+	v->dvbtdt.nSecond = st.wSecond;
+	v->dvbtdt.nDaylightSavings = daylight_savings;
+	v->dvbtdt.nGPSOffset = GPS_UTC_offset;
+	v->dvbtdt.fSTTSeen = TRUE;
+	PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_TDT, 0);
+}
+
+// The first frequency of a T2 delivery system descriptor. nLength includes the tag and the length
+static BOOL GetDVBT2Frequency(BYTE * pDescriptor, int nLength, int * pnFrequency)
+{
+	int nOffset = 10;					// tag, length, extension, PLP, system (2), flags (2), cell (2)
+
+	if (nLength < 8 || pDescriptor[2] != 0x04)
+		return FALSE;
+	if (pDescriptor[7] & 1)				// several frequencies for time-frequency slicing
+	{
+		if (nLength < 11 || pDescriptor[10] < 4)
+			return FALSE;
+		nOffset++;
+	}
+	if (nLength < nOffset + 4)
+		return FALSE;
+	*pnFrequency = pDescriptor[nOffset] << 24 | pDescriptor[nOffset + 1] << 16 | pDescriptor[nOffset + 2] << 8 | pDescriptor[nOffset + 3];
+	if (*pnFrequency == -1)
+		*pnFrequency = 0;
+	return TRUE;
+}
+
+// The first frequency of the terrestrial delivery system descriptor of ISDB, in MHz. The tag is a private one elsewhere,
+// so all of the frequencies (in units of 1/7 MHz) have to be ones that television uses
+static BOOL GetISDBTFrequency(BYTE * pDescriptor, int nLength, int * pnFrequency)
+{
+	int i;
+
+	if (nLength < 6 || (nLength & 1))
+		return FALSE;
+	for (i = 4; i < nLength; i += 2)
+	{
+		int nFrequency = (pDescriptor[i] << 8 | pDescriptor[i + 1]) / 7;
+
+		if (nFrequency < 90 || nFrequency > 900)
+			return FALSE;
+	}
+	*pnFrequency = (pDescriptor[4] << 8 | pDescriptor[5]) / 7;
+	return TRUE;
+}
+
 BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength)
 {
 	int nTableID, nSectionLength;
@@ -2454,6 +2529,9 @@ BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength)
 						thischanneldata.nModulationMode = modulation_mode;
 						thischanneldata.fATSC = TRUE;
 						thischanneldata.nSourceID = source_id;
+						thischanneldata.fHidden = (pSectionPointer[26] & 0x10) != 0;
+						thischanneldata.fHideGuide = (pSectionPointer[26] & 0x02) != 0;
+						thischanneldata.nServiceType = pSectionPointer[27] & 0x3f;
 
 						for (j = 0; j < 7; j++)
 							thischanneldata.szShortName[j] = pSectionPointer[j * 2 + 1];
@@ -2646,6 +2724,9 @@ BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength)
 							thischanneldata.nModulationMode = modulation_mode;
 							thischanneldata.fATSC = TRUE;
 							thischanneldata.nSourceID = source_id;
+							thischanneldata.fHidden = hidden;
+							thischanneldata.fHideGuide = hide_guide;
+							thischanneldata.nServiceType = service_type;
 							lstrcpy(thischanneldata.szShortName, short_name);
 							if (v->pChannelData[thischanneldata.nChannelNumber] == NULL)
 							{
@@ -2776,23 +2857,7 @@ BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength)
 				int daylight_savings = pSectionPointer[14] << 8 | pSectionPointer[15];
 
 				if (v->nNetworkPID != 0x0010)
-				{
-					SYSTEMTIME st;
-
-					system_time -= GPS_UTC_offset;
-
-					ConvertATSCDateTime(system_time, &st);
-					v->dvbtdt.nYear = st.wYear;
-					v->dvbtdt.nMonth = st.wMonth;
-					v->dvbtdt.nDay = st.wDay;
-					v->dvbtdt.nHour = st.wHour;
-					v->dvbtdt.nMinute = st.wMinute;
-					v->dvbtdt.nSecond = st.wSecond;
-					v->dvbtdt.nDaylightSavings = daylight_savings;
-					v->dvbtdt.nGPSOffset = GPS_UTC_offset;
-					v->dvbtdt.fSTTSeen = TRUE;
-					PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_TDT, 0);
-				}
+					StoreATSCTime(system_time, GPS_UTC_offset, daylight_savings);
 			}
 			break;
 		default:
@@ -2809,6 +2874,78 @@ BOOL ParsePSIPPacket(BYTE * pSectionPointer, int nPacketLength)
 
 	return TRUE;
 
+}
+
+// The tables of a cable network (SCTE 65), all on one PID
+static void NewSCTE65Entry(int nItem)
+{
+	PostMessage(v->hDlgSIParser, WM_USER + 2, SI_PARSER_NIT, nItem);
+}
+
+void ParseSCTE65Packet(BYTE * pSectionPointer, int nPacketLength)
+{
+	while (nPacketLength > 0)
+	{
+		int nTableID, nSectionLength;
+		BOOL fCRCGood;
+
+		if (*pSectionPointer == 0xff)
+		{
+			pSectionPointer++;
+			nPacketLength--;
+			continue;
+		}
+		if (nPacketLength < 3)
+			return;
+		nTableID = pSectionPointer[0];
+		nSectionLength = ((pSectionPointer[1] << 8 | pSectionPointer[2]) & 0xfff) + 3;
+		if (nSectionLength < 8 || nSectionLength > nPacketLength)
+			return;
+
+		fCRCGood = SourceHelper_CRC_Check(pSectionPointer, nSectionLength) == TRUE;
+		if (v->nNetworkPID == -1 && fCRCGood && Scte65_IsTable(nTableID))
+		{
+			v->nNetworkPID = SCTE65_PID;
+			v->nSIParserPackets[SI_PARSER_STATS_NIT] = 0;
+		}
+		if (v->nNetworkPID != SCTE65_PID)
+			return;
+
+		if (nTableID >= 0xc2 && nTableID <= 0xc5)
+		{
+			v->nSIParserPackets[SI_PARSER_STATS_NIT]++;
+			if (!fCRCGood)
+				v->nSIParserCRCs[SI_PARSER_STATS_NIT]++;
+			if (fCRCGood || v->fIgnoreTableCRCErrors)
+			{
+				SCTE65TIME time;
+
+				switch(nTableID)
+				{
+				case 0xc2:
+					Scte65_ParseNIT(pSectionPointer, nSectionLength, NewSCTE65Entry);
+					break;
+				case 0xc3:
+					Scte65_ParseNTT(pSectionPointer, nSectionLength, NewSCTE65Entry);
+					break;
+				case 0xc4:
+					Scte65_ParseSVCT(pSectionPointer, nSectionLength, NewSCTE65Entry);
+					break;
+				case 0xc5:
+					if (Scte65_ParseSTT(pSectionPointer, nSectionLength, &time))
+						StoreATSCTime(time.dwSystemTime, time.nGPSOffset, time.nDaylightSavings);
+					break;
+				}
+			}
+		}
+		else
+		{
+			// These are the ones of ATSC, and the function checks the CRC
+			ParsePSIPPacket(pSectionPointer, nSectionLength);
+		}
+		pSectionPointer += nSectionLength;
+		nPacketLength -= nSectionLength;
+	}
 }
 
 BOOL ParseCATPacket(BYTE * pSectionPointer, int nPacketLength)
@@ -3490,6 +3627,9 @@ void ParseISDBBITPacket(BYTE * pSectionPointer, int nPacketLength)
 						memset(&v->pat.pmt[nPMTIndex].es[nESIndex], 0, sizeof(v->pat.pmt[nPMTIndex].es[nESIndex]));
 						LeaveCriticalSection(&v->csThumbnails);
 					}
+#ifndef LITE
+					SCTE35_FreeProgram(nPMTIndex);
+#endif LITE
 					if (v->pat.pmt[nPMTIndex].hPCRTreeItem != NULL)
 					{
 						SendMessage(v->hDlgSIParser, WM_USER + 6, 0, (LPARAM)v->pat.pmt[nPMTIndex].hPCRTreeItem);	// removes the ES tree item
@@ -3630,7 +3770,8 @@ void ParseDVBNITPacket(BYTE * pSectionPointer, int nPacketLength)
 	int nNetworkDescriptorsLength;
 	int nVersionNumber;
 	BYTE * pNetworkDescriptorPtr;
-	char szNetworkName[256];
+	char szNetworkName[128];
+	int nNetworkNameCharSet = 0;
 
 	memset(szNetworkName, 0, sizeof(szNetworkName));
 	do
@@ -3723,16 +3864,8 @@ void ParseDVBNITPacket(BYTE * pSectionPointer, int nPacketLength)
 				switch(nDescriptorTag)
 				{
 				case 0x40: // network name descriptor
-					{
-						int k;
-						char * pText;
-
-						memset(szNetworkName, 0, sizeof(szNetworkName));
-						pText = &pSectionPointer[2];
-						for (k = 0; k < nDescriptorLength - 2; k++)
-							szNetworkName[k] = *pText++;
-						break;
-					}
+					nNetworkNameCharSet = Text_Store(szNetworkName, sizeof(szNetworkName), &pSectionPointer[2], nDescriptorLength - 2);
+					break;
 #ifdef PRO
 				case 0x4a:
 					set_buf(BM_PARSER_THREAD, &pSectionPointer[2], 0, FALSE);
@@ -3835,6 +3968,7 @@ void ParseDVBNITPacket(BYTE * pSectionPointer, int nPacketLength)
 							v->pNITData[nNITIndex]->nNetworkID = nNetworkID;
 							v->pNITData[nNITIndex]->nVersionNumber = nVersionNumber;
 							lstrcpy(v->pNITData[nNITIndex]->szNetworkName, szNetworkName);
+							v->pNITData[nNITIndex]->nNetworkNameCharSet = nNetworkNameCharSet;
 							if (nTableID == 0x40)
 								v->pNITData[nNITIndex]->fThisTS = TRUE;
 							if (nNetworkDescriptorsLength)
@@ -3893,6 +4027,11 @@ void ParseDVBNITPacket(BYTE * pSectionPointer, int nPacketLength)
 								case 0x5a:	// terrestrial delivery system descriptor
 									v->pNITData[nNITIndex]->nType = NIT_DVBT;
 									v->pNITData[nNITIndex]->nFrequency = pSectionPointer[2] << 24 | pSectionPointer[3] << 16 | pSectionPointer[4] << 8 | pSectionPointer[5];
+									if (v->pNITData[nNITIndex]->nFrequency == -1)		// the real one is in other descriptors
+									{
+										v->pNITData[nNITIndex]->nFrequency = 0;
+										goto ParseDVBNIT_AddDescriptor;
+									}
 									v->pNITData[nNITIndex]->dvbt.nBandwidth = (pSectionPointer[6] >> 5) & 7;
 									v->pNITData[nNITIndex]->dvbt.nConstellation = (pSectionPointer[7] >> 6) & 3;
 									v->pNITData[nNITIndex]->dvbt.nHierarchyInformation = (pSectionPointer[7] >> 3) & 7;
@@ -3901,6 +4040,19 @@ void ParseDVBNITPacket(BYTE * pSectionPointer, int nPacketLength)
 									v->pNITData[nNITIndex]->dvbt.nGuardInterval = (pSectionPointer[8] >> 3) & 3;
 									v->pNITData[nNITIndex]->dvbt.nTransmissionMode = (pSectionPointer[8] >> 1) & 3;
 									v->pNITData[nNITIndex]->dvbt.nOtherFrequencyFlag = pSectionPointer[8] & 1;
+									goto ParseDVBNIT_AddDescriptor;
+									break;
+								case 0x7f:	// extension descriptor
+									if (GetDVBT2Frequency(pSectionPointer, nDescriptorLength, &v->pNITData[nNITIndex]->nFrequency))
+										v->pNITData[nNITIndex]->nType = NIT_DVBT2;
+									goto ParseDVBNIT_AddDescriptor;
+									break;
+								case 0xfa:	// terrestrial delivery system descriptor of ISDB
+									if (GetISDBTFrequency(pSectionPointer, nDescriptorLength, &v->pNITData[nNITIndex]->nFrequency))
+									{
+										v->pNITData[nNITIndex]->nType = NIT_ISDBT;
+										v->fISDB = TRUE;
+									}
 									goto ParseDVBNIT_AddDescriptor;
 									break;
 								case 0x83:	// logical channel number

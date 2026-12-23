@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "TSReader.h"
+#include "switches_257.h"
 
 #ifdef PRO
 //#define CC_TRACE
@@ -9,10 +10,24 @@
 #include "bcdmux.h"
 #include "CCDecoder.h"
 #include "util.h"
+#include "charset_257.h"
+#include "cs_257.h"
 
+// v->nCCDumpOptions
 #define CC_DUMP_RAW_USER		0x00000001
 #define CC_DUMP_EIA_608			0x00000002
-#define CC_DUMP_EIA_708			0x00000004
+#define CC_DUMP_CEA_708			0x00000004
+#define CC_DUMP_PTS_DTS			0x00000008
+#define CC_RAW_USER				0x00000010
+#define CC_RAW_608_ODD			0x00000020
+#define CC_RAW_608_EVEN			0x00000040
+#define CC_RAW_708				0x00000080
+#define CC_TEXT_CC1				0x00000100
+#define CC_TEXT_CC2				0x00000200
+#define CC_TEXT_CC3				0x00000400
+#define CC_TEXT_CC4				0x00000800
+#define CC_TEXT_708				0x00001000
+#define CC_TEXT_708_UTF8		0x00002000
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -32,6 +47,47 @@ WCHAR e3Char[32];
 char codeMessage1[512];
 char codeMessage2[512];	
 char codeMessage3[1024];
+
+// The log and the files that are written next to it
+enum
+{
+	CCLOG_MAIN,
+	CCLOG_RAW_USER,
+	CCLOG_RAW_608_ODD,
+	CCLOG_RAW_608_EVEN,
+	CCLOG_RAW_708,
+	CCLOG_TEXT_CC1,
+	CCLOG_TEXT_708 = CCLOG_TEXT_CC1 + 4,
+	CCLOG_FILES = CCLOG_TEXT_708 + 8
+};
+
+static const struct
+{
+	int nOption;
+	char * szExtension;
+} cclogfiles[CCLOG_FILES] = {
+	{ 0,				NULL },
+	{ CC_RAW_USER,		".user-data-raw" },
+	{ CC_RAW_608_ODD,	".eia608-odd-raw" },
+	{ CC_RAW_608_EVEN,	".eia608-even-raw" },
+	{ CC_RAW_708,		".cea708-raw" },
+	{ CC_TEXT_CC1,		".cc1.txt" },
+	{ CC_TEXT_CC2,		".cc2.txt" },
+	{ CC_TEXT_CC3,		".cc3.txt" },
+	{ CC_TEXT_CC4,		".cc4.txt" },
+	{ CC_TEXT_708,		".cc-708-1.txt" },
+	{ CC_TEXT_708,		".cc-708-2.txt" },
+	{ CC_TEXT_708,		".cc-708-3.txt" },
+	{ CC_TEXT_708,		".cc-708-4.txt" },
+	{ CC_TEXT_708,		".cc-708-5.txt" },
+	{ CC_TEXT_708,		".cc-708-6.txt" },
+	{ CC_TEXT_708,		".cc-708-7.txt" },
+	{ CC_TEXT_708,		".cc-708-8.txt" }
+};
+
+static SRWLOCK srwCCLog = SRWLOCK_INIT;		// the decoder thread writes while the window or the Control Server stops it
+static HANDLE hCCLogFile[CCLOG_FILES];
+static char szCCLogBase[MAX_PATH];			// without extension
 
 #include "CCDecoder_Strings.h"
 #endif PRO
@@ -197,6 +253,133 @@ void read_vui_parameters(sps_t* sps, bs_t* b)
 }
 
 #ifdef PRO
+static void WriteCCLog(int nFile, void * pData, int nLength)
+{
+	DWORD dwWritten;
+
+	AcquireSRWLockExclusive(&srwCCLog);
+	if (hCCLogFile[nFile] != NULL)
+		WriteFile(hCCLogFile[nFile], pData, nLength, &dwWritten, NULL);
+	ReleaseSRWLockExclusive(&srwCCLog);
+}
+
+static void WriteCCLogCharacter(int nFile, WCHAR c, int nCodePage)
+{
+	char szOutput[8];
+	int nLength;
+
+	if (hCCLogFile[nFile] == NULL)
+		return;
+	if (c == 0x266a && nCodePage != CP_UTF8)
+		c = '#';							// the musical note would become a carriage return
+	nLength = WideCharToMultiByte(nCodePage, 0, &c, 1, szOutput, sizeof(szOutput), NULL, NULL);
+	WriteCCLog(nFile, szOutput, nLength);
+}
+
+// The next character of CC1 - CC4 replaces the last one
+static void StepBackCCLog(int nFile)
+{
+	AcquireSRWLockExclusive(&srwCCLog);
+	if (hCCLogFile[nFile] != NULL)
+		SetFilePointer(hCCLogFile[nFile], -1, NULL, FILE_CURRENT);
+	ReleaseSRWLockExclusive(&srwCCLog);
+}
+
+static void Log608Text(int nPage, WCHAR c)
+{
+	if (nPage < 4)
+		WriteCCLogCharacter(CCLOG_TEXT_CC1 + nPage, c, 1252);
+}
+
+static void Log708Text(int nService, WCHAR c)
+{
+	if (nService >= 1 && nService <= 8)
+		WriteCCLogCharacter(CCLOG_TEXT_708 + nService - 1, c, (v->nCCDumpOptions & CC_TEXT_708_UTF8) ? CP_UTF8 : CP_ACP);
+}
+
+static void CCLogFileName(int nFile, char * szFilename)
+{
+	lstrcpy(szFilename, szCCLogBase);
+	lstrcat(szFilename, cclogfiles[nFile].szExtension);
+}
+
+// Also used by the Control Server
+void CaptionLogStop()
+{
+	int i;
+
+	v->fCCLogActive = FALSE;
+	AcquireSRWLockExclusive(&srwCCLog);
+	for (i = 0; i < CCLOG_FILES; i++)
+	{
+		DWORD dwSize;
+
+		if (hCCLogFile[i] == NULL)
+			continue;
+		dwSize = GetFileSize(hCCLogFile[i], NULL);
+		CloseHandle(hCCLogFile[i]);
+		hCCLogFile[i] = NULL;
+		if (i >= CCLOG_TEXT_708 && dwSize <= (DWORD)((v->nCCDumpOptions & CC_TEXT_708_UTF8) ? 3 : 0))
+		{
+			char szFilename[MAX_PATH];
+
+			// Nothing for this service
+			CCLogFileName(i, szFilename);
+			DeleteFile(szFilename);
+		}
+	}
+	ReleaseSRWLockExclusive(&srwCCLog);
+}
+
+BOOL CaptionLogStart(char * szFilename)
+{
+	static char szTitle[] = {"TSReader Caption Log Data\r\n\r\n"};
+	char * szFolder, * szExtension;
+	BOOL fOK = TRUE;
+	int i;
+
+	if (lstrlen(szFilename) >= MAX_PATH - 24)
+		return FALSE;
+	CaptionLogStop();
+	lstrcpy(szCCLogBase, szFilename);
+	szFolder = strrchr(szCCLogBase, '\\');
+	szExtension = strrchr(szCCLogBase, '.');
+	if (szExtension != NULL && (szFolder == NULL || szExtension > szFolder))
+		*szExtension = '\0';
+
+	AcquireSRWLockExclusive(&srwCCLog);
+	for (i = 0; i < CCLOG_FILES && fOK; i++)
+	{
+		char szThisFile[MAX_PATH];
+		DWORD dwWritten;
+
+		if (i == CCLOG_MAIN)
+			lstrcpy(szThisFile, szFilename);
+		else if (v->nCCDumpOptions & cclogfiles[i].nOption)
+			CCLogFileName(i, szThisFile);
+		else
+			continue;
+		hCCLogFile[i] = CreateFile(szThisFile, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (hCCLogFile[i] == INVALID_HANDLE_VALUE)
+		{
+			hCCLogFile[i] = NULL;
+			fOK = FALSE;
+		}
+		else if (i == CCLOG_MAIN)
+			WriteFile(hCCLogFile[i], szTitle, lstrlen(szTitle), &dwWritten, NULL);
+		else if (i >= CCLOG_TEXT_708 && (v->nCCDumpOptions & CC_TEXT_708_UTF8))
+			WriteFile(hCCLogFile[i], "\xef\xbb\xbf", 3, &dwWritten, NULL);
+	}
+	ReleaseSRWLockExclusive(&srwCCLog);
+	if (!fOK)
+	{
+		CaptionLogStop();
+		return FALSE;
+	}
+	v->fCCLogActive = TRUE;
+	return TRUE;
+}
+
 void Scroll608Page(int nPage, BYTE bEvenField)
 {
 	int nRow, nCol;
@@ -209,6 +392,17 @@ void Scroll608Page(int nPage, BYTE bEvenField)
 	ccv->n608CursorRow[nWritePage]--;
 }
 
+static void New608Line(BYTE bEvenField)
+{
+	int nWritePage = ccv->n608WriteChannel + (bEvenField * 2);
+
+	Log608Text(nWritePage, '\r');
+	Log608Text(nWritePage, '\n');
+	ccv->n608CursorColumn[nWritePage] = 0;
+	if (ccv->n608CursorRow[nWritePage]++ == CAPTION_ROWS - 1)
+		Scroll608Page(ccv->n608WriteChannel, bEvenField);
+}
+
 void Write608Character(WCHAR c, BYTE bEvenField)
 {
 	if (ccv->n608WriteChannel != -1)
@@ -216,12 +410,9 @@ void Write608Character(WCHAR c, BYTE bEvenField)
 		int nWritePage = ccv->n608WriteChannel + (bEvenField * 2);
 
 		ccv->b608DisplayBuffer[nWritePage][ccv->n608CursorRow[nWritePage]][ccv->n608CursorColumn[nWritePage]] = c;
+		Log608Text(nWritePage, c);
 		if (ccv->n608CursorColumn[nWritePage]++ == CAPTION_COLUMNS - 1)
-		{
-			ccv->n608CursorColumn[nWritePage] = 0;
-			if (ccv->n608CursorRow[nWritePage]++ == CAPTION_ROWS - 1)
-				Scroll608Page(ccv->n608WriteChannel, bEvenField);
-		}
+			New608Line(bEvenField);
 	}
 }
 
@@ -236,27 +427,68 @@ void Scroll708Page(int nService)
 	ccv->n708CursorRow[nService]--;
 }
 
+static void New708Line(int nService)
+{
+	Log708Text(nService, '\r');
+	Log708Text(nService, '\n');
+	ccv->n708CursorColumn[nService] = 0;
+	if (ccv->n708CursorRow[nService]++ == CAPTION_ROWS - 1)
+		Scroll708Page(nService);
+}
+
+void Write708Character(int nService, WCHAR c)
+{
+	ccv->b708DisplayBuffer[nService][ccv->n708CursorRow[nService]][ccv->n708CursorColumn[nService]] = c;
+	Log708Text(nService, c);
+	if (ccv->n708CursorColumn[nService]++ == CAPTION_COLUMNS - 1)
+		New708Line(nService);
+}
+
 WCHAR Translate708CharacterSet(BYTE c)
 {
 	switch(c)
 	{
 	default:
 		return c;
-	case 0xff:		// musical note
+	case 0x7f:		// musical note
+	case 0xff:
 		return 0x266a;
 	}
-	return 0x20;
 }
 
-void Write708Character(int nService, BYTE c)
+// The characters after EXT1 (0x10)
+static WCHAR Translate708Extended(BYTE c)
 {
-	ccv->b708DisplayBuffer[nService][ccv->n708CursorRow[nService]][ccv->n708CursorColumn[nService]] = Translate708CharacterSet(c);
-	if (ccv->n708CursorColumn[nService]++ == CAPTION_COLUMNS - 1)
+	static const struct
 	{
-		ccv->n708CursorColumn[nService] = 0;
-		if (ccv->n708CursorRow[nService]++ == CAPTION_ROWS - 1)
-			Scroll708Page(nService);
-	}
+		BYTE bCode;
+		WCHAR c;
+	} extended[] = {
+		{ 0x20, ' ' }, { 0x21, 0xa0 }, { 0x25, 0x2026 }, { 0x2a, 0x160 }, { 0x2c, 0x152 }, { 0x30, 0x2588 },
+		{ 0x31, 0x2018 }, { 0x32, 0x2019 }, { 0x33, 0x201c }, { 0x34, 0x201d }, { 0x35, 0x2022 }, { 0x39, 0x2122 },
+		{ 0x3a, 0x161 }, { 0x3c, 0x153 }, { 0x3d, 0x2120 }, { 0x3f, 0x178 }, { 0x76, 0x215b }, { 0x77, 0x215c },
+		{ 0x78, 0x215d }, { 0x79, 0x215e }, { 0x7a, 0x2502 }, { 0x7b, 0x2510 }, { 0x7c, 0x2514 }, { 0x7d, 0x2500 },
+		{ 0x7e, 0x2518 }, { 0x7f, 0x250c }
+	};
+	int i;
+
+	for (i = 0; i < sizeof(extended) / sizeof(extended[0]); i++)
+		if (extended[i].bCode == c)
+			return extended[i].c;
+	return '_';
+}
+
+// The 16 bit characters after P16 (0x18): KS X 1001 in Korea. 0 if there is no such character
+static WCHAR Translate708P16(WORD w)
+{
+	char szCharacter[2];
+	WCHAR cOutput[2];
+
+	if (w < 0x100)
+		return w >= ' ' && w != 0xff ? w : 0;
+	szCharacter[0] = w >> 8;
+	szCharacter[1] = w & 0xff;
+	return MultiByteToWideChar(949, MB_ERR_INVALID_CHARS, szCharacter, 2, cOutput, 2) == 1 ? cOutput[0] : 0;
 }
 
 void InitCCDecoder()
@@ -283,7 +515,7 @@ void InitCCDecoder()
 	e1Char[1] = 0xb0; 	// Degree
 	e1Char[2] = 0xbd; 	// 1/2
 	e1Char[3] = 0xbf; 	// upside down ?
-	e1Char[4] = 0x99; 	// TM mark
+	e1Char[4] = 0x2122; // TM mark
 	e1Char[5] = 0xa2; 	// cent symbol
 	e1Char[6] = 0xa3; 	// English pound symbol
 	e1Char[7] = 0x266a;	// Musical notes
@@ -312,8 +544,8 @@ void InitCCDecoder()
 	e2Char[9] = 0x27;	// Plain single quote (')
 	e2Char[10] = 0x5F;	// EM Dash (_)
 	e2Char[11] = 0xa9;	// Copyright mark
-	e2Char[12] = 0x99;	// Service Mark (SM)  - NOTE: using TM instead!!!
-	e2Char[13] = 0x95;	// Round Bullet;
+	e2Char[12] = 0x2122;	// Service Mark (SM)  - NOTE: using TM instead!!!
+	e2Char[13] = 0x2022;	// Round Bullet;
 	e2Char[14] = 0x201c;	// Opening quote (using ")
 	e2Char[15] = 0x201d;	// Closing quote (using ")
 
@@ -507,12 +739,10 @@ void cntrlCodeMisc(int type, int cc, BYTE cc_even_field)
 		case 13:	// (CR)  Carriage return
 			if (ccv->n608WriteChannel != -1)
 			{
-				if (ccv->n608CursorColumn[ccv->n608WriteChannel] > 0)
-				{
-					ccv->n608CursorColumn[ccv->n608WriteChannel] = 0;
-					if (ccv->n608CursorRow[ccv->n608WriteChannel]++ == CAPTION_ROWS - 1)
-						Scroll608Page(ccv->n608WriteChannel, cc_even_field);
-				}				
+				if ((ccv->n608WriteChannel & 3) != channel - 1)
+					ccv->n608WriteChannel = channel - 1;
+				if (ccv->n608CursorColumn[ccv->n608WriteChannel + (cc_even_field * 2)] > 0)
+					New608Line(cc_even_field);
 			}
 			break;
 		}
@@ -626,6 +856,7 @@ void cntrlCodeExtChar(int type, int cc, BYTE bEvenField)
 	int codeU = cc >> 8;
 	int codeL = cc & 0xFF;
 	int channel = ((codeU & 0x08) >> 3) + 1;
+	int nWritePage = channel - 1 + (bEvenField * 2);
 
 	ccv->n608WriteChannel = channel - 1;
 
@@ -647,13 +878,16 @@ void cntrlCodeExtChar(int type, int cc, BYTE bEvenField)
 	sprintf(codeMessage1,"Extended Character");
 	sprintf(codeMessage2,"(%c)", ccv->currentChar[0]);
 #endif CC_TRACE
-	if (ccv->n608CursorColumn[ccv->n608WriteChannel])
-		ccv->n608CursorColumn[ccv->n608WriteChannel]--;
+	if (ccv->n608CursorColumn[nWritePage])
+	{
+		ccv->n608CursorColumn[nWritePage]--;
+		StepBackCCLog(CCLOG_TEXT_CC1 + nWritePage);
+	}
 	Write608Character(ccv->currentChar[0], bEvenField);
 	InvalidateRect(v->hWndCCDisplay, NULL, FALSE);
 }
 
-void xdsCapture(int cc)
+void xdsCapture(int cc, int nField)
 {
 	int controlCode = cc >> 8;
 	int type = cc & 0xff;
@@ -661,10 +895,10 @@ void xdsCapture(int cc)
 	// Control codes 1, 3, 5, 7, 9, 11, 13 are start codes.  Restart the process.
 	if ((controlCode % 2) && (controlCode <= 13))
 	{
-		ccv->xdsPosition = 0;
-		ccv->xdsLastControlCode = controlCode;
-		ccv->xdsLastType = type;
-		ccv->xdsState = XDS_COLLECT_DATA;
+		ccv->xdsPosition[nField] = 0;
+		ccv->xdsLastControlCode[nField] = controlCode;
+		ccv->xdsLastType[nField] = type;
+		ccv->xdsState[nField] = XDS_COLLECT_DATA;
 		return;
 	}
 
@@ -672,9 +906,9 @@ void xdsCapture(int cc)
 	// Reset if we are doing so.  (Legally, this is an acceptable situation but it is currently 
 	// not implemented.)
 	// Continuation types are: 2,4,6,8,10,12,14
-	if ( ((controlCode % 2) == 0) && (ccv->xdsState != XDS_COLLECT_DATA) )
+	if ( ((controlCode % 2) == 0) && (ccv->xdsState[nField] != XDS_COLLECT_DATA) )
 	{
-		ccv->xdsState = XDS_COLLECT_DATA;
+		ccv->xdsState[nField] = XDS_COLLECT_DATA;
 #ifdef CC_TRACE
 		sprintf(codeMessage2,"%s %s", xdsClassType[controlCode], "ERROR: Continuation of unknown packet");
 		sprintf(codeMessage3,"");
@@ -684,16 +918,16 @@ void xdsCapture(int cc)
 
 	// If all the data has been collected (packet END encountered) then process the packet
 	// otherwise, save data in the buffer and construct the packet.
-	if (controlCode == 0x0F && (ccv->xdsState == XDS_COLLECT_DATA))
+	if (controlCode == 0x0F && (ccv->xdsState[nField] == XDS_COLLECT_DATA))
 	{
-		if (ccv->xdsPosition)
+		if (ccv->xdsPosition[nField])
 		{
-			int nXDSIndex = ccv->xdsLastControlCode << 8 | ccv->xdsLastType;
+			int nXDSIndex = ccv->xdsLastControlCode[nField] << 8 | ccv->xdsLastType[nField];
 			memset(ccv->bXDSBuffer[nXDSIndex], 0, sizeof(ccv->bXDSBuffer[nXDSIndex]));
-			memcpy(ccv->bXDSBuffer[nXDSIndex], ccv->xdsBuffer, ccv->xdsPosition);
-			ccv->bXDSLength[nXDSIndex] = ccv->xdsPosition;
+			memcpy(ccv->bXDSBuffer[nXDSIndex], ccv->xdsBuffer[nField], ccv->xdsPosition[nField]);
+			ccv->bXDSLength[nXDSIndex] = ccv->xdsPosition[nField];
 		}
-		ccv->xdsState = XDS_IDLE;
+		ccv->xdsState[nField] = XDS_IDLE;
 		InvalidateRect(v->hWndCCDisplay, NULL, FALSE);
 		return;
 	}
@@ -1530,6 +1764,8 @@ void channelClass(int type, char * szXDSDecode, BYTE * pXDSData, BYTE bXDSIndex)
 void cc608(int cc, BYTE bEvenField)
 {
 	int type;
+	int nField = bEvenField != 0;
+	BOOL fXDS = bEvenField || v->fCCXDSOnBothFields;
 
 	if (bEvenField)
 		ccv->nCaptionAreaCount[COUNTER_CC608_F2] += 2;
@@ -1556,33 +1792,36 @@ void cc608(int cc, BYTE bEvenField)
 	}
 #endif CC_RAW_OUTPUT
 
-	//if (bEvenField && cc)
-	if (cc)
+	// Both fields have a packet of their own: field 1 usually has captions between the pairs of a packet in field 2
+	if (cc && fXDS)
 	{
-		if (ccv->xdsState == XDS_COLLECT_DATA)
+		if (ccv->xdsState[nField] == XDS_COLLECT_DATA)
 		{
 			BYTE next_value = (cc >> 8 & 0x7f);
 			if (next_value < 0x10)
 			{
-				xdsCapture(cc);
+				xdsCapture(cc, nField);
 				return;
 			}
 			else if (next_value < 0x20)
 			{
-				ccv->xdsState = XDS_IDLE;
+				ccv->xdsState[nField] = XDS_IDLE;
 			}
 			else
 			{
-				ccv->xdsBuffer[ccv->xdsPosition++] = (cc >> 8) & 0x7f;
-				ccv->xdsBuffer[ccv->xdsPosition++] = cc & 0x7f;
-				if (ccv->xdsPosition > 32)
+				ccv->xdsBuffer[nField][ccv->xdsPosition[nField]++] = (cc >> 8) & 0x7f;
+				ccv->xdsBuffer[nField][ccv->xdsPosition[nField]++] = cc & 0x7f;
+				if (ccv->xdsPosition[nField] > 32)
 				{
-					ccv->xdsState = XDS_IDLE;
+					ccv->xdsState[nField] = XDS_IDLE;
 				}
 			}
 			return;
 		}
 	}
+
+	if (cc == 0x2c14)		// some encoders send this one with its bytes swapped
+		cc = 0x142c;
 
 	// Determine what type of data we have
 	type = GetCCDataType(cc);
@@ -1615,7 +1854,8 @@ void cc608(int cc, BYTE bEvenField)
 		cntrlCodeExtChar(type, cc, bEvenField); 
 		break;
 	case TYPE_XDS:
-		xdsCapture(cc); 
+		if (fXDS)
+			xdsCapture(cc, nField);
 		break; 
 	default:
 		unknownType(cc); 
@@ -1667,6 +1907,29 @@ static int b708EscapeByteCounter[] = {
 		6  // 0x9f DFx
 };
 
+static void Start708Escape(int service_number, BYTE c, int nRemaining)
+{
+	ccv->b708EscapeBuffer[service_number][0] = c;
+	ccv->n708EscapeOffset[service_number] = 1;
+	ccv->n708EscapeRemaining[service_number] = nRemaining;
+	ccv->n708BlockStatus[service_number] = CC708_BLOCK_ESCAPE;
+}
+
+static void Add708Escape(int service_number, BYTE c)
+{
+	if (ccv->n708EscapeOffset[service_number] < sizeof(ccv->b708EscapeBuffer[service_number]))
+		ccv->b708EscapeBuffer[service_number][ccv->n708EscapeOffset[service_number]++] = c;
+}
+
+static void Check708Escape(int service_number)
+{
+	if (ccv->n708EscapeRemaining[service_number] == 0)
+	{
+		ccv->n708BlockStatus[service_number] = CC708_BLOCK_CHARACTER;
+		Parse708Escape(ccv->b708EscapeBuffer[service_number], service_number);
+	}
+}
+
 void Parse708Block(BYTE * b708Block, int service_number, int block_size)
 {
 	int i;
@@ -1674,57 +1937,90 @@ void Parse708Block(BYTE * b708Block, int service_number, int block_size)
 	ccv->f708ServiceActive[service_number] = TRUE;
 	for (i = 0; i < block_size; i++)
 	{
+		BYTE c = b708Block[i];
+		WCHAR cOutput;
+
 		switch(ccv->n708BlockStatus[service_number])
 		{
 		case CC708_BLOCK_CHARACTER:
-			if (b708Block[i] >= 0x80 && b708Block[i] <= 0x9f)
+			if (c >= 0x80 && c <= 0x9f)
 			{
-				ccv->b708EscapeBuffer[service_number][0] = b708Block[i];
-				ccv->n708EscapeOffset[service_number] = 1;
-				ccv->n708EscapeRemaining[service_number] = b708EscapeByteCounter[b708Block[i] - 0x80];
-				if (ccv->n708EscapeRemaining[service_number])
-					ccv->n708BlockStatus[service_number] = CC708_BLOCK_ESCAPE;
-				else
-					Parse708Escape(ccv->b708EscapeBuffer[service_number], service_number);
+				Start708Escape(service_number, c, b708EscapeByteCounter[c - 0x80]);
+				Check708Escape(service_number);
 			}
-			else if (b708Block[i] < 0x20)
+			else if (c >= 0x20)
 			{
-				switch(b708Block[i])
+				if (c != 0xff)
+					Write708Character(service_number, Translate708CharacterSet(c));
+			}
+			else
+			{
+				switch(c)
 				{
 				case 13:		// CR
 					if (ccv->n708CursorColumn[service_number] > 0)
-					{
-						ccv->n708CursorColumn[service_number] = 0;
-						if (ccv->n708CursorRow[service_number]++ == CAPTION_ROWS - 1)
-							Scroll708Page(service_number);
-					}				
+						New708Line(service_number);
 					break;
 				case 8:		// Backspace
 					if (ccv->n708CursorColumn[service_number])
 						ccv->n708CursorColumn[service_number]--;
 					break;
-				}
-			} else
-			{				
-				// write the byte
-				switch(b708Block[i])
-				{
-				case 0xff:
+				case 0x10:	// EXT1
+					Start708Escape(service_number, c, 0);
+					ccv->n708BlockStatus[service_number] = CC708_BLOCK_EXT1;
+					break;
+				case 0x12:	// 2.8.57 doesn't expect a parameter for this one
+					break;
+				case 0x18:	// P16
+					ccv->n708BlockStatus[service_number] = CC708_BLOCK_P16_1;
 					break;
 				default:
-					Write708Character(service_number, b708Block[i]);
+					if (c > 0x10)
+						Start708Escape(service_number, c, c < 0x18 ? 1 : 2);
 					break;
 				}
 			}
 			break;
 		case CC708_BLOCK_ESCAPE:
-			ccv->b708EscapeBuffer[service_number][ccv->n708EscapeOffset[service_number]++] = b708Block[i];
+			Add708Escape(service_number, c);
 			ccv->n708EscapeRemaining[service_number]--;
-			if (ccv->n708EscapeRemaining[service_number] == 0)
+			Check708Escape(service_number);
+			break;
+		case CC708_BLOCK_EXT1:
+			if ((c >= 0x20 && c < 0x80) || c >= 0xa0)
 			{
-				Parse708Escape(ccv->b708EscapeBuffer[service_number], service_number);
 				ccv->n708BlockStatus[service_number] = CC708_BLOCK_CHARACTER;
+				Write708Character(service_number, Translate708Extended(c));
+				break;
 			}
+			Add708Escape(service_number, c);
+			if (c >= 0x90)
+			{
+				ccv->n708BlockStatus[service_number] = CC708_BLOCK_VARIABLE;
+				break;
+			}
+			ccv->n708BlockStatus[service_number] = CC708_BLOCK_ESCAPE;
+			if (c < 0x20)
+				ccv->n708EscapeRemaining[service_number] = c >> 3;
+			else
+				ccv->n708EscapeRemaining[service_number] = c < 0x88 ? 4 : 5;
+			Check708Escape(service_number);
+			break;
+		case CC708_BLOCK_VARIABLE:
+			Add708Escape(service_number, c);
+			ccv->n708EscapeRemaining[service_number] = c & 0x3f;
+			ccv->n708BlockStatus[service_number] = CC708_BLOCK_ESCAPE;
+			Check708Escape(service_number);
+			break;
+		case CC708_BLOCK_P16_1:
+			ccv->w708P16[service_number] = c << 8;
+			ccv->n708BlockStatus[service_number] = CC708_BLOCK_P16_2;
+			break;
+		case CC708_BLOCK_P16_2:
+			ccv->n708BlockStatus[service_number] = CC708_BLOCK_CHARACTER;
+			cOutput = Translate708P16((WORD)(ccv->w708P16[service_number] | c));
+			if (cOutput)
+				Write708Character(service_number, cOutput);
 			break;
 		}
 	}
@@ -1739,7 +2035,7 @@ void Parse708Packet(BYTE * b708Packet, int nPacketLength)
 
 		if (service_number == 7 && block_size != 0)
 		{
-			int extended_service_number = b708Packet[1] >> 2;
+			int extended_service_number = b708Packet[1] & 0x3f;
 			service_number = extended_service_number;
 			b708Packet++;
 			nPacketLength--;
@@ -1766,7 +2062,7 @@ cc708_retry_parse:
 		if (cc_type == 3)
 		{
 			int nSequence = cc1 >> 6;
-			int nLength = cc1 & 0x3f;
+			int nLength = (cc1 & 0x3f) ? cc1 & 0x3f : 64;
 
 			// Check sequence
 			if (ccv->n708PacketSequence == -1)
@@ -1786,7 +2082,10 @@ cc708_retry_parse:
 			ccv->n708CurrentPacketLength = (nLength * 2) - 1 - 1; //(less the 1 below)
 			ccv->n708PacketWriteOffset = 0;
 			ccv->b708Packet[ccv->n708PacketWriteOffset++] = cc2;
-			ccv->n708PacketState = CC708_PACKET_RECEIVE;
+			if (ccv->n708CurrentPacketLength)
+				ccv->n708PacketState = CC708_PACKET_RECEIVE;
+			else
+				Parse708Packet(ccv->b708Packet, ccv->n708PacketWriteOffset);
 		}
 		else
 		{
@@ -1849,7 +2148,6 @@ void DumpUserDataBuffer(BYTE * pUserData, int nUserDataLength)
 	while (i < nUserDataLength)
 	{
 		int nCharacterCounter = 0;
-		DWORD dwWritten;
 		char szHexDump[1024] = {""};
 		char szASCIIDump[1024] = {""};
 
@@ -1873,7 +2171,7 @@ void DumpUserDataBuffer(BYTE * pUserData, int nUserDataLength)
 
 		wsprintf(szTemp, "%c-%02d: %s %s\r\n", cPicture, ccv->nTemporalReference, szHexDump, szASCIIDump);
 		//OutputDebugString(szTemp);
-		WriteFile(v->hCCLogFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
+		WriteCCLog(CCLOG_MAIN, szTemp, lstrlen(szTemp));
 	}
 }
 
@@ -1956,8 +2254,20 @@ void SendIPCaptions()
 	}
 }
 
+static void LogRaw(int nFile, BYTE cc_data_1, BYTE cc_data_2)
+{
+	BYTE bData[2];
+
+	if (hCCLogFile[nFile] == NULL)
+		return;
+	bData[0] = cc_data_1;
+	bData[1] = cc_data_2;
+	WriteCCLog(nFile, bData, sizeof(bData));
+}
+
 void BufferATSC708User(BYTE cc_data_1, BYTE cc_data_2, BYTE cc_type)
 {
+	LogRaw(CCLOG_RAW_708, cc_data_1, cc_data_2);
 	switch(ccv->nPictureCodingType)
 	{
 	case MPEG2_PICTURE_I:		// I-frame?
@@ -1975,14 +2285,15 @@ void BufferATSC708User(BYTE cc_data_1, BYTE cc_data_2, BYTE cc_type)
 		break;
 	}
 
-	if (ccv->nIFrame708Count == MAX_BUFFERED_PICTURE_DATA)
+	if (ccv->nIFrame708Count + 3 > MAX_BUFFERED_PICTURE_DATA)
 		ccv->nIFrame708Count = 0;
-	if (ccv->nPFrame708Count == MAX_BUFFERED_PICTURE_DATA)
+	if (ccv->nPFrame708Count + 3 > MAX_BUFFERED_PICTURE_DATA)
 		ccv->nPFrame708Count = 0;
 }
 
 void Buffer608Data(BYTE cc_data_1, BYTE cc_data_2, BYTE cc_type)
 {
+	LogRaw(cc_type ? CCLOG_RAW_608_EVEN : CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 	switch(ccv->nPictureCodingType)
 	{
 	case MPEG2_PICTURE_I:		// I-frame?
@@ -2000,15 +2311,14 @@ void Buffer608Data(BYTE cc_data_1, BYTE cc_data_2, BYTE cc_type)
 		break;
 	}
 
-	if (ccv->nIFrame608Count == MAX_BUFFERED_PICTURE_DATA)
+	if (ccv->nIFrame608Count + 3 > MAX_BUFFERED_PICTURE_DATA)
 		ccv->nIFrame608Count = 0;
-	if (ccv->nPFrame608Count == MAX_BUFFERED_PICTURE_DATA)
+	if (ccv->nPFrame608Count + 3 > MAX_BUFFERED_PICTURE_DATA)
 		ccv->nPFrame608Count = 0;
 }
 
 void DumpEIA608Raw(char * szSystem, int cc1, int cc2, int field_number)
 {
-	DWORD dwWritten;
 	char szTemp[256];
 	char cCC1 = cc1;
 	char cCC2 = cc2;
@@ -2023,13 +2333,11 @@ void DumpEIA608Raw(char * szSystem, int cc1, int cc2, int field_number)
 
 	wsprintf(szTemp, " %s: EIA-608: field = %d cc1 = %02x(%c) cc2 = %02x(%c)\r\n",
 			 szSystem, field_number, cc1, cCC1, cc2, cCC2);
-	OutputDebugString(szTemp);
-	WriteFile(v->hCCLogFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
+	WriteCCLog(CCLOG_MAIN, szTemp, lstrlen(szTemp));
 }
 
-void DumpEIA708Raw(char * szSystem, int cc1, int cc2, int field_number)
+void DumpCEA708Raw(char * szSystem, int cc1, int cc2, int field_number)
 {
-	DWORD dwWritten;
 	char szTemp[256];
 	char cCC1 = cc1;
 	char cCC2 = cc2;
@@ -2039,9 +2347,9 @@ void DumpEIA708Raw(char * szSystem, int cc1, int cc2, int field_number)
 	if (cCC2 < ' ' || cCC2 == 0x7f)
 		cCC2 = '.';
 
-	wsprintf(szTemp, " %s: EIA-708: type = %d cc1 = %02x(%c) cc2 = %02x(%c)\r\n",
+	wsprintf(szTemp, " %s: CEA-708: type = %d cc1 = %02x(%c) cc2 = %02x(%c)\r\n",
 			 szSystem, field_number, cc1, cCC1, cc2, cCC2);
-	WriteFile(v->hCCLogFile, szTemp, lstrlen(szTemp), &dwWritten, NULL);
+	WriteCCLog(CCLOG_MAIN, szTemp, lstrlen(szTemp));
 }
 
 void CCParseSystemSCTE20()
@@ -2064,7 +2372,7 @@ void CCParseSystemSCTE20()
 
 			if (line_offset == 11)
 			{
-				//if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
+				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 					DumpEIA608Raw(szSystem, ReverseBits(cc1 & 0x7f), ReverseBits(cc2 & 0x7f), field_number);
 
 				if (field_number == 1)
@@ -2104,10 +2412,12 @@ void CCParseSystemCCUBE()
 			int cc_data_2 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			int repeater = get_bits(BM_CC_THREAD, 8);
 			cc608(cc_data_1 << 8 | cc_data_2, 0);
+			LogRaw(CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 			if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 				DumpEIA608Raw(szSystem, cc_data_1, cc_data_2, 0);
 			if (repeater == 0x04 && cc_data_1 < 0x20)
 			{
+				LogRaw(CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 					DumpEIA608Raw(szSystem, cc_data_1, cc_data_2, 0);
 				cc608(cc_data_1 << 8 | cc_data_2, 0);
@@ -2120,11 +2430,13 @@ void CCParseSystemCCUBE()
 			int cc_data_1 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			int cc_data_2 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			cc608(cc_data_1 << 8 | cc_data_2, 0);
+			LogRaw(CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 			if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 				DumpEIA608Raw(szSystem, cc_data_1, cc_data_2, 0);
 			cc_data_1 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			cc_data_2 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			cc608(cc_data_1 << 8 | cc_data_2, 0);
+			LogRaw(CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 			if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 				DumpEIA608Raw(szSystem, cc_data_1, cc_data_2, 0);
 		}
@@ -2138,6 +2450,7 @@ void CCParseSystemCCUBE()
 			int cc_data_1 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 			int cc_data_2 = get_bits(BM_CC_THREAD, 8) & 0x7f;
 
+			LogRaw(CCLOG_RAW_608_ODD, cc_data_1, cc_data_2);
 			if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_608))
 				DumpEIA608Raw(szSystem, cc_data_1, cc_data_2, 0);
 
@@ -2195,8 +2508,8 @@ void CCParseSystemATSC()
 			{
 				BufferATSC708User(cc_data_1, cc_data_2, cc_type);
 				ccv->nCaptionAreaCount[COUNTER_CC708] += 2;
-				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_708))
-					DumpEIA708Raw(szSystem, cc_data_1, cc_data_2, cc_type);
+				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_CEA_708))
+					DumpCEA708Raw(szSystem, cc_data_1, cc_data_2, cc_type);
 			}
 		}
 	}
@@ -2289,8 +2602,8 @@ void CCParseSystem32133f()
 			{
 				BufferATSC708User(cc1, cc2, cc_type);
 				ccv->nCaptionAreaCount[COUNTER_CC708] += 2;
-				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_EIA_708))
-					DumpEIA708Raw(szSystem, cc1, cc2, cc_type);
+				if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_CEA_708))
+					DumpCEA708Raw(szSystem, cc1, cc2, cc_type);
 			}
 		}
 	}
@@ -2300,6 +2613,7 @@ void ParseUserData(BYTE * pUserData, int nUserDataLength)
 {
 	if (v->fCCLogActive && (v->nCCDumpOptions & CC_DUMP_RAW_USER))
 		DumpUserDataBuffer(pUserData, nUserDataLength);
+	WriteCCLog(CCLOG_RAW_USER, pUserData, nUserDataLength);
 
 	ccv->nUserDataCount += nUserDataLength;
 
@@ -2307,6 +2621,12 @@ void ParseUserData(BYTE * pUserData, int nUserDataLength)
 	{
 		DWORD ATSC_identifier = get_bits(BM_CC_THREAD, 32);
 		BYTE user_data_type_code = get_bits(BM_CC_THREAD, 8);
+		if (ATSC_identifier == 0x44544731)		// "DTG1", active format description: captions can follow
+		{
+			get_bits(BM_CC_THREAD, 8);
+			ATSC_identifier = get_bits(BM_CC_THREAD, 32);
+			user_data_type_code = get_bits(BM_CC_THREAD, 8);
+		}
 		if (user_data_type_code == 0x03 && ATSC_identifier == 0x47413934)
 		{
 			// ATSC format
@@ -2404,194 +2724,18 @@ void ParseUserData(BYTE * pUserData, int nUserDataLength)
 	}
 }
 
-void ExtractH264UserData(BYTE * pPESPacket, int nPESLength)
+static void PictureUserData(BYTE * pUserData, int nLength, void * pContext)
 {
-	int nCurrentPos = 0;
-	sps_t sps_storage;
-	sps_t* sps = &sps_storage;
-
-	memset(sps, 0, sizeof(sps_t));
-	while (nCurrentPos < nPESLength - 4)
-	{
-		if (   pPESPacket[nCurrentPos + 0] == 0x00
-			&& pPESPacket[nCurrentPos + 1] == 0x00
-			&& pPESPacket[nCurrentPos + 2] == 0x01)
-		{
-			switch (pPESPacket[nCurrentPos + 3] & 0x1f)
-			{
-			case 6:		// Supplemental enhancement information (SEI)
-				{
-					int nSEIOffset = nCurrentPos + 4;
-
-					while (nSEIOffset < nPESLength - 2)
-					{
-						int payloadSize = 0;
-						int payloadType = 0;
-
-						if (   pPESPacket[nSEIOffset + 0] == 0x00
-							&& pPESPacket[nSEIOffset + 1] == 0x00
-							&& pPESPacket[nSEIOffset + 2] == 0x01)
-						{
-							break;
-						}
-						if (pPESPacket[nSEIOffset] == 0xff)
-						{
-							payloadType += 255;
-							nSEIOffset++;
-						}
-						payloadType += pPESPacket[nSEIOffset++];
-						if (pPESPacket[nSEIOffset] == 0xff)
-						{
-							payloadSize += 255;
-							nSEIOffset++;
-						}
-						payloadSize += pPESPacket[nSEIOffset++];
-						if (payloadSize == 0)
-							break;
-						if (payloadType == 4)
-						{
-							if (pPESPacket[nSEIOffset] == 0xb5)	// itu_t_t35_country_code for ATSC
-							{
-								//if (   pPESPacket[nSEIOffset + 1] == 0x00 && pPESPacket[nSEIOffset + 2] == 0x31		// ATSC registration
-								//	|| pPESPacket[nSEIOffset + 1] == 0xaa && pPESPacket[nSEIOffset + 2] == 0x55)	// Some Modulus video
-								{
-									// Save the packet because we don't yet know the picture
-									// type for this picture
-									if (ccv->nH264UserBufferSize)
-									{
-										int a=1;	// shouldn't happen
-									}
-									memcpy(ccv->bH264UserBuffer, &pPESPacket[nSEIOffset + 3], payloadSize - 3);
-									ccv->nH264UserBufferSize = payloadSize - 3;
-								}
-							}
-						}
-						nSEIOffset += payloadSize;
-					}
-					nCurrentPos = nSEIOffset - 1;
-				}
-				break;
-			case 1:		// Coded slice of a non-IDR picture
-			case 5:		// Coded slice of an IDR picture
-			case 19:	// Coded slice of an auxiliary coded picture without partitioning
-				{
-					uint32_t first_mb_in_slice;
-					uint32_t slice_type;
-					//uint32_t pic_parameter_set_id;
-					//uint32_t frame_num;
-					bs_t b;
-					
-					memset(&b, 0, sizeof(b));
-					bs_init(&b, &pPESPacket[nCurrentPos + 4], nPESLength - (nCurrentPos + 4));
-					
-					first_mb_in_slice = bs_read_ue(&b);
-					slice_type = bs_read_ue(&b);
-					if (slice_type > 4)
-						slice_type -= 5;
-					//pic_parameter_set_id = bs_read_ue(&b);
-					//frame_num = bs_read_u(&b, sps->log2_max_frame_num_minus4 + 4 ); // was u(v)
-
-					switch(slice_type)
-					{
-					case SH_SLICE_TYPE_P:
-						ccv->nPictureCodingType = MPEG2_PICTURE_P;
-						break;
-					case SH_SLICE_TYPE_B:
-						ccv->nPictureCodingType = MPEG2_PICTURE_B;
-						break;
-					case SH_SLICE_TYPE_I:
-						ccv->nPictureCodingType = MPEG2_PICTURE_I;
-						break;
-					case SH_SLICE_TYPE_SP:
-						ccv->nPictureCodingType = MPEG2_PICTURE_P;
-						break;
-					case SH_SLICE_TYPE_SI:
-						ccv->nPictureCodingType = MPEG2_PICTURE_I;
-						break;
-					}
-					if (ccv->nH264UserBufferSize)
-					{
-						ParseUserData(ccv->bH264UserBuffer, ccv->nH264UserBufferSize);
-						ccv->nH264UserBufferSize = 0;
-					}
-				}
-				break;
-			/*case 7:		// Sequence parameter set
-				{
-					int i;
-					bs_t b;
-					
-					memset(&b, 0, sizeof(b));
-					bs_init(&b, &pPESPacket[nCurrentPos + 4], nPESLength - (nCurrentPos + 4));
-
-					sps->profile_idc = bs_read_u8(&b);
-					sps->constraint_set0_flag = bs_read_u1(&b);
-					sps->constraint_set1_flag = bs_read_u1(&b);
-					sps->constraint_set2_flag = bs_read_u1(&b);
-					sps->constraint_set3_flag = bs_read_u1(&b);
-					sps->reserved_zero_4bits = bs_read_u(&b,4);  // all 0's
-					sps->level_idc = bs_read_u8(&b);
-					sps->seq_parameter_set_id = bs_read_ue(&b);
-					if( sps->profile_idc == 100 || sps->profile_idc == 110 ||
-						sps->profile_idc == 122 || sps->profile_idc == 144 ) {
-						sps->chroma_format_idc = bs_read_ue(&b);
-						if( sps->chroma_format_idc == 3 )
-							sps->residual_colour_transform_flag = bs_read_u1(&b);
-						sps->bit_depth_luma_minus8 = bs_read_ue(&b);
-						sps->bit_depth_chroma_minus8 = bs_read_ue(&b);
-						sps->qpprime_y_zero_transform_bypass_flag = bs_read_u1(&b);
-						sps->seq_scaling_matrix_present_flag = bs_read_u1(&b);
-						if( sps->seq_scaling_matrix_present_flag )
-							for( i = 0; i < 8; i++ ) {
-								sps->seq_scaling_list_present_flag[ i ] = bs_read_u1(&b);
-								if( sps->seq_scaling_list_present_flag[ i ] )
-									if( i < 6 )
-										read_scaling_list(&b, sps->ScalingList4x4[ i ], 16,
-													  sps->UseDefaultScalingMatrix4x4Flag[ i ]);
-									else
-										read_scaling_list(&b, sps->ScalingList8x8[ i - 6 ], 64,
-													  sps->UseDefaultScalingMatrix8x8Flag[ i - 6 ] );
-							}
-					}
-					sps->log2_max_frame_num_minus4 = bs_read_ue(&b);
-					sps->pic_order_cnt_type = bs_read_ue(&b);
-					if( sps->pic_order_cnt_type == 0 )
-						sps->log2_max_pic_order_cnt_lsb_minus4 = bs_read_ue(&b);
-					else if( sps->pic_order_cnt_type == 1 ) {
-						sps->delta_pic_order_always_zero_flag = bs_read_u1(&b);
-						sps->offset_for_non_ref_pic = bs_read_se(&b);
-						sps->offset_for_top_to_bottom_field = bs_read_se(&b);
-						sps->num_ref_frames_in_pic_order_cnt_cycle = bs_read_ue(&b);
-						for( i = 0; i < sps->num_ref_frames_in_pic_order_cnt_cycle; i++ )
-							sps->offset_for_ref_frame[ i ] = bs_read_se(&b);
-					}
-					sps->num_ref_frames = bs_read_ue(&b);
-					sps->gaps_in_frame_num_value_allowed_flag = bs_read_u1(&b);
-					sps->pic_width_in_mbs_minus1 = bs_read_ue(&b);
-					sps->pic_height_in_map_units_minus1 = bs_read_ue(&b);
-					sps->frame_mbs_only_flag = bs_read_u1(&b);
-					if( !sps->frame_mbs_only_flag )
-						sps->mb_adaptive_frame_field_flag = bs_read_u1(&b);
-					sps->direct_8x8_inference_flag = bs_read_u1(&b);
-					sps->frame_cropping_flag = bs_read_u1(&b);
-					if( sps->frame_cropping_flag ) {
-						sps->frame_crop_left_offset = bs_read_ue(&b);
-						sps->frame_crop_right_offset = bs_read_ue(&b);
-						sps->frame_crop_top_offset = bs_read_ue(&b);
-						sps->frame_crop_bottom_offset = bs_read_ue(&b);
-					}
-					sps->vui_parameters_present_flag = bs_read_u1(&b);
-					if( sps->vui_parameters_present_flag )
-						read_vui_parameters(sps, &b);
-					//read_rbsp_trailing_bits(h, b);
-				}
-				break;*/
-			}
-		}
-		nCurrentPos++;
-	}
+	ParseUserData(pUserData, nLength);
 }
 
+static void ExtractSEIUserData(BYTE * pPESPacket, int nPESLength, BOOL fH265)
+{
+	ccv->nPictureCodingType = MPEG2_PICTURE_B;		// the queue puts them in display order: nothing has to wait
+	CaptionQueue_Picture(&ccv->queue, pPESPacket, nPESLength, fH265, ccv->nPTS, ccv->nDTS, PictureUserData, NULL);
+}
+
+#define MAX_MPEG2_USER_DATA 1024
 void ExtractMPEG2UserData(BYTE * pPESPacket, int nPESLength)
 {
 	int nCurrentPos = 0;
@@ -2607,7 +2751,7 @@ void ExtractMPEG2UserData(BYTE * pPESPacket, int nPESLength)
 			case 0xb2:
 				{
 					int nUserDataOffset = 0;
-					BYTE bUserData[1024];
+					BYTE bUserData[MAX_MPEG2_USER_DATA + 256] = {0};	// the parsers can run on past a short one
 
 					nCurrentPos += 4;
 					while (nCurrentPos < nPESLength - 4)
@@ -2618,14 +2762,14 @@ void ExtractMPEG2UserData(BYTE * pPESPacket, int nPESLength)
 							break;
 						bUserData[nUserDataOffset] = pPESPacket[nCurrentPos];
 						nUserDataOffset++;
-						if (nUserDataOffset >= sizeof(bUserData))
+						if (nUserDataOffset >= MAX_MPEG2_USER_DATA)
 						{
 							nUserDataOffset = 0;
 							break;
 						}
 						nCurrentPos++;
 					}
-					if (nUserDataOffset)
+					if (nUserDataOffset && memcmp(bUserData, "d\x08\x84\x08", 4) != 0)
 						ParseUserData(bUserData, nUserDataOffset);
 				}
 				break;
@@ -2674,16 +2818,42 @@ int ReadFromCCPipe(BYTE * pBuffer, int nLength)
 	return nRequestedLength;
 }
 
-#define MAX_VIDEO_PES_SIZE 5 * 1024 * 1024
+#define MAX_VIDEO_PES_SIZE (5 * 1024 * 1024)
+#define CC_PIPE_TIMESTAMPS -1			// instead of the length of a PES packet
+
+typedef struct
+{
+	int nMarker;
+	int nFlags;							// PTS_DTS_flags of the PES header
+	__int64 nPTS;
+	__int64 nDTS;
+} CCTIMESTAMPS;
+
+static void LogTimestamps()
+{
+	char szTemp[128];
+	char szPTS[32] = {"Unspecified"}, szDTS[32] = {"Unspecified"};
+
+	if (!v->fCCLogActive || !(v->nCCDumpOptions & CC_DUMP_PTS_DTS))
+		return;
+	if (ccv->nPTS >= 0)
+		sprintf(szPTS, "%I64d", ccv->nPTS);
+	if (ccv->nDTS >= 0)
+		sprintf(szDTS, "%I64d", ccv->nDTS);
+	wsprintf(szTemp, "PTS = %s DTS = %s\r\n", szPTS, szDTS);
+	WriteCCLog(CCLOG_MAIN, szTemp, lstrlen(szTemp));
+}
+
 DWORD WINAPI CaptionDecoderThread(LPVOID lpv)
 {
 	BYTE * pPESPacket = LocalAlloc(LPTR, MAX_VIDEO_PES_SIZE);
-	BOOL fH264Mode = (BOOL)lpv;
+	int nMode = (int)lpv;
 
 	InitCCDecoder();
 
 	while(v->nCaptionPID != -1)
 	{
+		CCTIMESTAMPS timestamps;
 		int nPESLength;
 
 		EnterCriticalSection(&v->csCCPipeBytes);
@@ -2698,17 +2868,31 @@ DWORD WINAPI CaptionDecoderThread(LPVOID lpv)
 		if (ReadFromCCPipe((BYTE *)&nPESLength, sizeof(nPESLength)) != sizeof(nPESLength))
 			break;
 
-		if (nPESLength > MAX_VIDEO_PES_SIZE)
+		if (nPESLength == CC_PIPE_TIMESTAMPS)
 		{
-			OutputDebugString("CC PES too big***************************\n");
+			int nRemaining = sizeof(timestamps) - sizeof(timestamps.nMarker);
+
+			if (ReadFromCCPipe((BYTE *)&timestamps.nFlags, nRemaining) != nRemaining)
+				break;
+			// Without a DTS it's the same as the PTS
+			ccv->nPTS = (timestamps.nFlags & 2) ? timestamps.nPTS : -1;
+			ccv->nDTS = timestamps.nFlags == 3 ? timestamps.nDTS : -1;
+			LogTimestamps();
+			if (ccv->nDTS == -1)
+				ccv->nDTS = ccv->nPTS;
+			continue;
+		}
+		if (nPESLength < 0 || nPESLength > MAX_VIDEO_PES_SIZE)
+		{
+			OutputDebugString("TSReader: CC PES too large\n");
 			break;
 		}
 		if (ReadFromCCPipe(pPESPacket, nPESLength) != nPESLength)
 			break;
-		if (!fH264Mode)
+		if (nMode == CC_MODE_MPEG2)
 			ExtractMPEG2UserData(pPESPacket, nPESLength);
 		else
-			ExtractH264UserData(pPESPacket, nPESLength);
+			ExtractSEIUserData(pPESPacket, nPESLength, nMode == CC_MODE_H265);
 	}
 
 	LocalFree(pPESPacket);
@@ -2723,9 +2907,9 @@ void FormatCCByteCounter(char * szString, int nCount)
 	if (nCount < 1000)
 		wsprintf(szString, "%d", nCount);
 	else if (nCount < 1000 * 1000)
-		sprintf(szString, "%.3f KB", (float)nCount / 1024.0f);
+		sprintf(szString, "%.1f KB", (float)nCount / 1024.0f);
 	else 
-		sprintf(szString, "%.3f MB", (float)nCount / 1024.0f / 1024.0f);
+		sprintf(szString, "%.1f MB", (float)nCount / 1024.0f / 1024.0f);
 }
 
 void CCTextOut(HDC hDC, int X, int Y, WCHAR * lpwString, int nLength)
@@ -2767,6 +2951,7 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	PAINTSTRUCT ps;
 	SIZE sizeText;
 	RECT rcBorder;
+	HBRUSH hTitleBrush = CreateSolidBrush(RGB(0x00, 0xc8, 0x00));
 	char szCCLabel[64];
 	char szTemp[256];
 	char szTotalUserString[64];
@@ -2789,9 +2974,9 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	if (ccv->nCaptionAreaCount[COUNTER_CC708])
 	{
 		// Show 708 switch icon if 708 captions present
-		DrawIconEx(hDC, 2, 4, ccv->hInfoIcon, 16, 16, 0, NULL, DI_NORMAL);
+		DrawIconEx(hDC, 2, 3, ccv->hInfoIcon, 16, 16, 0, NULL, DI_NORMAL);
 		if (!ccv->fDisplay708)
-			lstrcpy(szTemp, "click for EIA-708");
+			lstrcpy(szTemp, "click for CEA-708");
 		else
 			lstrcpy(szTemp, "click for EIA-608");
 		TextOut(hDC, 19, 3, szTemp, lstrlen(szTemp));
@@ -2803,8 +2988,15 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
 		TextOut(hDC, rc.right - sizeText.cx, 3, szTemp, lstrlen(szTemp));
 	}
+	else
+	{
+		lstrcpy(szTemp, "Press F1 for options");
+		GetTextExtentPoint(hDC, szTemp, lstrlen(szTemp), &sizeText);
+		TextOut(hDC, rc.right - sizeText.cx - 2, 3, szTemp, lstrlen(szTemp));
+		DrawIconEx(hDC, rc.right - sizeText.cx - 20, 3, ccv->hInfoIcon, 16, 16, 0, NULL, DI_NORMAL);
+	}
 	
-	wsprintf(szTemp, "Byte counters: User: %s, Line 21 Field-1: %s Field-2: %s, DTVCC: %s, System: ",
+	wsprintf(szTemp, "User: %s | 608 Field-1: %s Field-2: %s | 708: %s | System: ",
 		     szTotalUserString, szCCCounterString[0], szCCCounterString[1],
 			 szCCCounterString[2]);
 
@@ -2846,7 +3038,7 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			rcBorder.right = rcBorder.left + (sizeText.cx * CAPTION_COLUMNS) + 2;
 			rcBorder.top = nYOffset + 1;
 			rcBorder.bottom = (rcBorder.top + sizeText.cy * (CAPTION_ROWS + 1)) + 1;
-			FrameRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+			FrameRect(hDC, &rcBorder, hTitleBrush);
 			if (nPage == CC608_PAGES-1)
 			{
 				nPageMaxX = rcBorder.right;
@@ -2857,7 +3049,7 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			rcBorder.right = rcBorder.left + (sizeText.cx * CAPTION_COLUMNS) + 1;
 			rcBorder.top = nYOffset + 1;
 			rcBorder.bottom = rcBorder.top + sizeText.cy + 1;
-			FillRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+			FillRect(hDC, &rcBorder, hTitleBrush);
 
 			switch(nPage)
 			{
@@ -2878,10 +3070,6 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			SetTextColor(hDC, RGB(0x00, 0x00, 0x00));
 			SetBkMode(hDC, TRANSPARENT);
 			TextOut(hDC, nXOffset + 2, nYOffset + 1, szCCLabel, lstrlen(szCCLabel));
-
-			SelectObject(hDC, GetStockObject(WHITE_PEN));
-			MoveToEx(hDC, nXOffset + 1, nYOffset + sizeText.cy, NULL);
-			LineTo(hDC, nXOffset + (sizeText.cx * CAPTION_COLUMNS) + 1, nYOffset + sizeText.cy);
 
 			SelectObject(hDC, ccv->hCaptionFixedFont);
 			SetTextColor(hDC, RGB(0xff, 0xff, 0xff));
@@ -2925,12 +3113,12 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		rcBorder.bottom = rc.bottom - 1;
 		rcBorder.left = 2;
 		rcBorder.right = rc.right - 2;
-		FrameRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+		FrameRect(hDC, &rcBorder, hTitleBrush);
 		rcBorder.top = nPageMaxY + 2;
 		rcBorder.bottom = rcBorder.top + sizeText.cy;
 		rcBorder.left = 2;
 		rcBorder.right = rc.right  - 2;
-		FillRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+		FillRect(hDC, &rcBorder, hTitleBrush);
 
 		SelectObject(hDC, ccv->hCaptionSmallFont);
 		SetTextColor(hDC, RGB(0x00, 0x00, 0x00));
@@ -2988,7 +3176,7 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	}
 	else
 	{
-		// Show EIA708 captions
+		// Show CEA-708 captions
 		int nService;
 		int nDisplayNumber = -1;
 
@@ -3011,23 +3199,19 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			rcBorder.right = rcBorder.left + (sizeText.cx * CAPTION_COLUMNS) + 1;
 			rcBorder.top = nYOffset + 1;
 			rcBorder.bottom = (rcBorder.top + sizeText.cy * (CAPTION_ROWS + 1)) + 1;
-			FrameRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+			FrameRect(hDC, &rcBorder, hTitleBrush);
 
 			rcBorder.left = 2 + nXOffset - 1;
 			rcBorder.right = rcBorder.left + (sizeText.cx * CAPTION_COLUMNS) + 1;
 			rcBorder.top = nYOffset + 1;
 			rcBorder.bottom = rcBorder.top + sizeText.cy + 1;
-			FillRect(hDC, &rcBorder, GetStockObject(WHITE_BRUSH));
+			FillRect(hDC, &rcBorder, hTitleBrush);
 
 			wsprintf(szCCLabel, "Service %d", nService);
 			SelectObject(hDC, ccv->hCaptionSmallFont);
 			SetTextColor(hDC, RGB(0x00, 0x00, 0x00));
 			SetBkMode(hDC, TRANSPARENT);
 			TextOut(hDC, nXOffset + 2, nYOffset + 1, szCCLabel, lstrlen(szCCLabel));
-
-			SelectObject(hDC, GetStockObject(WHITE_PEN));
-			MoveToEx(hDC, nXOffset + 1, nYOffset + sizeText.cy, NULL);
-			LineTo(hDC, nXOffset + (sizeText.cx * CAPTION_COLUMNS) + 1, nYOffset + sizeText.cy);
 
 			SelectObject(hDC, ccv->hCaptionFixedFont);
 			SetTextColor(hDC, RGB(0xff, 0xff, 0xff));
@@ -3068,8 +3252,9 @@ void CCPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	}
 		
 	BitBlt(hRealDC, 0, 0, rc.right, rc.bottom, hDC, 0, 0, SRCCOPY);
-	DeleteObject(memBM);
 	DeleteDC(hDC);
+	DeleteObject(memBM);
+	DeleteObject(hTitleBrush);
 	EndPaint(hWnd, &ps);
 }
 
@@ -3110,6 +3295,8 @@ BOOL CALLBACK CCMaskStreamsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 		if ((v->nCCStreamMask & CC_SYSTEM_SCIATL))			CheckDlgButton(hDlg, IDC_CC_MASK_4, BST_CHECKED);
 		if ((v->nCCStreamMask & CC_SYSTEM_DIRECTV))			CheckDlgButton(hDlg, IDC_CC_MASK_5, BST_CHECKED);
 		if ((v->nCCStreamMask & CC_SYSTEM_321_33F))			CheckDlgButton(hDlg, IDC_CC_MASK_6, BST_CHECKED);
+		if ((v->nCCStreamMask & CC_SYSTEM_SCTE_21))			CheckDlgButton(hDlg, IDC_CC_MASK_7, BST_CHECKED);
+		CheckDlgButton(hDlg, IDC_CC_XDS_BOTH_FIELDS, v->fCCXDSOnBothFields);
 		SetFocus(GetDlgItem(hDlg, IDOK));
 		break;
 	case WM_CLOSE:
@@ -3120,6 +3307,7 @@ BOOL CALLBACK CCMaskStreamsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 		{
 		case IDOK:
 			{
+				v->fCCXDSOnBothFields = IsDlgButtonChecked(hDlg, IDC_CC_XDS_BOTH_FIELDS);
 				v->nCCStreamMask = 0;
 				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_1))		v->nCCStreamMask |= CC_SYSTEM_ATSC;
 				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_2))		v->nCCStreamMask |= CC_SYSTEM_CCUBE;
@@ -3127,6 +3315,7 @@ BOOL CALLBACK CCMaskStreamsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_4))		v->nCCStreamMask |= CC_SYSTEM_SCIATL;
 				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_5))		v->nCCStreamMask |= CC_SYSTEM_DIRECTV;
 				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_6))		v->nCCStreamMask |= CC_SYSTEM_321_33F;
+				if (IsDlgButtonChecked(hDlg, IDC_CC_MASK_7))		v->nCCStreamMask |= CC_SYSTEM_SCTE_21;
 				EndDialog(hDlg, TRUE);
 			}
 			break;
@@ -3140,6 +3329,15 @@ BOOL CALLBACK CCMaskStreamsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 	return FALSE;
 }
 
+static void CCDumpStreamsControls(HWND hDlg)
+{
+	BOOL f708Text = (v->nCCDumpOptions & CC_TEXT_708) != 0;
+
+	EnableWindow(GetDlgItem(hDlg, IDC_CC_TEXT_708_ASCII), f708Text);
+	EnableWindow(GetDlgItem(hDlg, IDC_CC_TEXT_708_UTF8), f708Text);
+	ShowWindow(GetDlgItem(hDlg, IDC_CC_DUMP_WARNING), !(v->nCCDumpOptions & ~CC_TEXT_708_UTF8));
+}
+
 UINT FAR PASCAL CCDumpStreamsHook(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 { 
 	switch(uMsg)
@@ -3150,8 +3348,19 @@ UINT FAR PASCAL CCDumpStreamsHook(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 		{
 			if ((v->nCCDumpOptions & CC_DUMP_RAW_USER))		CheckDlgButton(hDlg, IDC_CC_DUMP_RAW_USER, BST_CHECKED);
 			if ((v->nCCDumpOptions & CC_DUMP_EIA_608))		CheckDlgButton(hDlg, IDC_CC_DUMP_EIA_608, BST_CHECKED);
-			if ((v->nCCDumpOptions & CC_DUMP_EIA_708))		CheckDlgButton(hDlg, IDC_CC_DUMP_EIA_708, BST_CHECKED);
-			ShowWindow(GetDlgItem(hDlg, IDC_CC_DUMP_WARNING), !v->nCCDumpOptions);
+			if ((v->nCCDumpOptions & CC_DUMP_CEA_708))		CheckDlgButton(hDlg, IDC_CC_DUMP_CEA_708, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_DUMP_PTS_DTS))		CheckDlgButton(hDlg, IDC_CC_DUMP_PTS_DTS, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_RAW_USER))			CheckDlgButton(hDlg, IDC_CC_RAW_USER, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_RAW_608_ODD))		CheckDlgButton(hDlg, IDC_CC_RAW_608_ODD, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_RAW_608_EVEN))		CheckDlgButton(hDlg, IDC_CC_RAW_608_EVEN, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_RAW_708))			CheckDlgButton(hDlg, IDC_CC_RAW_708, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_TEXT_CC1))			CheckDlgButton(hDlg, IDC_CC_TEXT_CC1, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_TEXT_CC2))			CheckDlgButton(hDlg, IDC_CC_TEXT_CC2, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_TEXT_CC3))			CheckDlgButton(hDlg, IDC_CC_TEXT_CC3, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_TEXT_CC4))			CheckDlgButton(hDlg, IDC_CC_TEXT_CC4, BST_CHECKED);
+			if ((v->nCCDumpOptions & CC_TEXT_708))			CheckDlgButton(hDlg, IDC_CC_TEXT_708, BST_CHECKED);
+			CheckRadioButton(hDlg, IDC_CC_TEXT_708_ASCII, IDC_CC_TEXT_708_UTF8, (v->nCCDumpOptions & CC_TEXT_708_UTF8) ? IDC_CC_TEXT_708_UTF8 : IDC_CC_TEXT_708_ASCII);
+			CCDumpStreamsControls(hDlg);
 		}
 		return TRUE; 
 	case WM_COMMAND:
@@ -3161,8 +3370,19 @@ UINT FAR PASCAL CCDumpStreamsHook(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 			v->nCCDumpOptions = 0;
 			if (IsDlgButtonChecked(hDlg, IDC_CC_DUMP_RAW_USER))		v->nCCDumpOptions |= CC_DUMP_RAW_USER;
 			if (IsDlgButtonChecked(hDlg, IDC_CC_DUMP_EIA_608))		v->nCCDumpOptions |= CC_DUMP_EIA_608;
-			if (IsDlgButtonChecked(hDlg, IDC_CC_DUMP_EIA_708))		v->nCCDumpOptions |= CC_DUMP_EIA_708;
-			ShowWindow(GetDlgItem(hDlg, IDC_CC_DUMP_WARNING), !v->nCCDumpOptions);
+			if (IsDlgButtonChecked(hDlg, IDC_CC_DUMP_CEA_708))		v->nCCDumpOptions |= CC_DUMP_CEA_708;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_DUMP_PTS_DTS))		v->nCCDumpOptions |= CC_DUMP_PTS_DTS;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_RAW_USER))			v->nCCDumpOptions |= CC_RAW_USER;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_RAW_608_ODD))		v->nCCDumpOptions |= CC_RAW_608_ODD;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_RAW_608_EVEN))		v->nCCDumpOptions |= CC_RAW_608_EVEN;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_RAW_708))			v->nCCDumpOptions |= CC_RAW_708;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_CC1))			v->nCCDumpOptions |= CC_TEXT_CC1;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_CC2))			v->nCCDumpOptions |= CC_TEXT_CC2;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_CC3))			v->nCCDumpOptions |= CC_TEXT_CC3;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_CC4))			v->nCCDumpOptions |= CC_TEXT_CC4;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_708))			v->nCCDumpOptions |= CC_TEXT_708;
+			if (IsDlgButtonChecked(hDlg, IDC_CC_TEXT_708_UTF8))		v->nCCDumpOptions |= CC_TEXT_708_UTF8;
+			CCDumpStreamsControls(hDlg);
 			break;
 		}
 		return FALSE;
@@ -3170,53 +3390,60 @@ UINT FAR PASCAL CCDumpStreamsHook(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 	return FALSE; 
 } 
 
+#define MIN_CAPTION_FONT 20			// 1/10 point
+#define MAX_CAPTION_FONT 400
+
+static HFONT CreateCaptionFont(HDC hDC, int nFontSize, BOOL fLabel)
+{
+	return CreateFont(-MulDiv(nFontSize, GetDeviceCaps(hDC, LOGPIXELSY), 720), 0, 0, 0, fLabel ? 900 : 500, FALSE, FALSE, FALSE,
+					  fLabel ? ANSI_CHARSET : DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+					  fLabel ? ANTIALIASED_QUALITY : DEFAULT_QUALITY,
+					  fLabel ? FF_DONTCARE | VARIABLE_PITCH : FIXED_PITCH, fLabel ? "Arial Unicode MS" : "Courier New");
+}
+
+// The width of the four pages next to each other
+static int CaptionWidth(HDC hDC, int nFontSize)
+{
+	HFONT hFont = CreateCaptionFont(hDC, nFontSize, FALSE);
+	HFONT hOldFont = SelectObject(hDC, hFont);
+	TEXTMETRIC tm;
+
+	GetTextMetrics(hDC, &tm);
+	SelectObject(hDC, hOldFont);
+	DeleteObject(hFont);
+	return tm.tmAveCharWidth * 4 * (CAPTION_COLUMNS + 1);
+}
+
+static void FitCaptionFonts(HWND hWnd)
+{
+	HDC hDC = GetDC(hWnd);
+	RECT rc;
+
+	GetClientRect(hWnd, &rc);
+	while (ccv->nFontSize > MIN_CAPTION_FONT && CaptionWidth(hDC, ccv->nFontSize) > rc.right)
+		ccv->nFontSize--;
+	while (ccv->nFontSize < MAX_CAPTION_FONT && CaptionWidth(hDC, ccv->nFontSize + 1) <= rc.right)
+		ccv->nFontSize++;
+	DeleteObject(ccv->hCaptionFixedFont);
+	DeleteObject(ccv->hCaptionSmallFont);
+	ccv->hCaptionFixedFont = CreateCaptionFont(hDC, ccv->nFontSize, FALSE);
+	ccv->hCaptionSmallFont = CreateCaptionFont(hDC, ccv->nFontSize, TRUE);
+	ReleaseDC(hWnd, hDC);
+}
+
 LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	switch(msg)
 	{
 	case WM_CREATE:
 		{
-			HDC hDC;
-			LOGFONT logFont;
-
 			ccv->n608WriteChannel = 0;
 			ccv->nPriorUserDataCount = -1;
 			ccv->dwSystemType = 0;
 			ccv->n708PacketSequence = -1;
-
-			hDC = GetDC(hWnd);
-			memset(&logFont, 0, sizeof(logFont));
-			logFont.lfHeight =         -MulDiv(80, GetDeviceCaps(hDC, LOGPIXELSY), 720);
-			logFont.lfWidth =          0;
-			logFont.lfEscapement =     0;
-			logFont.lfOrientation =    0;
-			logFont.lfWeight =         500;
-			logFont.lfItalic =         FALSE;
-			logFont.lfUnderline =      FALSE;
-			logFont.lfStrikeOut =      0;
-			logFont.lfCharSet =        DEFAULT_CHARSET;
-			logFont.lfOutPrecision =   OUT_DEFAULT_PRECIS;
-			logFont.lfClipPrecision =  CLIP_DEFAULT_PRECIS;
-			logFont.lfQuality =        DEFAULT_QUALITY;
-			logFont.lfPitchAndFamily = FIXED_PITCH;
-			lstrcpy(logFont.lfFaceName, TEXT("Courier New"));
-			ccv->hCaptionFixedFont = CreateFontIndirect(&logFont);
-			
-			ccv->hCaptionSmallFont = CreateFont(-MulDiv(80, GetDeviceCaps(hDC, LOGPIXELSY), 720),
-									   0,
-									   0,
-									   0,
-									   900,
-									   FALSE,
-									   FALSE,
-									   FALSE,
-									   ANSI_CHARSET,
-									   OUT_DEFAULT_PRECIS,
-									   CLIP_DEFAULT_PRECIS,
-									   ANTIALIASED_QUALITY,
-									   FF_DONTCARE | VARIABLE_PITCH,
-									   "Arial");				
-			ReleaseDC(hWnd, hDC);
+			ccv->nPTS = ccv->nDTS = -1;
+			ccv->nFontSize = 70;
+			FitCaptionFonts(hWnd);
 			ccv->hInfoIcon = LoadIcon(v->hInstance, MAKEINTRESOURCE(IDI_LOG_INFO));
 
 			{
@@ -3237,7 +3464,7 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 			
 			if (ccv->fDisplay708 == 0)
 			{
-				wsprintf(szTitle, "%s EIA-708 Display - Program %s", gszAppName, ccv->szChannelDescription);
+				wsprintf(szTitle, "%s CEA-708 Display - Program %s", gszAppName, ccv->szChannelDescription);
 				ccv->fDisplay708 = 1;
 			}
 			else
@@ -3260,12 +3487,28 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 		CCPaint(hWnd, wParam, lParam);
 		break;
 	case WM_SIZE:
+		if (wParam != SIZE_MINIMIZED)
+			FitCaptionFonts(hWnd);
 		InvalidateRect(hWnd, NULL, FALSE);
 		break;
 	case WM_CLOSE:
 		DestroyWindow(hWnd);
 		break;
 	case WM_DESTROY:
+		if (!IsIconic(hWnd))
+		{
+			v->fCaptionDecoderMaximized = IsZoomed(hWnd);
+			if (!v->fCaptionDecoderMaximized)
+			{
+				RECT rc;
+
+				GetWindowRect(hWnd, &rc);
+				v->nCaptionDecoderWindowX = rc.left;
+				v->nCaptionDecoderWindowY = rc.top;
+				v->nCaptionDecoderWindowW = rc.right - rc.left;
+				v->nCaptionDecoderWindowH = rc.bottom - rc.top;
+			}
+		}
 		v->nCaptionPID = -1;
 		CloseHandle(v->hCCWritePipe);
 		while (v->fCCThreadRunning)
@@ -3277,11 +3520,7 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 		LocalFree(ccv);
 		SetForegroundWindow(v->hWndMainWindow);
 		KillTimer(hWnd, 1);
-		if (v->fCCLogActive)
-		{
-			v->fCCLogActive = FALSE;
-			CloseHandle(v->hCCLogFile);
-		}
+		CaptionLogStop();
 		break;
 	case WM_KEYUP:
 		switch(wParam)
@@ -3308,10 +3547,12 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 			}
 			break;
 		case VK_F1:
-			MessageBox(hWnd, "Keys available in the CC Display:\n"
+			MessageBox(hWnd, "Keys available in the Closed Caption display:\n"
 				             "\n"
 							 "L\t\tToggle logging of CC dump\n"
 							 "M\t\tMask multiple streams\n"
+							 "<space>\t\tClear the display\n"
+							 "<esc>\t\tClose CC display\n"
 							 "\n",
 							 gszAppName, MB_ICONINFORMATION);
 			break;
@@ -3330,29 +3571,19 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 				ofn.nMaxFile = MAX_PATH;
 				ofn.lpstrFilter = TEXT("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0");	
 				ofn.lpstrTitle = TEXT("Save Caption Data Log");
-				ofn.lpstrDefExt = TEXT("txtl");
+				ofn.lpstrDefExt = TEXT("txt");
 				ofn.lpstrInitialDir = v->szRecordCCLogFolder;
 				ofn.Flags =  OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT | OFN_EXPLORER | OFN_ENABLEHOOK | OFN_ENABLETEMPLATE;
 				ofn.hInstance = v->hInstance;
 				ofn.lpfnHook = CCDumpStreamsHook;
 				ofn.lpTemplateName = MAKEINTRESOURCE(IDD_CC_DUMP_STREAMS_HOOK);
-				if (myGetSaveFileName(&ofn) == TRUE)
-				{
-					v->hCCLogFile = CreateFile(szOutputFile, GENERIC_WRITE, 0, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
-					if (v->hCCLogFile != INVALID_HANDLE_VALUE)
-					{
-						static char szTitle[] = {"TSReader Caption Log Data\r\n\r\n"};
-						DWORD dwWritten;
-						WriteFile(v->hCCLogFile, szTitle, lstrlen(szTitle), &dwWritten, NULL);
-						v->fCCLogActive = TRUE;
-					}
-				}
+				if (myGetSaveFileName(&ofn) == TRUE && !CaptionLogStart(szOutputFile))
+					MessageBox(hWnd, "Unable to open the caption log file", gszAppName, MB_ICONSTOP);
 			}
 			else
 			{
 				// Turned off - close file
-				v->fCCLogActive = FALSE;				
-				CloseHandle(v->hCCLogFile);
+				CaptionLogStop();
 			}
 			break;
 		case 'm':
@@ -3368,8 +3599,10 @@ LRESULT FAR PASCAL CCDisplayDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 	return FALSE;
 }
 
-void CreateCaptionDisplayWindow(HWND hWndParent, int nCaptionPID)
+void CreateCaptionDisplayWindow(HWND hWndParent, int nCaptionPID, int nMode)
 {
+	static char * szModes[] = {"MPEG-2", "H.264", "H.265"};
+	int nX = CW_USEDEFAULT, nY = CW_USEDEFAULT, nWidth = 930, nHeight = 640;
 	DWORD dwStyle;
 	ATOM rcreturn;
 	WNDCLASS  wc;
@@ -3392,16 +3625,31 @@ void CreateCaptionDisplayWindow(HWND hWndParent, int nCaptionPID)
 
 	wsprintf(szCaptionPID, v->szOutputPIDFlags, nCaptionPID);
 	if (v->pChannelData[v->nCaptionChannel] != NULL)
-		wsprintf(ccv->szChannelDescription, "%d (%s) VPID %s", v->nCaptionChannel, v->pChannelData[v->nCaptionChannel]->szShortName, szCaptionPID);
+		wsprintf(ccv->szChannelDescription, "%d (%.150s) VPID %s (%s)", v->nCaptionChannel, Text_ShortNameANSI(v->nCaptionChannel), szCaptionPID, szModes[nMode]);
 	else
-		wsprintf(ccv->szChannelDescription, "%d VPID %s", v->nCaptionChannel, szCaptionPID);
+		wsprintf(ccv->szChannelDescription, "%d VPID %s (%s)", v->nCaptionChannel, szCaptionPID, szModes[nMode]);
 	wsprintf(szTitle, "%s EIA-608 Display - Program %s", gszAppName, ccv->szChannelDescription);
 	dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_SIZEBOX;
+	if (v->nCaptionDecoderWindowW > 0 && v->nCaptionDecoderWindowH > 0)
+	{
+		RECT rc;
+
+		// Where it was the last time, unless that screen is gone
+		SetRect(&rc, v->nCaptionDecoderWindowX, v->nCaptionDecoderWindowY,
+				v->nCaptionDecoderWindowX + v->nCaptionDecoderWindowW, v->nCaptionDecoderWindowY + v->nCaptionDecoderWindowH);
+		nWidth = v->nCaptionDecoderWindowW;
+		nHeight = v->nCaptionDecoderWindowH;
+		if (MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != NULL)
+		{
+			nX = rc.left;
+			nY = rc.top;
+		}
+	}
 	v->hWndCCDisplay = CreateWindow(gszCCDisplayClass,
 						   szTitle,
 						   dwStyle,
-						   CW_USEDEFAULT, CW_USEDEFAULT,
-						   930, 640,
+						   nX, nY,
+						   nWidth, nHeight,
 						   hWndParent,
 						   NULL,
 						   v->hInstance,
@@ -3414,14 +3662,19 @@ void CreateCaptionDisplayWindow(HWND hWndParent, int nCaptionPID)
 		MessageBox(hWndParent, szTemp, gszAppName, MB_OK);
 	}
 	else
-		ShowWindow(v->hWndCCDisplay, SW_SHOW);
+	{
+		ShowWindow(v->hWndCCDisplay, v->fCaptionDecoderMaximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+#ifndef LITE
+		Switches_CaptionWindow();
+#endif LITE
+	}
 
 	return;
 }
 
 void ClosedCaptionDecoderToggle(HWND hWnd)
 {
-	BOOL fH264Mode = FALSE;
+	int nMode = CC_MODE_MPEG2;
 
 	if (v->nCaptionPID != -1)
 	{
@@ -3454,7 +3707,11 @@ void ClosedCaptionDecoderToggle(HWND hWnd)
 				nCaptionPID = v->pat.pmt[v->nSelectedProgram].es[i].nESPID;
 				break;
 			case 0x1b:		// H.264
-				fH264Mode = TRUE;
+				nMode = CC_MODE_H264;
+				nCaptionPID = v->pat.pmt[v->nSelectedProgram].es[i].nESPID;
+				break;
+			case 0x24:		// H.265
+				nMode = CC_MODE_H265;
 				nCaptionPID = v->pat.pmt[v->nSelectedProgram].es[i].nESPID;
 				break;
 			}
@@ -3471,22 +3728,41 @@ void ClosedCaptionDecoderToggle(HWND hWnd)
 		}
 
 		ccv = LocalAlloc(LPTR, sizeof(CLOSEDCAPTIONVARIABLES));
-		ccv->xdsState = XDS_IDLE;
-		ccv->xdsPosition = 0;
-		ccv->xdsLastControlCode = 0;
-		ccv->xdsLastType = 0;
+		ccv->xdsState[0] = ccv->xdsState[1] = XDS_IDLE;
 		ccv->previousType = -1;
 
 		v->nCaptionChannel = v->pat.pmt[v->nSelectedProgram].nProgramNumber;
-		CreateCaptionDisplayWindow(v->hWndMainWindow, nCaptionPID);
+		CreateCaptionDisplayWindow(v->hWndMainWindow, nCaptionPID, nMode);
 		InitializeCriticalSection(&v->csCCPipeBytes);
 		v->nCCPipeBytes = 0;		
 		CreatePipe(&v->hCCReadPipe, &v->hCCWritePipe, NULL, 10 * 1024 * 1024);
 		v->nCaptionPID = nCaptionPID;
-		hThread = CreateThread(NULL, 0, CaptionDecoderThread, (LPVOID)fH264Mode, 0, &dwThreadID);
+		hThread = CreateThread(NULL, 0, CaptionDecoderThread, (LPVOID)nMode, 0, &dwThreadID);
 		CloseHandle(hThread);
 		v->fCCThreadRunning = TRUE;
 	}
+}
+
+// Called with the start of the PES packet that follows the last one of InputCCData
+void InputCCTimestamps(BYTE * pPESHeader, int nLength)
+{
+	CCTIMESTAMPS timestamps = { CC_PIPE_TIMESTAMPS, 0, 0, 0 };
+	DWORD dwWritten;
+
+	if (nLength >= 14 && pPESHeader[0] == 0 && pPESHeader[1] == 0 && pPESHeader[2] == 1 && (pPESHeader[7] & 0x80))
+	{
+		timestamps.nFlags = 2;
+		timestamps.nPTS = ReadPESTimestamp(&pPESHeader[9]);
+		if ((pPESHeader[7] & 0x40) && nLength >= 19)
+		{
+			timestamps.nFlags = 3;
+			timestamps.nDTS = ReadPESTimestamp(&pPESHeader[14]);
+		}
+	}
+	EnterCriticalSection(&v->csCCPipeBytes);
+	v->nCCPipeBytes += sizeof(timestamps);
+	WriteFile(v->hCCWritePipe, &timestamps, sizeof(timestamps), &dwWritten, NULL);
+	LeaveCriticalSection(&v->csCCPipeBytes);
 }
 
 void InputCCData(BYTE * pPESPacket, int nPESLength, int nChartIndex)

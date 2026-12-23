@@ -60,7 +60,7 @@ int (* MPEG4) (HANDLE hInPipe, PMPEG4DECODE hd);
 		int nSourceHeight = hd.y;
 
 		YUVtoRGB(pImage, hd.pY, hd.pU, hd.pV, hd.x, hd.y); 
-		GetNewThumbnailSize(&nSourceHeight, &nDestHeight, &nDestWidth);
+		GetNewThumbnailSize(&nSourceHeight, hd.x, &nDestHeight, &nDestWidth, -1);
 		GenerateSizedThumbnail(pImage, nDestWidth, nDestHeight, hd.x, nSourceHeight, v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
 
 		// Add a PARSEDMPEG4VIDEO structure to keep the size

@@ -1,3 +1,5 @@
+#include "es_parse.h"
+
 typedef enum
 {
 	XDS_IDLE = 0,
@@ -52,8 +54,16 @@ typedef enum
 
 #define CC708_BLOCK_CHARACTER 0
 #define CC708_BLOCK_ESCAPE 1
+#define CC708_BLOCK_EXT1 2			// the code after 0x10
+#define CC708_BLOCK_VARIABLE 3		// the length after 0x10 0x90-0x9f
+#define CC708_BLOCK_P16_1 4			// the character after 0x18
+#define CC708_BLOCK_P16_2 5
 
 #define MAX_BUFFERED_PICTURE_DATA 512
+
+#define CC_MODE_MPEG2 0
+#define CC_MODE_H264 1
+#define CC_MODE_H265 2
 
 void InitCCDecoder();
 int GetCCDataType(int code);
@@ -62,7 +72,8 @@ typedef struct tag_ClosedCaptionVariables
 {
 	int nTemporalReference;
 	int nPictureCodingType;
-	int nH264UserBufferSize;
+	__int64 nPTS;				// of the PES packet, -1: none
+	__int64 nDTS;
 
 	int n608CursorRow[CC608_PAGES];
 	int n608CursorColumn[CC608_PAGES];
@@ -81,6 +92,7 @@ typedef struct tag_ClosedCaptionVariables
 	int n708BlockStatus[CC708_SERVICES];
 	int n708EscapeRemaining[CC708_SERVICES];
 	int n708EscapeOffset[CC708_SERVICES];
+	WORD w708P16[CC708_SERVICES];
 	
 	int nUserDataCount;
 	int nPriorUserDataCount;
@@ -89,10 +101,10 @@ typedef struct tag_ClosedCaptionVariables
 
 	WCHAR currentChar[4];		// only need 2 ut this keeps aligned
 	int previousType;
-	int xdsState;
-	int xdsPosition;
-	int xdsLastControlCode;
-	int xdsLastType;
+	int xdsState[2];			// field 1, 2
+	int xdsPosition[2];
+	int xdsLastControlCode[2];
+	int xdsLastType[2];
 
 	BOOL fDisplay708;
 	BOOL f708ServiceActive[CC708_SERVICES];
@@ -100,6 +112,7 @@ typedef struct tag_ClosedCaptionVariables
 	HFONT hCaptionFixedFont;
 	HFONT hCaptionSmallFont;
 	HICON hInfoIcon;
+	int nFontSize;				// 1/10 point
 
 	BYTE bIFrameCC608[MAX_BUFFERED_PICTURE_DATA], bIFrameCC708[MAX_BUFFERED_PICTURE_DATA];
 	BYTE bPFrameCC608[MAX_BUFFERED_PICTURE_DATA], bPFrameCC708[MAX_BUFFERED_PICTURE_DATA];
@@ -116,11 +129,11 @@ typedef struct tag_ClosedCaptionVariables
 
 	BYTE bXDSLength[16 * 256];
 	BYTE bXDSBuffer[16 * 256][32];
-	BYTE xdsBuffer[256];
+	BYTE xdsBuffer[2][256];
 
 	char szChannelDescription[256];
 
-	BYTE bH264UserBuffer[1024];
+	CAPTIONQUEUE queue;
 
 } CLOSEDCAPTIONVARIABLES, *PCLOSEDCAPTIONVARIABLES;
 

@@ -1,7 +1,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "TSReader.h"
+#include "charset_257.h"
 #include "resource.h"
+#include "ui_257.h"
 
 #ifndef LITE
 #include "TSReader_Scheduler/TSReader_Scheduler.h"
@@ -480,12 +482,12 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		SelectObject(hDC, v->epg.hGridSmallTextFont);
 		if (v->pChannelData[nProgramNumber] != NULL)
 		{
-			GetTextExtentPoint(hDC, v->pChannelData[nProgramNumber]->szShortName, lstrlen(v->pChannelData[nProgramNumber]->szShortName), &sizeText);
-			TextOut(hDC, 96 / 2 - sizeText.cx / 2, nCurrentY + sizeChannel.cy, v->pChannelData[nProgramNumber]->szShortName, lstrlen(v->pChannelData[nProgramNumber]->szShortName));
+			Mixed_GetTextExtent(hDC, Text_ShortName(nProgramNumber), -1, &sizeText);
+			Mixed_TextOut(hDC, 96 / 2 - sizeText.cx / 2, nCurrentY + sizeChannel.cy, Text_ShortName(nProgramNumber), -1);
 			if (v->nEPGChannelHeight > 2)
 			{
-				GetTextExtentPoint(hDC, v->pChannelData[nProgramNumber]->szLongName, lstrlen(v->pChannelData[nProgramNumber]->szLongName), &sizeText);
-				TextOut(hDC, 96 / 2 - sizeText.cx / 2, nCurrentY + sizeChannel.cy + sizeText.cy, v->pChannelData[nProgramNumber]->szLongName, lstrlen(v->pChannelData[nProgramNumber]->szLongName));
+				Mixed_GetTextExtent(hDC, Text_LongName(nProgramNumber), -1, &sizeText);
+				Mixed_TextOut(hDC, 96 / 2 - sizeText.cx / 2, nCurrentY + sizeChannel.cy + sizeText.cy, Text_LongName(nProgramNumber), -1);
 			}
 		}
 	
@@ -520,22 +522,15 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 						int nScheduleIndex;
 						__int64 nSecondOffset = (nEventTime - nCurrentDisplayTime) / (__int64)10000000;
 						int nMinuteDisplayOffset = (int)nSecondOffset / 60;	// get minutes
-						char szEventName[1024];
-						char szEventDescription[10 * 1024] = {0};
+						char szEventName[2048];
+						char szEventDescription[2 * 16384] = {0};
 						
 						nMinuteDisplayOffset *= v->nEPGHalfHourWidth; // get pixels							
 
-						lstrcpy(szEventName, pCurrent->szEventName);
+						lstrcpy(szEventName, Text_UTF8(pCurrent->szEventName, pCurrent->nNameCharSet));
 						nPixelWidth = ((nDuration / 60) * v->nEPGHalfHourWidth);
 						SelectObject(hDC, v->epg.hGridTextFontBold);
-						do
-						{
-							SIZE size;
-							GetTextExtentPoint(hDC, szEventName, lstrlen(szEventName), &size);
-							if (size.cx < nPixelWidth - 4)
-								break;
-							szEventName[lstrlen(szEventName) - 1] = '\0';
-						} while (lstrlen(szEventName));
+						Mixed_FitWidth(hDC, szEventName, nPixelWidth - 4);
 
 						if (!v->epg.fHideChannelSelectMode)
 						{
@@ -588,11 +583,11 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 
 						// Output event name
 						SetTextColor(hDC, v->dwEPGMainTextColor);	
-						TextOut(hDC, nCurrentX + nMinuteDisplayOffset + 2, nCurrentY, szEventName, lstrlen(szEventName));
+						Mixed_TextOut(hDC, nCurrentX + nMinuteDisplayOffset + 2, nCurrentY, szEventName, -1);
 						if (pCurrent->szShortEventDescription)
-							lstrcat(szEventDescription, pCurrent->szShortEventDescription);
+							lstrcat(szEventDescription, Text_UTF8(pCurrent->szShortEventDescription, pCurrent->nShortCharSet));
 						if (pCurrent->szLongEventDescription)
-							lstrcat(szEventDescription, pCurrent->szLongEventDescription);
+							lstrcat(szEventDescription, Text_UTF8(pCurrent->szLongEventDescription, pCurrent->nLongCharSet));
 						if (lstrlen(szEventDescription))
 						{
 							RECT rcText;
@@ -603,7 +598,7 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 							rcText.right = rcText.left + nPixelWidth;
 							rcText.top = nCurrentY + sizeChannel.cy;
 							rcText.bottom = rcText.top + (sizeChannel.cy * (v->nEPGChannelHeight - 1) - 3) ;
-							DrawText(hDC, szEventDescription, -1, &rcText, DT_TOP | DT_LEFT | DT_WORDBREAK);
+							Mixed_DrawText(hDC, szEventDescription, -1, &rcText, DT_TOP | DT_LEFT | DT_WORDBREAK);
 						}
 					}
 					pCurrent = (PEITEVENT)pCurrent->dwNextEvent;
@@ -683,8 +678,8 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 					{
 						int nScheduleIndex;
 						RECT rcFill;
-						char szEventName[1024];
-						char szEventDescription[10 * 1024] = {0};
+						char szEventName[2048];
+						char szEventDescription[2 * 16384] = {0};
 
 						if (nFirstEPGX == -1)
 						{
@@ -770,21 +765,14 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 						
 						SetTextColor(hDC, v->dwEPGMainTextColor);	
 						SelectObject(hDC, v->epg.hGridTextFontBold);
-						lstrcpy(szEventName, pSortList[nFillInTarget].eitevent.szEventName);
-						do
-						{
-							SIZE size;
-							GetTextExtentPoint(hDC, szEventName, lstrlen(szEventName), &size);
-							if (size.cx < (nFirstEPGX - 100) - 4)
-								break;
-							szEventName[lstrlen(szEventName) - 1] = '\0';
-						} while (lstrlen(szEventName));
-						TextOut(hDC, 100 + 2, nCurrentY, szEventName, lstrlen(szEventName));
+						lstrcpy(szEventName, Text_UTF8(pSortList[nFillInTarget].eitevent.szEventName, pSortList[nFillInTarget].eitevent.nNameCharSet));
+						Mixed_FitWidth(hDC, szEventName, (nFirstEPGX - 100) - 4);
+						Mixed_TextOut(hDC, 100 + 2, nCurrentY, szEventName, -1);
 
 						if (pSortList[nFillInTarget].eitevent.szShortEventDescription)
-							lstrcat(szEventDescription, pSortList[nFillInTarget].eitevent.szShortEventDescription);
+							lstrcat(szEventDescription, Text_UTF8(pSortList[nFillInTarget].eitevent.szShortEventDescription, pSortList[nFillInTarget].eitevent.nShortCharSet));
 						if (pSortList[nFillInTarget].eitevent.szLongEventDescription)
-							lstrcat(szEventDescription, pSortList[nFillInTarget].eitevent.szLongEventDescription);
+							lstrcat(szEventDescription, Text_UTF8(pSortList[nFillInTarget].eitevent.szLongEventDescription, pSortList[nFillInTarget].eitevent.nLongCharSet));
 						if (lstrlen(szEventDescription))
 						{
 							RECT rcText;
@@ -795,7 +783,7 @@ void EPGPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 							rcText.right = nFirstEPGX - 1;
 							rcText.top = nCurrentY + sizeChannel.cy;
 							rcText.bottom = rcText.top + (sizeChannel.cy * (v->nEPGChannelHeight - 1) - 3) ;
-							DrawText(hDC, szEventDescription, -1, &rcText, DT_TOP | DT_LEFT | DT_WORDBREAK);
+							Mixed_DrawText(hDC, szEventDescription, -1, &rcText, DT_TOP | DT_LEFT | DT_WORDBREAK);
 						}
 					}
 xxx_here:
@@ -825,17 +813,17 @@ EPGPaint_SelectedEvents:
 		char szStartDate[MAX_PATH];
 		char szStartTime[128];
 		char szEventSource[128] = {0};
-		char szEventDescription[10 * 1024] = {0};
+		char szEventDescription[2 * 16384] = {0};
 
 		if (v->epg.pSelectedEvent->szShortEventDescription)
-			lstrcat(szEventDescription, v->epg.pSelectedEvent->szShortEventDescription);
+			lstrcat(szEventDescription, Text_UTF8(v->epg.pSelectedEvent->szShortEventDescription, v->epg.pSelectedEvent->nShortCharSet));
 		if (v->epg.pSelectedEvent->szLongEventDescription)
-			lstrcat(szEventDescription, v->epg.pSelectedEvent->szLongEventDescription);
+			lstrcat(szEventDescription, Text_UTF8(v->epg.pSelectedEvent->szLongEventDescription, v->epg.pSelectedEvent->nLongCharSet));
 
 		SetTextColor(hDC, v->dwEPGMainTextColor);	
 		SelectObject(hDC, v->epg.hTitleEventFontBold);
-		TextOut(hDC, 5, 5, v->epg.pSelectedEvent->szEventName, lstrlen(v->epg.pSelectedEvent->szEventName));
-		GetTextExtentPoint(hDC, v->epg.pSelectedEvent->szEventName, lstrlen(v->epg.pSelectedEvent->szEventName), &sizeEventName);
+		Mixed_TextOut(hDC, 5, 5, Text_UTF8(v->epg.pSelectedEvent->szEventName, v->epg.pSelectedEvent->nNameCharSet), -1);
+		Mixed_GetTextExtent(hDC, Text_UTF8(v->epg.pSelectedEvent->szEventName, v->epg.pSelectedEvent->nNameCharSet), -1, &sizeEventName);
 
 		SystemTimeToTzSpecificLocalTime(NULL, &v->epg.pSelectedEvent->stStartTime, &stLocal);
 		GetDateFormat(LOCALE_USER_DEFAULT, DATE_LONGDATE, &stLocal, NULL, szStartDate, sizeof(szStartDate));
@@ -936,7 +924,7 @@ EPGPaint_SelectedEvents:
 			LineTo(hDC, rcText.left - 3, GRID_START_Y - 5);
 
 			if (lstrlen(szEventDescription))
-				DrawText(hDC, szEventDescription, -1, &rcText, DT_VCENTER | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+				Mixed_DrawText(hDC, szEventDescription, -1, &rcText, DT_VCENTER | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 		}
 	}
 
@@ -944,22 +932,22 @@ EPGPaint_SelectedEvents:
 	if (v->epg.nSelectedChannel != -1)
 	{
 		SIZE sizeText;
-		char szChannelName[MAX_PATH] = {0};
+		char szChannelName[2048] = {0};
 
 		SetTextColor(hDC, v->dwEPGMainTextColor);	
 		SelectObject(hDC, v->epg.hTitleEventFontBold);
 		if (v->pChannelData[v->epg.nSelectedChannel] != NULL)
 		{
-			lstrcpy(szChannelName, v->pChannelData[v->epg.nSelectedChannel]->szShortName);
+			lstrcpy(szChannelName, Text_ShortName(v->epg.nSelectedChannel));
 			if (lstrlen(v->pChannelData[v->epg.nSelectedChannel]->szLongName))
 			{
 				lstrcat(szChannelName, " (");
-				lstrcat(szChannelName, v->pChannelData[v->epg.nSelectedChannel]->szLongName);
+				lstrcat(szChannelName, Text_LongName(v->epg.nSelectedChannel));
 				lstrcat(szChannelName, ")");
 			}
 		}
-		GetTextExtentPoint(hDC, szChannelName, lstrlen(szChannelName), &sizeText);
-		TextOut(hDC, 5, 5, szChannelName, lstrlen(szChannelName));
+		Mixed_GetTextExtent(hDC, szChannelName, -1, &sizeText);
+		Mixed_TextOut(hDC, 5, 5, szChannelName, -1);
 		if (v->nNetworkPID == 0x1ffb)
 		{
 			wsprintf(szTemp, "MPEG-2 Program %d Virtual Channel %d.%d",
@@ -1044,7 +1032,7 @@ void SetupGridFonts(HDC hDC)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 	v->epg.hGridTextFontBold = CreateFont(-MulDiv(100, GetDeviceCaps(hDC, LOGPIXELSY), 720),
 							   0,
 							   0,
@@ -1058,7 +1046,7 @@ void SetupGridFonts(HDC hDC)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 	v->epg.hGridSmallTextFont = CreateFont(-MulDiv(70, GetDeviceCaps(hDC, LOGPIXELSY), 720),
 							   0,
 							   0,
@@ -1072,7 +1060,7 @@ void SetupGridFonts(HDC hDC)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 	v->epg.hEventSmallTextFont = CreateFont(-MulDiv(90, GetDeviceCaps(hDC, LOGPIXELSY), 720),
 							   0,
 							   0,
@@ -1086,7 +1074,7 @@ void SetupGridFonts(HDC hDC)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 
 	v->epg.hTitleEventFontBold = CreateFont(-MulDiv(140, GetDeviceCaps(hDC, LOGPIXELSY), 720),
 							   0,
@@ -1101,7 +1089,7 @@ void SetupGridFonts(HDC hDC)
 							   CLIP_DEFAULT_PRECIS,
 							   ANTIALIASED_QUALITY,
 							   FF_DONTCARE | VARIABLE_PITCH,
-							   "Arial");	
+							   "Arial Unicode MS");	
 
 }
 
@@ -1209,35 +1197,21 @@ BOOL SearchNextEPGEntry(HWND hWndParent)
 		nSearchProgram = 0;
 		do
 		{
-			char szTemp[1024 * 10];
-
 			if (nSearchProgram >= v->epg.nSearchProgramIndex)
 			{
 				BOOL fMatched = FALSE;
 
 				if (v->epg.nSearchFlag & 1)
 				{
-					lstrcpy(szTemp, pCurrent->szEventName);
-					strlwr(szTemp);
-					if (strstr(szTemp, v->epg.szSearchString) != NULL)
+					if (Text_Contains(pCurrent->szEventName, pCurrent->nNameCharSet, v->epg.szSearchString))
 						fMatched = TRUE;
 				}
 				if (v->epg.nSearchFlag & 2)
 				{
-					if (pCurrent->szShortEventDescription != NULL)
-					{
-						lstrcpy(szTemp, pCurrent->szShortEventDescription);
-						strlwr(szTemp);
-						if (strstr(szTemp, v->epg.szSearchString) != NULL)
-							fMatched = TRUE;
-					}
-					if (pCurrent->szLongEventDescription != NULL)
-					{
-						lstrcpy(szTemp, pCurrent->szLongEventDescription);
-						strlwr(szTemp);
-						if (strstr(szTemp, v->epg.szSearchString) != NULL)
-							fMatched = TRUE;
-					}
+					if (pCurrent->szShortEventDescription != NULL && Text_Contains(pCurrent->szShortEventDescription, pCurrent->nShortCharSet, v->epg.szSearchString))
+						fMatched = TRUE;
+					if (pCurrent->szLongEventDescription != NULL && Text_Contains(pCurrent->szLongEventDescription, pCurrent->nLongCharSet, v->epg.szSearchString))
+						fMatched = TRUE;
 				}
 
 				v->epg.nSearchProgramIndex++;
@@ -1549,6 +1523,35 @@ int SpecificLocalTimeToSystemTime(SYSTEMTIME* i_stLocal, SYSTEMTIME* o_stUnivers
         return 1;
 }
 
+// The switches of a scheduled recording that come before the source
+static void GetScheduledSwitches(char * szSwitches)
+{
+	*szSwitches = '\0';
+#ifdef PRO
+	if (lstrlen(v->szProfileName))
+		wsprintf(szSwitches, "-L \"%s\" ", v->szProfileName);
+	if (v->fSchedulerQuiet)
+		lstrcat(szSwitches, "-q ");
+	if (lstrlen(v->szProfileCommandLine))
+	{
+		lstrcat(szSwitches, v->szProfileCommandLine);
+		lstrcat(szSwitches, " ");
+	}
+#else
+	if (v->fSchedulerQuiet)
+		lstrcat(szSwitches, "-q ");
+#endif PRO
+}
+
+// TSReader_Scheduler.dll has room for 511 characters
+static BOOL CheckScheduledParameters(HWND hWnd, char * szParameters)
+{
+	if (lstrlen(szParameters) < 512)
+		return TRUE;
+	MessageBox(hWnd, "The command line of this recording is too long for the scheduler. Please use a shorter record folder or a shorter command line for the profile.", gszAppName, MB_ICONSTOP);
+	return FALSE;
+}
+
 BOOL ScheduleManualRecording(HWND hDlg)
 {
 	int nProgramNumber;
@@ -1561,10 +1564,10 @@ BOOL ScheduleManualRecording(HWND hDlg)
 	char szExecutable[MAX_PATH];
 	char szTaskName[256];
 	char szComment[256] = {""};
-	char szParameters[256];
+	char szParameters[2048];
 	char szRecordFileName[MAX_PATH];
 	char szHexEPGScheduleData[2048] = {""};
-	char szProfile[256] = {""};
+	char szProfile[1024] = {""};
 	char szProgramStreamRecordSwitch[16] = {""};
 
 	nProgramNumber = GetDlgItemInt(hDlg, IDC_EPG_MANUAL_PROGRAM, NULL, FALSE);
@@ -1609,10 +1612,7 @@ BOOL ScheduleManualRecording(HWND hDlg)
 	wsprintf(szRecordFileName, "%s%s.mpg", v->szSchedulerDirectory, szTaskName);
 
 	// Parameters
-#ifdef PRO
-	if (lstrlen(v->szProfileName))
-		wsprintf(szProfile, "-L \"%s\" ", v->szProfileName);
-#endif PRO
+	GetScheduledSwitches(szProfile);
 	for (szSourceName = v->szSourceName + lstrlen(v->szSourceName); szSourceName > v->szSourceName; szSourceName--)
 	{
 		if (*(szSourceName - 1) == '\\')
@@ -1629,6 +1629,8 @@ BOOL ScheduleManualRecording(HWND hDlg)
 			 szRecordFileName,
 			 nDuration - 1,
 			 szSourceParameters);
+	if (!CheckScheduledParameters(hDlg, szParameters))
+		return FALSE;
 	GetModuleFileName(v->hInstance, szExecutable, sizeof(szExecutable));	
 
 	pepgschedule[nEPGScheduleItems].nChannel = nProgramNumber;
@@ -2170,11 +2172,11 @@ void ScheduleRecording(HWND hWnd, LPARAM lParam, WORD wPreRoll, WORD wPostRoll)
 	char szExecutable[MAX_PATH];
 	char szTaskName[256];
 	char szComment[256] = {""};
-	char szParameters[256];
+	char szParameters[2048];
 	char szRecordFileName[MAX_PATH];
 	char szRetuneParameters[128] = {""};
 	char szHexEPGScheduleData[2048] = {""};
-	char szProfile[256] = {""};
+	char szProfile[1024] = {""};
 	char szProgramStreamRecordSwitch[16] = {""};
 
 	// Make sure settings are done
@@ -2350,10 +2352,7 @@ void ScheduleRecording(HWND hWnd, LPARAM lParam, WORD wPreRoll, WORD wPostRoll)
 	}
 
 	// Parameters
-#ifdef PRO
-	if (lstrlen(v->szProfileName))
-		wsprintf(szProfile, "-L \"%s\" ", v->szProfileName);
-#endif PRO
+	GetScheduledSwitches(szProfile);
 	for (szSourceName = v->szSourceName + lstrlen(v->szSourceName); szSourceName > v->szSourceName; szSourceName--)
 	{
 		if (*(szSourceName - 1) == '\\')
@@ -2381,6 +2380,8 @@ void ScheduleRecording(HWND hWnd, LPARAM lParam, WORD wPreRoll, WORD wPostRoll)
 			 szRecordFileName,
 			 nDuration - 1 + ((wPreRoll + wPostRoll) * 60),
 			 szRetuneParameters);
+	if (!CheckScheduledParameters(hWnd, szParameters))
+		return;
 	GetModuleFileName(v->hInstance, szExecutable, sizeof(szExecutable));	
 
 	pepgschedule[nEPGScheduleItems].nChannel = v->epg.nSelectedEPGChannel;
@@ -2399,7 +2400,7 @@ void ScheduleRecording(HWND hWnd, LPARAM lParam, WORD wPreRoll, WORD wPostRoll)
 		char szTemp[256];
 
 		lstrcpy(szTemp, v->epg.pSelectedEvent->szEventName);
-		if (lstrlen(szTemp) > sizeof(pepgschedule[nEPGScheduleItems].szEventName))
+		if (lstrlen(szTemp) >= sizeof(pepgschedule[nEPGScheduleItems].szEventName))
 			szTemp[sizeof(pepgschedule[nEPGScheduleItems].szEventName) - 1] = '\0';
 		lstrcpy(pepgschedule[nEPGScheduleItems].szEventName, szTemp);
 	}
@@ -2574,6 +2575,23 @@ void LoadEPGMaps()
 }
 #endif LITE
 
+// The grid starts at the half hour before now
+static void SetGridStartTime(HWND hWnd)
+{
+	SYSTEMTIME st;
+
+	EPGGrid_GetTime(&st);
+	st.wSecond = 0;
+	st.wMilliseconds = 0;
+	if (st.wMinute < 30)
+		st.wMinute = 0;
+	else
+		st.wMinute = 30;
+	SystemTimeToFileTime(&st, (FILETIME *)&v->epg.nStartDisplayTime);
+	v->epg.nActualStartTime = v->epg.nStartDisplayTime;
+	SetupHorizontalScrollRange(hWnd);
+}
+
 LRESULT FAR PASCAL EPGridWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	static BOOL fClosing;
@@ -2583,7 +2601,6 @@ LRESULT FAR PASCAL EPGridWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 	case WM_CREATE:
 		{
 			HDC hDC;
-			SYSTEMTIME stLocal;
 
 			v->epg.fTimerRunning = FALSE;
 			v->epg.screenevents = NULL;
@@ -2591,16 +2608,7 @@ LRESULT FAR PASCAL EPGridWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 			v->epg.nSelectedChannel = -1;
 			v->epg.fHideChannelSelectMode = FALSE;
 			SendMessage(hWnd, WM_SETICON, ICON_BIG, (LPARAM)v->hDialogIcon);
-			GetSystemTime(&stLocal);
-			stLocal.wSecond = 0;
-			stLocal.wMilliseconds = 0;
-			if (stLocal.wMinute < 30)
-				stLocal.wMinute = 0;
-			else
-				stLocal.wMinute = 30;
-			SystemTimeToFileTime(&stLocal, (FILETIME *)&v->epg.nStartDisplayTime);
-			v->epg.nActualStartTime = v->epg.nStartDisplayTime;
-			SetupHorizontalScrollRange(hWnd);
+			SetGridStartTime(hWnd);
 
 			// Count number of EIT channels for the vertical scroll
 			v->epg.nVerticalScrollPos = 0;
@@ -3036,6 +3044,13 @@ LRESULT FAR PASCAL EPGridWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 			}
 			else
 				SearchNextEPGEntry(hWnd);
+			break;
+		case 'T':
+			if (EPGGrid_TimeSourceDialog(hWnd))
+			{
+				SetGridStartTime(hWnd);
+				InvalidateRect(hWnd, NULL, FALSE);
+			}
 			break;
 		case 'c':
 		case 'C':

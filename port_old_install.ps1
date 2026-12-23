@@ -3,6 +3,7 @@
 #     (build_and_install.ps1 re-applies the overlay after every rebuild)
 #   - User settings (BISS keys, satellites, ini files)  -> main folder
 #   - Registry: HKCU\Software\COOL.STF\TSReader*  ->  HKCU\Software\TSReaderPro\TSReader*  (paths rewritten)
+# Run this from your own terminal: started by the Claude app, its registry changes stay in that app's private copy.
 param(
     [string]$Old = 'C:\Program Files (x86)\COOL.STF\TSReaderPro',
     [string]$App = (Split-Path $PSScriptRoot -Parent)

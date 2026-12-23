@@ -13,7 +13,9 @@ BOOL IsAC3AudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsAC3AudioStreamEx(int nPMTProgramIndex, int nESIndex, BOOL fIncludeEAC3);
 BOOL IsEAC3AudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsAC4AudioStream(int nPMTProgramIndex, int nESIndex);
+BOOL IsEAC3OrAC4AudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsSCTE35Stream(int nPMTProgramIndex, int nESIndex);
+void MarkSCTE35Program(int nPMTIndex);
 BOOL IsPCMAudioStream(int nPMTProgramIndex, int nESIndex);
 BOOL IsDTSAudioStream(int nPMTProgramIndex, int nESIndex);
 int GetDTSAudioDescriptor(int nPMTProgramIndex, int nESIndex, BYTE * pBuffer);
@@ -47,6 +49,7 @@ void StripTrailingSpaces(char * szString);
 char * TrueFalseString(BOOL fTrue);
 void EscapeReplaceXML(char * szBuffer);
 void WriteHTMLLine(HANDLE hFile, char * szString);
+void SetXMLOutputUTF8(BOOL fUTF8);
 void WriteHTMLASCII(HANDLE hFile, char * szBuffer);
 
 int GetVideoStreamCount();
@@ -54,7 +57,7 @@ int GetProgramCount();
 
 void LoadVideoDecoderCrashThumbnail(int nESParsePMTIndex, int nESParseESIndex);
 void YUVtoRGB(BYTE * pImage, BYTE * pY, BYTE * pU, BYTE * pV, int x, int y);
-void GetNewThumbnailSize(int * nSourceHeight, int * nDestHeight, int * nDestWidth);
+void GetNewThumbnailSize(int * nSourceHeight, int nSourceWidth, int * nDestHeight, int * nDestWidth, int nActiveFormat);
 void GenerateSizedThumbnail(BYTE * pImage, int nDestWidth, int nDestHeight, int x, int nSourceHeight, int nESParsePMTIndex, int nESParseESIndex);
 void GenerateAudioThumbnail(signed short * pSamples, int nAudioChannels, int nDestWidth, int nDestHeight, BYTE * pThumbnail, int nESParsePMTIndex, int nESParseESIndex);
 void SetupScrambledChannelThumbnail(int nESParsePMTIndex, int nESParseESIndex);
@@ -64,6 +67,8 @@ void SetupScrambledChannelThumbnail(int nESParsePMTIndex, int nESParseESIndex);
 
 void InvalidateThumbnails();
 void GetVideoArea(int * xStart, int * yStart, int * xWidth, int * yHeight);
+void SetupMessageThumbnail(int nESParsePMTIndex, int nESParseESIndex, char * szMessage);
+void SetupDecoderDisabledThumbnail(int nESParsePMTIndex, int nESParseESIndex, char * szMessage);
 int ReadFromMPEG2ESPipe(BYTE * pBuffer, int nLength, int nES);
 void SaveArchiveThumbnail(char * szStatus, int nES);
 void DecoderThread_SaveThumbnail(char * szStatus, int nES, int width, int height, BYTE * picbuf);

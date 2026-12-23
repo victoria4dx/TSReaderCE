@@ -3,6 +3,7 @@
 #include <time.h>
 #include "TSReader.h"
 #include "bcdmux.h"
+#include "ui_257.h"
 
 #define PACKETSIZE		(2048)						// MPEG Program stream block size
 #define CLOCKRATE		((__int64)27000000)			// MPEG System clock rate
@@ -42,7 +43,7 @@ static void warning(char* errorstr)
 BOOL WriteFileAndUpdateCounters(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped)
 {
 
-	BOOL fRetVal = WriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped);
+	BOOL fRetVal = WriteRecordFile(hFile, (void *)lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten);
 	if (fRetVal)
 	{
 		v->dTotalRecorded += (double)*lpNumberOfBytesWritten;
