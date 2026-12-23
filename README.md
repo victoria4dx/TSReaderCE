@@ -1,6 +1,9 @@
 # TSReader CE - MPEG Transport Stream Analyzer
 
-**Version 2.8.58**
+**Version 2.8.58** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+
+This is a fork of [TSReader/TSReader](https://github.com/TSReader/TSReader),
+licensed under the GPL-3.0 like the original.
 
 TSReader is a Windows application for analysing MPEG Transport Streams.
 Originally developed circa 2004-2008 with Visual C++ 6.0 by Rod Hewitt
@@ -29,11 +32,11 @@ the top-tier version with all features, decoders, and plugins enabled.
 ## Quick Start
 
 ```cmd
-git clone git@github.com:TSReader/TSReader.git
-cd TSReader
+git clone https://github.com/victoria4dx/TSReaderCE.git
+cd TSReaderCE
 
 :: Generate the Visual Studio solution (Win32/x86 is required)
-cmake -G "Visual Studio 18 2026" -A Win32 -B build
+cmake -G "Visual Studio 18 2026" -A Win32 -DTSREADER_PRO=ON -B build
 
 :: Build Release
 cmake --build build --config Release
@@ -42,10 +45,11 @@ cmake --build build --config Release
 For Visual Studio 2022, use:
 
 ```cmd
-cmake -G "Visual Studio 17 2022" -A Win32 -B build
+cmake -G "Visual Studio 17 2022" -A Win32 -DTSREADER_PRO=ON -B build
 ```
 
 > **Note:** The `-A Win32` flag is required. TSReader is a 32-bit (x86) application.
+> `-DTSREADER_PRO=ON` builds the Pro edition with profiles (`-L`); without it CMake builds the Standard edition.
 
 ## Build Output
 
@@ -89,7 +93,7 @@ TSReader loads these from its working directory:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\TSReaderPro_Setup.exe` (~10 MB)
+Output: `installer_output\TSReaderCE_2.8.58_Setup.exe` (~10 MB)
 
 The installer packages everything needed: executable, DLLs (including
 the built-from-source `TSReader_SourceHelper.dll`), bitmaps, configs,
@@ -114,8 +118,15 @@ tune-dialog changes in place.
   profiles.
 - **Modern Windows controls**: the manifest is embedded in the program.
   The toolbar of the profile browser (`-L`) is there again.
-- **Features of TSReader 2.8.57** that the public source didn't have; see
-  `re/FEATURE_GAP_2.8.57.md`.
+- **Features of TSReader 2.8.57** that the public source didn't have, ported
+  from the 2.8.57 program: SCTE-35/104, H.265 and T2-MI, character sets, EPG with
+  XMLTV, charts and logs, archiver, forwarder, recording options, command line
+  switches, stream monitor, caption logs, viewers, XML export.
+- **Main window as in 2.8.57**: fonts, thumbnail sizes, borders and icons.
+- **Cancelling the tuning dialog** closes the program and keeps the source of the
+  profile (2.8.53h went back to the source selection, and the source was lost).
+- **"Failed to lock signal"** appears in the middle of the TSReader window.
+- **GPL-3.0** in *About* and in the license window instead of the old agreement.
 - **Tested with real satellite tuners** (StreamReader and TBS modules) and fixed
   on the way: TBS tuners no longer report "Failed to lock signal" although data
   arrives; no continuity errors at the start any more; the control server command
@@ -227,6 +238,6 @@ TSReader/
 
 ```cmd
 rmdir /s /q build
-cmake -G "Visual Studio 18 2026" -A Win32 -B build
+cmake -G "Visual Studio 18 2026" -A Win32 -DTSREADER_PRO=ON -B build
 cmake --build build --config Release
 ```

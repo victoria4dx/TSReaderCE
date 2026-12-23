@@ -184,7 +184,7 @@ BEGIN
     RTEXT           "Source",IDC_CURRENT_SOURCE_CAPTION,8,84,35,8
     LTEXT           "TSReader is free software: you may use, share and change it under the GNU General Public License, version 3. It comes with ABSOLUTELY NO WARRANTY. See LICENSE.txt.",
                     IDC_STATIC,6,34,202,25
-    LTEXT           "Project: https://github.com/TSReader/TSReader",
+    LTEXT           "Project: https://github.com/victoria4dx/TSReaderCE",
                     IDC_STATIC,6,64,202,9
     CONTROL         "",IDC_STATIC,"Static",SS_BLACKFRAME,5,78,202,1
     LTEXT           "IDC_SOURCE_PARAMETERS",IDC_SOURCE_PARAMETERS,48,95,159,

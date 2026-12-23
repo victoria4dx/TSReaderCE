@@ -1,7 +1,7 @@
 // es_parse.c
 //
 // Elementary stream header parsers for the details TSReader 2.8.57 shows for H.264, H.265,
-// E-AC-3 and AAC. The set of fields and the names follow 2.8.57 (re\FEATURE_GAP_2.8.57.md); the
+// E-AC-3 and AAC. The set of fields and the names follow 2.8.57; the
 // parsing follows the specifications: H.264 7.3.2.1 / E.1.1, H.265 7.3.2.2 / E.2.1,
 // ETSI TS 102 366 annex E, ISO/IEC 14496-3 1.6 / 1.7 and 13818-7 6.2.
 //

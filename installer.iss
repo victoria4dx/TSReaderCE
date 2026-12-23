@@ -3,12 +3,12 @@
 AppId=TSReaderPro
 AppName=TSReader CE
 AppVersion=2.8.58
-AppPublisher=COOL.STF
-AppPublisherURL=https://github.com/TSReader/TSReader
+AppPublisher=TSReaderCE
+AppPublisherURL=https://github.com/victoria4dx/TSReaderCE
 DefaultDirName={commonpf32}\TSReaderPro
 DefaultGroupName=TSReaderPro
 OutputDir={#SourcePath}\installer_output
-OutputBaseFilename=TSReaderPro_Setup
+OutputBaseFilename=TSReaderCE_2.8.58_Setup
 Compression=lzma2
 SolidCompression=yes
 SetupIconFile={#SourcePath}\dvb.ico
@@ -42,7 +42,8 @@ Source: "{#SourcePath}\adpsi30.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_MPEG4.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_ForVid.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_Scheduler.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourcePath}\TSReader_VLC.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Shares structures with the program: always from the same build
+Source: "{#SourcePath}\build\Release\TSReader_VLC.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_UDPSender.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Helper executables
@@ -97,6 +98,7 @@ Source: "{#SourcePath}\Satellites\*.ini"; DestDir: "{app}\Satellites"; Flags: ig
 
 [Icons]
 Name: "{group}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
+Name: "{group}\TSReader CE (profiles)"; Filename: "{app}\TSReaderPro.exe"; Parameters: "-L"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
 Name: "{group}\Uninstall TSReader CE"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 

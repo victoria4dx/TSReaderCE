@@ -1,7 +1,7 @@
 // formatter_257.c
 //
 // Descriptor decoders added in TSReader 2.8.57, reconstructed from the decompiled 2.8.57
-// binary (see re\FEATURE_GAP_2.8.57.md). DecodeMPEG2Descriptor() calls
+// binary. DecodeMPEG2Descriptor() calls
 // DecodeMPEG2Descriptor257() before its own switch; descriptors that are not handled here
 // return FALSE and fall through to the original decoders.
 //

@@ -41,6 +41,7 @@ TSReader_Twinhan2___*
 TSReaderPro2.8.57.exe
 build.log
 user_overlay/
+installer_output/
 port_backup_*/
 
 # Local notes and tests
