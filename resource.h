@@ -312,6 +312,7 @@
 #define IDB_ASPECT_AFD                  1094
 #define IDI_SI_SCTE35                   1213
 #define IDB_VBI_CUE                     1214
+#define IDR_LICENSE                     1215
 #define IDC_ACTIVITY3                   1095
 #define IDC_VLC_CONTROL_ENABLE          1095
 #define IDI_LOG_INFO                    1095
@@ -1230,7 +1231,7 @@
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        1215
+#define _APS_NEXT_RESOURCE_VALUE        1216
 #define _APS_NEXT_COMMAND_VALUE         50270
 #define _APS_NEXT_CONTROL_VALUE         1469
 #define _APS_NEXT_SYMED_VALUE           101

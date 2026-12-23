@@ -13,7 +13,7 @@ AppPublisherURL=http://www.coolstf.com
 AppUpdatesURL=http://www.coolstf.com/support
 AppSupportURL=http://www.coolstf.com/support
 AppCopyright=Copyright © 2003-2008 COOLSTF.com, Inc.
-LicenseFile=license.txt
+LicenseFile=LICENSE
 Encryption=Yes
 
 [Files]

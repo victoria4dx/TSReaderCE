@@ -13,7 +13,7 @@ AppPublisherURL=http://www.coolstf.com/
 AppUpdatesURL=http://www.coolstf.com/tsreader/pro-clients
 AppSupportURL=http://www.coolstf.com/tsreader/support.html
 AppCopyright=Copyright © 2003-2007 COOLSTF.com, Inc.
-LicenseFile=license.txt
+LicenseFile=LICENSE
 Encryption=Yes
 
 [Files]

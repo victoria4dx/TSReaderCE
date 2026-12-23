@@ -12561,6 +12561,33 @@ unsigned short crc16(int count, char *buf)
 	return (crc);
 }
 
+// The GPL from the file LICENSE. Only a notice: nobody has to accept it to use the program
+static void ShowLicenseText(HWND hWndText)
+{
+	HRSRC hResource = FindResource(v->hInstance, MAKEINTRESOURCE(IDR_LICENSE), RT_RCDATA);
+	const char * szSource = hResource != NULL ? LockResource(LoadResource(v->hInstance, hResource)) : NULL;
+	DWORD i, dwSize = hResource != NULL ? SizeofResource(v->hInstance, hResource) : 0;
+	char * szText = szSource != NULL ? LocalAlloc(LMEM_FIXED, dwSize * 2 + 1) : NULL;
+	char * sz = szText;
+
+	if (szText == NULL)
+	{
+		SetWindowText(hWndText, "GNU General Public License, version 3: see LICENSE.txt");
+		return;
+	}
+	for (i = 0; i < dwSize; i++)			// the lines may end with LF only
+	{
+		if (szSource[i] == '\r')
+			continue;
+		if (szSource[i] == '\n')
+			*sz++ = '\r';
+		*sz++ = szSource[i];
+	}
+	*sz = 0;
+	SetWindowText(hWndText, szText);
+	LocalFree(szText);
+}
+
 BOOL FAR PASCAL LicenseDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	switch (uMsg)
@@ -12568,90 +12595,9 @@ BOOL FAR PASCAL LicenseDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPara
 	case WM_INITDIALOG:
 		if (!v->fAgreedToLicense)
 		{
-			TCHAR szLicense[] =
-			{
-				TEXT("IMPORTANT. This license agreement supersedes any other\r\n")
-				TEXT("license agreement provided with the software.\r\n")
-				TEXT("\r\n")
-				TEXT("Read this License Agreement before installing this software.\r\n")
-				TEXT("By installing this software, you indicate your acceptance\r\n")
-				TEXT("of this License Agreement.\r\n")
-				TEXT("\r\n")
-				TEXT("COOL.STF LICENSE AGREEMENT\r\n")
-#ifndef LITE
- #ifdef PRO
-				TEXT("COOL.STF TSReader Professional Release 2\r\n")
- #else PRO
-				TEXT("COOL.STF TSReader Standard Release 2\r\n")
- #endif PRO
-#else LITE
-				TEXT("COOL.STF TSReader Lite Release 2\r\n")
-#endif LITE
-				TEXT("\r\n")
-				TEXT("1. LICENSE RIGHTS AND RESTRICTIONS.\r\n")
-				TEXT("\r\n")
-				TEXT("COOL.STF grants to you the non-exclusive, non-assignable\r\n")
-				TEXT("right to use the enclosed product in object code form (the\r\n")
-				TEXT("\"TSReader Code\") by a single user on a single computer\r\n")
-				TEXT("system. You may not reverse engineer, decompile, or\r\n")
-				TEXT("disassemble the TSReader Code, except to the extent\r\n")
-				TEXT("that the foregoing restriction is expressly prohibited by\r\n")
-				TEXT("applicable law. You may not rent or lease the TSReader\r\n")
-				TEXT("Code, or otherwise transfer the TSReader Code and any\r\n")
-				TEXT("accompanying written materials. All rights not expressly\r\n")
-				TEXT("granted are reserved by COOL.STF.\r\n")
-				TEXT("\r\n")
-				TEXT("2. NO WARRANTIES.\r\n")
-				TEXT("\r\n")
-				TEXT("The TSReader Code and accompanying written\r\n")
-				TEXT("materials are provided \"as is\", without warranty of any kind.\r\n")
-				TEXT("To the maximum extent permitted by law, COOL.STF\r\n")
-				TEXT("disclaims all warranties, either express or implied, including\r\n")
-				TEXT("but not limited to implied warranties of merchantability, fitness\r\n")
-				TEXT("for a particular purpose and noninfringment. The entire risk\r\n")
-				TEXT("arising out of the use or performance of the TSReader\r\n")
-				TEXT("Code and any accompanying written materials remains with\r\n")
-				TEXT("you.\r\n")
-				TEXT("\r\n")
-				TEXT("3. NO LIABILITY FOR CONSEQUENTIAL DAMAGES.\r\n")
-				TEXT("\r\n")
-				TEXT("To the maximum extent permitted by applicable law: in no\r\n")
-				TEXT("event shall COOL.STF or its suppliers be liable for any\r\n")
-				TEXT("damages whatsoever (including, without limitation, damages\r\n")
-				TEXT("for loss of business profits, business interruption, loss of\r\n")
-				TEXT("business information, or other pecuniary loss) arising out of\r\n")
-				TEXT("the use of or inability to use the TSReader Code, even\r\n")
-				TEXT("if COOL.STF has been advised of the possibility of such\r\n")
-				TEXT("damages.  Because some states/jurisdictions do not allow\r\n")
-				TEXT("the exclusion or limitation of liability for consequential or\r\n")
-				TEXT("incidental damages, the above limitation may not apply\r\n")
-				TEXT("to you.\r\n")
-				TEXT("\r\n")
-				TEXT("4. MISCELLANEOUS.\r\n")
-				TEXT("\r\n")
-				TEXT("If you acquired this product in the United States, this\r\n")
-				TEXT("Agreement is governed by the laws of the State of Maryland.\r\n")
-				TEXT("If you acquired this product outside the United States, local\r\n")
-				TEXT("law may apply. If either party employs attorneys to enforce\r\n")
-				TEXT("any rights arising out of or relating to this Agreement, the\r\n")
-				TEXT("prevailing party shall be entitled to recover reasonable\r\n")
-				TEXT("attorneys fees, costs and expenses.\r\n")
-#ifdef LITE
-				TEXT("5. COMMERCIAL-USE PROHIBITED.\r\n")
-				TEXT("\r\n")
-				TEXT("You may not use the TSReader Code in commercial applications\r\n")
-				TEXT("other than to evaluate the TSReader Code for use in your\r\n")
-				TEXT("application with the intent to purchase the full version of\r\n")
-				TEXT("the TSReader Code should it meet your needs.\r\n")
-#endif LITE
-			};
-			char szStamp[] = {"[End of license agreement]"};
-
-			SetDlgItemText(hDlg, IDC_LICENSE_TEXT, szStamp);
-			SetDlgItemText(hDlg, IDC_LICENSE_TEXT, szLicense);
+			ShowLicenseText(GetDlgItem(hDlg, IDC_LICENSE_TEXT));
 			SetForegroundWindow(hDlg);
-			SetFocus(GetDlgItem(hDlg, IDC_BOGUS));
-			ShowWindow(GetDlgItem(hDlg, IDC_BOGUS), SW_HIDE);
+			SetFocus(GetDlgItem(hDlg, IDOK));
 			return FALSE;
 		}
 		else
@@ -12663,21 +12609,8 @@ BOOL FAR PASCAL LicenseDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPara
 		switch(LOWORD(wParam))
 		{
 		case IDCANCEL:
-#ifdef NONOEM
- #ifndef LITE
-			MessageBox(hDlg, "Please contact Digital River to obtain a refund of your license fees.\n\nYou are also required to remove this software from your computer since\nyou don't accept our license.\n\nTSReader will now close.", gszAppName, MB_ICONSTOP);
- #else LITE
-			MessageBox(hDlg, "Please remove this software from your computer since you don't accept our license.\n\nTSReader will now close.", gszAppName, MB_ICONSTOP);
- #endif LITE
-#else NONOEM
- #ifdef INEOQUEST
-			MessageBox(hDlg, "Please contact IneoQuest for further information. TSReader will now close.", gszAppName, MB_ICONSTOP);
- #endif INEOQUEST
-#endif NONOEM
-			EndDialog(hDlg, FALSE);
-			break;
 		case IDOK:
-			v->fAgreedToLicense = TRUE;
+			v->fAgreedToLicense = TRUE;		// has been shown
 			EndDialog(hDlg, TRUE);
 			break;
 		}
