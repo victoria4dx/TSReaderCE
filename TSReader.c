@@ -15687,6 +15687,9 @@ void ResizeDialogWindow(HWND hDlg, WPARAM wParam, LPARAM lParam)
 							 SWP_NOMOVE);
 
 			}
+#ifdef PRO
+			LiveVideo_Resized();
+#endif PRO
 			SetTimer(hDlg, 4, 50, NULL);
 		}
 

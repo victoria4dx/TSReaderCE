@@ -584,7 +584,8 @@ static void ShowVideo()
 	}
 	GetWindowRect(hWndVideo, &rc);
 	MapWindowPoints(NULL, v->hDlgSIParser, (POINT *)&rc, 2);
-	if (!IsWindowVisible(hWndVideo) || !EqualRect(&rc, &rcVideo))
+	// The dialog brings its frame to the front when it's resized, which would cover the video
+	if (!IsWindowVisible(hWndVideo) || !EqualRect(&rc, &rcVideo) || GetWindow(hWndVideo, GW_HWNDPREV) != NULL)
 		SetWindowPos(hWndVideo, HWND_TOP, rcVideo.left, rcVideo.top, rcVideo.right - rcVideo.left, rcVideo.bottom - rcVideo.top,
 			         SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
@@ -780,6 +781,13 @@ void LiveVideo_EndLayout()
 		fPlaced = TRUE;
 	}
 	ShowVideo();
+}
+
+// The controls of the dialog have been moved
+void LiveVideo_Resized()
+{
+	if (hWndVideo != NULL)
+		ShowVideo();
 }
 
 void LiveVideo_ExcludeClip(HDC hDC)

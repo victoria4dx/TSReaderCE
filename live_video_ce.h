@@ -14,6 +14,7 @@ void LiveVideo_Select(int nPMTIndex, int nPID);
 void LiveVideo_BeginLayout();
 void LiveVideo_Thumbnail(int nPMTIndex, int nESIndex, const RECT * prc, char * szLabel);
 void LiveVideo_EndLayout();
+void LiveVideo_Resized();
 // Keeps the thumbnails from being painted over the video
 void LiveVideo_ExcludeClip(HDC hDC);
 // The option has changed. Returns FALSE and tells the user if there's no player
