@@ -7,6 +7,7 @@
 #include "util.h"
 #include "bcdmux.h"
 #include "parser.h"
+#include "still_ce.h"
 
 extern PVARIABLES v;
 
@@ -28,110 +29,110 @@ static void IgnoreUserData(BYTE * pData, int user_data_len, int nESParsePMTIndex
 {
 }
 
-//DWORD WINAPI H264DecoderThread_DEBUG(LPVOID lpv)
-DWORD WINAPI H264DecoderThread(LPVOID lpv)
+// TSReader_ForVid.dll handles 8 bit 4:2:0. Returns FALSE if there's no picture
+static BOOL DecodeWithForVid(int nES, HANDLE hPipe, PPARSEDH264VIDEO pParsed, H264DECODE * hd)
 {
-	PESPARSERINFO esparserinfo = (PESPARSERINFO)lpv;
-	H264DECODE hd = {0};
 	HMODULE hDLL;
-	int (* H264) (HANDLE hInPipe, PH264DECODE hd);
+	td_H264 H264;
 	int nPictureSize = 1920 * 1088;
-
-	{
-		char szTemp[128];
-		wsprintf(szTemp, "TSReader: H264DecoderThread+ %d/%d\n", esparserinfo->nProgramNumber, esparserinfo->nES);
-		OutputDebugString(szTemp);
-	}
 
 	hDLL = LoadLibrary("TSReader_ForVid.dll");
 	if (hDLL == NULL)
 	{
 		OutputDebugString("TSReader: H264DecoderThread: Unable to load H.264 decoder DLL (TSReader_ForVid.dll)\n");
-		goto windup_h264_decode;
+		return FALSE;
 	}
 	H264 = (td_H264)GetProcAddress(hDLL, "ForVid");
 
 	// The DLL copies the whole picture without knowing the size of these buffers
-	{
-		PPARSEDH264VIDEO pH264 = (PPARSEDH264VIDEO)v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData;
-		if (pH264 != NULL)
-			nPictureSize = max(nPictureSize, (pH264->horizontal_size_value + 64) * (pH264->vertical_size_value + 64));
-	}
-	hd.pY = LocalAlloc(LMEM_FIXED, nPictureSize);
-	hd.pU = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
-	hd.pV = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
-	hd.hWndST = v->hWndST;
-	hd.UserFunction = IgnoreUserData;	// DecodeH264Video() has already looked at it
-	hd.maximum_pictures = v->nMaximumH264Pictures;
-	
-	EnterCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
-	v->fMPEG2DecoderThreadRunning[esparserinfo->nES] = TRUE;
-	LeaveCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
-	
+	nPictureSize = max(nPictureSize, (pParsed->horizontal_size_value + 64) * (pParsed->vertical_size_value + 64));
+	hd->pY = LocalAlloc(LMEM_FIXED, nPictureSize);
+	hd->pU = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
+	hd->pV = LocalAlloc(LMEM_FIXED, nPictureSize / 2);
+	hd->hWndST = v->hWndST;
+	hd->UserFunction = IgnoreUserData;	// DecodeH264Video() has already looked at it
+	hd->maximum_pictures = v->nMaximumH264Pictures;
 	__try
 	{
-		H264(v->hMPEGDecoderReadPipe[esparserinfo->nES], &hd);
+		H264(hPipe, hd);
 	} __except(EXCEPTION_EXECUTE_HANDLER )
 	{
-		// H.264 decoder crashed on us - so we put up a decoder crash picture
-		hd.x = hd.y = 0;
+		OutputDebugString("TSReader: H264DecoderThread: the decoder crashed\n");
+		hd->x = hd->y = 0;
 	}
-	if (hd.x && hd.y)
-	{
-		// got an image - convert it to RGB
-		BYTE * pImage = LocalAlloc(LPTR, hd.x * hd.y * 3);
-		int nDestHeight, nDestWidth;
-		int nSourceHeight = hd.y;
-
-		YUVtoRGB(pImage, hd.pY, hd.pU, hd.pV, hd.x, hd.y); 
-		GetNewThumbnailSize(&nSourceHeight, hd.x, &nDestHeight, &nDestWidth, -1);
-		GenerateSizedThumbnail(pImage, nDestWidth, nDestHeight, hd.x, nSourceHeight,
-			                   v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
-
-		// Add a PARSEDH264VIDEO structure to keep the size
-		if (v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData == NULL)
-		{
-			PPARSEDH264VIDEO pH264 = LocalAlloc(LPTR, sizeof(PARSEDH264VIDEO));
-			pH264->horizontal_size_value = hd.x;
-			pH264->vertical_size_value = hd.y;
-			pH264->interlaced = hd.interlaced;
-			v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].pParsedData = (BYTE *)pH264;
-		}
-		if (v->fSaveThumbnails)
-			DecoderThread_SaveThumbnail(NULL, esparserinfo->nES, hd.x, hd.y, pImage);
-#ifdef PRO
-		if (v->fArchiveRunning)
-			SaveArchiveThumbnail(NULL, esparserinfo->nES);
-		if (v->hWndVideoMosaic != NULL)
-			InvalidateRect(v->hWndVideoMosaic, NULL, FALSE);
-#endif PRO
-
-		LocalFree(pImage);	
-	}
-	else
-	{
-		LoadVideoDecoderCrashThumbnail(v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
-	}
-
-	LocalFree(hd.pY);
-	LocalFree(hd.pU);
-	LocalFree(hd.pV);
-	if (!(v->pat.pmt[v->nESParsePMTIndex[esparserinfo->nES]].es[v->nESParseESIndex[esparserinfo->nES]].nBlacklisted))
-		CloseHandle(v->hMPEGDecoderReadPipe[esparserinfo->nES]);
-	CloseHandle(v->hMPEGDecoderWritePipe[esparserinfo->nES]);
+	// It uses MMX. After that, above all when it was in the middle of something, floating point calculations would go wrong
+	Still_ResetFPU();
 	FreeLibrary(hDLL);
-windup_h264_decode:
-	EnterCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
-	v->fESParseDecoderCompletedLibMPEG[esparserinfo->nES] = TRUE;
-	v->fMPEG2DecoderThreadRunning[esparserinfo->nES] = FALSE;
-	LeaveCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
+	return hd->x > 0 && hd->y > 0;
+}
 
+//DWORD WINAPI H264DecoderThread_DEBUG(LPVOID lpv)
+DWORD WINAPI H264DecoderThread(LPVOID lpv)
+{
+	PESPARSERINFO esparserinfo = (PESPARSERINFO)lpv;
+	int nES = esparserinfo->nES;
+	int nPMTIndex, nESIndex, nPID;
+	HANDLE hReadPipe, hWritePipe;
+	H264DECODE hd = {0};
+	PARSEDH264VIDEO h264 = {0};
+	PESLIST pES;
+	BYTE * pImage = NULL;
+	int nWidth = 0, nHeight = 0;
+	BOOL fSupported;
+	char szTemp[128];
+
+	wsprintf(szTemp, "TSReader: H264DecoderThread+ %d/%d\n", esparserinfo->nProgramNumber, nES);
+	OutputDebugString(szTemp);
+
+	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
+	v->fMPEG2DecoderThreadRunning[nES] = TRUE;
+	nPMTIndex = v->nESParsePMTIndex[nES];
+	nESIndex = v->nESParseESIndex[nES];
+	nPID = v->nESParsePID[nES];
+	hReadPipe = v->hMPEGDecoderReadPipe[nES];
+	hWritePipe = v->hMPEGDecoderWritePipe[nES];
+	pES = &v->pat.pmt[nPMTIndex].es[nESIndex];
+	if (pES->pParsedData != NULL)
+		h264 = *(PPARSEDH264VIDEO)pES->pParsedData;
+	LeaveCriticalSection(&v->esparserinfo[nES].csThreadSignal);
+
+	// The built-in decoder crashes with anything else than 8 bit 4:2:0, and with some interlaced video
+	fSupported = (h264.chroma_format_idc == 1 && h264.bit_depth == 8);
+	if (fSupported && !((pES->fDecodeWithPlayer || h264.interlaced) && Still_Available()))
 	{
-		char szTemp[128];
-		wsprintf(szTemp, "TSReader: H264DecoderThread- %d/%d\n", esparserinfo->nProgramNumber, esparserinfo->nES);
-		OutputDebugString(szTemp);
+		if (DecodeWithForVid(nES, hReadPipe, &h264, &hd))
+		{
+			nWidth = hd.x;
+			nHeight = hd.y;
+			pImage = LocalAlloc(LPTR, nWidth * nHeight * 3);
+			if (pImage != NULL)
+				YUVtoRGB(pImage, hd.pY, hd.pU, hd.pV, nWidth, nHeight);
+		}
+		LocalFree(hd.pY);
+		LocalFree(hd.pU);
+		LocalFree(hd.pV);
+	}
+	if (pImage == NULL && v->fRunning && Still_Available())
+	{
+		pImage = Still_Decode(nES, nPID, hReadPipe, STILL_H264, FALSE, FALSE, &nWidth, &nHeight);
+		if (pImage != NULL && v->fRunning)
+			pES->fDecodeWithPlayer = TRUE;		// for the next thumbnails
 	}
 
+	if (v->fRunning && v->nESParsePID[nES] == nPID)
+	{
+		if (pImage != NULL)
+			Still_Show(nES, nPMTIndex, nESIndex, pImage, nWidth, nHeight);
+		else if (pES->pRGBVideoFrame == NULL)	// the last picture is better than a message
+			SetupMessageThumbnail(nPMTIndex, nESIndex, Still_Available() ? "Unable to decode H.264"
+			                      : h264.chroma_format_idc == 2 ? "H.264 4:2:2 needs mpv" : h264.bit_depth > 8 ? "H.264 10 bit needs mpv" : "This H.264 needs mpv");
+	}
+	if (pImage != NULL)
+		LocalFree(pImage);
+	Still_Finish(nES, nPID, hReadPipe, hWritePipe);
+
+	wsprintf(szTemp, "TSReader: H264DecoderThread- %d/%d\n", esparserinfo->nProgramNumber, nES);
+	OutputDebugString(szTemp);
 	return 0;	
 }
 

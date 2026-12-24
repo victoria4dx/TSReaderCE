@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "TSReader.h"
+#include "dolbye_ce.h"
 #include "scte35.h"
 #include "es_parse.h"
 #include "bcdmux.h"
@@ -817,6 +818,10 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile)
 								nCurrentIndex += 2;	// descriptor tag and length
 							} while (nCurrentIndex < nDescriptorsLength);
 						}
+#ifdef PRO
+						if (DolbyE_IsStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>DOLBY E</AUDIO-TYPE>");
+						else
+#endif PRO
 						if (v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x0f)		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>MPEG AAC ADTS</AUDIO-TYPE>");
 						else if (v->pat.pmt[nPMTIndex].es[i].nStreamType == 0x11)	WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>MPEG AAC LATM</AUDIO-TYPE>");
 						else if (IsAC3AudioStream(nPMTIndex, i))		WriteHTMLLine(hXMLFile, "   <AUDIO-TYPE>AC3</AUDIO-TYPE>");

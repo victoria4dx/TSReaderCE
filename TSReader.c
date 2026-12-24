@@ -26,6 +26,8 @@
 #include "es_parse.h"
 #include "viewers_257.h"
 #include "live_video_ce.h"
+#include "still_ce.h"
+#include "dolbye_ce.h"
 #include "network_257.h"
 #include "scte35.h"
 #include "charting_257.h"
@@ -1179,6 +1181,8 @@ BOOL DecodeH264Video(BYTE * pPESPacket, int nPacketLength, int nES)
 		if (ParseH264SequenceHeader(pPESPacket, nPacketLength, &h264) == FALSE)
 			return FALSE;
 		SetESParsedData(nES, &h264, sizeof(h264));
+		if (Still_StartsWithoutIntra(STILL_H264, pPESPacket, nPacketLength))
+			v->pat.pmt[v->nESParsePMTIndex[nES]].es[v->nESParseESIndex[nES]].fDecodeWithPlayer = TRUE;
 		v->fESParseDecodedHeader[nES] = TRUE;
 		for (nOffset = 0; nOffset < nPacketLength - 5; nOffset++)
 		{
@@ -5863,7 +5867,7 @@ void CheckForESParsing(int nPID, int nES)
 		__int64 lnTimeoutSeconds = 15;
 #endif _DEBUG
 
-		if (v->lnMuxRatePCR > v->lnESParseStartTime[nES] + (lnTimeoutSeconds * (__int64)27000000) && !v->fDisableBlacklisting)
+		if (v->lnMuxRatePCR > v->lnESParseStartTime[nES] + (lnTimeoutSeconds * (__int64)27000000) && !v->fDisableBlacklisting && !Still_Busy(nES))
 		{
 			char szTemp[128];
 			wsprintf(szTemp, "TSReader: ES PID 0x%04x blacklisted - no appreciable data for %d seconds\n", v->pat.pmt[v->nESParsePMTIndex[nES]].es[v->nESParseESIndex[nES]].nESPID, (int)lnTimeoutSeconds);
@@ -7179,6 +7183,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 				{
 					Nielsen_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					LiveVideo_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+					DolbyE_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 				}
 #endif PRO
 				{
@@ -7784,6 +7789,7 @@ void CleanupMPEGParsingThread(HWND hDlg)
 #ifdef PRO
 	Viewers_NewMux();
 	LiveVideo_NewMux();
+	DolbyE_NewMux();
 #endif PRO
 #endif LITE
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
@@ -11142,6 +11148,11 @@ SIParserExportNIT_default:
 									lstrcat(szTemp, szTemp2);
 									if (v->pat.pmt[i].es[j].nStreamType == 0x81)
 										lstrcat(szTemp, "(AC3) ");
+#ifdef PRO
+									if (DolbyE_IsStream(i, j))
+										lstrcat(szTemp, "(Dolby E) ");
+									else
+#endif PRO
 									if (v->pat.pmt[i].es[j].nStreamType == 0x83)
 										lstrcat(szTemp, "(LPCM) ");
 									if (v->pat.pmt[i].es[j].nStreamType == 0x85)
@@ -19670,6 +19681,44 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			}
 		}
 		break;
+#ifdef PRO
+	case WM_USER + 9:		// PID lParam carries Dolby E, or doesn't anymore
+		if (v->fStopping == FALSE && v->fIPDVBMode == FALSE)
+		{
+			HWND hWndTree = GetDlgItem(hDlg, IDC_SI_TREE);
+			HWND hWndText = GetDlgItem(hDlg, IDC_SI_TEXT);
+			TVITEM tvi;
+
+			memset(&tvi, 0, sizeof(tvi));
+			tvi.mask = TVIF_PARAM;
+			tvi.hItem = TreeView_GetSelection(hWndTree);
+			if (tvi.hItem != NULL && TreeView_GetItem(hWndTree, &tvi))
+			{
+				int nFirstLine = SendMessage(hWndText, EM_GETFIRSTVISIBLELINE, 0, 0);
+				char * szDetails = NULL;
+				int nES;
+
+				if (tvi.lParam == SI_PARSER_ES + lParam)
+					szDetails = FormatESEntry((int)lParam, tvi.hItem);
+				else if ((tvi.lParam & 0xf0000000) == SI_PARSER_PMT && tvi.lParam - SI_PARSER_PMT < MAX_PAT_ENTRIES)
+				{
+					PPMT pPMT = &v->pat.pmt[tvi.lParam - SI_PARSER_PMT];
+
+					for (nES = 0; nES < MAX_ESLIST_ENTRIES && pPMT->es[nES].nESPID != 0; nES++)
+					{
+						if (pPMT->es[nES].nESPID == (int)lParam && szDetails == NULL)
+							szDetails = FormatPMTEntry((int)(tvi.lParam - SI_PARSER_PMT), FALSE);
+					}
+				}
+				if (szDetails != NULL)
+				{
+					Mixed_SetDetails(hDlg, szDetails);
+					SendMessage(hWndText, EM_LINESCROLL, 0, nFirstLine);
+				}
+			}
+		}
+		break;
+#endif PRO
 #endif LITE
 	case WM_USER + 7:
 		{

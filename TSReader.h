@@ -714,6 +714,8 @@ typedef struct _tagParsedH264Video
 	int aspect_ratio_idc;	// -1 when the stream doesn't say
 	int sar_width, sar_height;
 	int profile_idc;
+	int chroma_format_idc;	// 1: 4:2:0
+	int bit_depth;			// the larger one of luma and chroma
 } PARSEDH264VIDEO, *PPARSEDH264VIDEO;
 
 typedef struct _tagParsedH265Video
@@ -771,6 +773,7 @@ typedef struct _tagESLIST
 	int nTeletextServices;
 	int nBlacklisted;	
 	BOOL fDecoderCrashed;
+	BOOL fDecodeWithPlayer;		// the built-in decoder has failed
 	DWORD dwAFDData;
 	RECT rcThumbnail;
 	BYTE * pDescriptors;

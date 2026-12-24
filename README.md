@@ -136,7 +136,8 @@ After version 2.8.58:
 - **Recordings as `.ts`**: the save dialogs offer *Transport Stream Files (\*.ts)*.
 - **CCW plugin** (`MDPlugins\CCW.dll`), written anew in `CCW/` as there was no source: takes keys with
   the checksum bytes (16 characters) and with spaces, and checks the checksums. The key
-  files are the same as before.
+  files are the same as before. The installer does not contain it:
+  build it from the source.
 - **Check for New Version** opens the releases page of this repository.
 - **Live video of the selected program** in place of its thumbnail: *Settings > Thumbnail
   Thread > Live video of the selected program*, and *Live video with sound* below it
@@ -150,8 +151,8 @@ After version 2.8.58:
   one doesn't hold up reception or recordings.
 - **Live video of all programs**: the option of this name below *Live video of the selected
   program* (setting `LiveVideoAll`) plays every video that is on the screen, one player for
-  each. Only the selected program has sound. Videos without a thumbnail, such as H.264 with
-  4:2:2, get the free space behind the thumbnails. Every video needs its share of the
+  each. Only the selected program has sound. Videos without a thumbnail get the free space
+  behind the thumbnails. Every video needs its share of the
   processor, so on a slow PC show fewer thumbnails or large ones.
 - **Sound of the live video**: click on the live video with the right mouse button and choose
   the audio track. *Live video with sound* is there too.
@@ -163,6 +164,16 @@ After version 2.8.58:
     surround sound* you check two to four pairs in the order front, center + LFE, surround, back.
     They are put together by their time stamps to the sample, and a lost frame of one pair is
     silence there and doesn't shift it against the others.
+- **Thumbnails of all kinds of H.264 and H.265**: 4:2:2, 4:4:4, 10 and 12 bits, HDR, interlaced
+  H.264, and streams without I pictures ("intra refresh"). The built-in decoders cannot do these,
+  or not always: there was "Video decoder crashed", "only 4:2:0 can be shown" or a broken picture.
+  mpv decodes them now, the same player as for the live video (see above), which has to be there
+  for it. It also helps when the
+  H.265 decoder of Windows is missing, and when a built-in decoder for MPEG-2, MPEG-4, H.264 or
+  H.265 fails. Without mpv the thumbnail says that it needs it.
+- **Dolby E Audio** is shown as the stream type when a stream with SMPTE 302M carries Dolby E,
+  not "LPCM Audio" or "PCM Audio". The PMT doesn't tell, so TSReader looks into the stream; the
+  name changes when the content does.
 
 Version 2.8.58:
 

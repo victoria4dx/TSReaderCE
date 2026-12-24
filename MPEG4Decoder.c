@@ -5,6 +5,7 @@
 #include "TSReader.h"
 #include "resource.h"
 #include "util.h"
+#include "still_ce.h"
 #include "bcdmux.h"
 
 extern PVARIABLES v;
@@ -86,7 +87,21 @@ int (* MPEG4) (HANDLE hInPipe, PMPEG4DECODE hd);
 	}
 	else
 	{
-		LoadVideoDecoderCrashThumbnail(v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
+		int nES = esparserinfo->nES;
+		int nWidth, nHeight;
+		BYTE * pImage = NULL;
+
+		Still_ResetFPU();
+		if (v->fRunning && Still_Available())
+			pImage = Still_Decode(nES, v->nESParsePID[nES], v->hMPEGDecoderReadPipe[nES], STILL_MPEG4, FALSE, FALSE, &nWidth, &nHeight);
+		if (pImage != NULL)
+		{
+			if (v->fRunning)
+				Still_Show(nES, v->nESParsePMTIndex[nES], v->nESParseESIndex[nES], pImage, nWidth, nHeight);
+			LocalFree(pImage);
+		}
+		else if (v->fRunning)
+			LoadVideoDecoderCrashThumbnail(v->nESParsePMTIndex[nES], v->nESParseESIndex[nES]);
 	}
 
 	LocalFree(hd.pY);

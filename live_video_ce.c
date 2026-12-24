@@ -19,6 +19,7 @@
 #include "charset_257.h"
 #include "live_audio_ce.h"
 #include "live_video_ce.h"
+#include "player_ce.h"
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -149,7 +150,6 @@ static int nFree;
 
 static LIVEPLAYER player[MAX_PLAYERS];
 static SOUNDPROBE probe[MAX_PROBES];
-static HANDLE hJob;
 static HWND hWndControl;				// not visible, for the timer
 static BOOL fTimer;
 
@@ -464,64 +464,6 @@ static DWORD WINAPI WriterThread(LPVOID lpv)
 /////////////////////////////////////////////////////////////////////////////
 // The player
 
-static BOOL FindPlayer(char * szPath, int nSize)
-{
-	static char * szFiles[] = {"mpv\\mpv.exe", "mpv.exe"};
-	char szFolder[MAX_PATH] = {0};
-	char * pFile;
-	int i;
-
-	GetModuleFileName(NULL, szFolder, sizeof(szFolder) - 1);
-	pFile = strrchr(szFolder, '\\');
-	if (pFile != NULL)
-		pFile[1] = '\0';
-	for (i = 0; i < 2; i++)
-	{
-		_snprintf(szPath, nSize - 1, "%s%s", szFolder, szFiles[i]);
-		szPath[nSize - 1] = '\0';
-		if (GetFileAttributes(szPath) != INVALID_FILE_ATTRIBUTES)
-			return TRUE;
-	}
-	return SearchPath(NULL, "mpv.exe", NULL, nSize, szPath, NULL) > 0;
-}
-
-// The environment for the player. Windows enlarges the window of TSReader on screens with a scale of more than 100 %, but not
-// what mpv draws in it, so the video would be in the wrong place. This makes Windows treat both in the same way
-static WCHAR * MakeEnvironment()
-{
-	static WCHAR szLayer[] = L"__COMPAT_LAYER=DPIUNAWARE";
-	WCHAR * pCurrent = GetEnvironmentStringsW();
-	WCHAR * pEnd = pCurrent;
-	WCHAR * pNew;
-	int nLength;
-
-	if (pCurrent == NULL)
-		return NULL;
-	while (*pEnd)
-		pEnd += lstrlenW(pEnd) + 1;
-	nLength = (int)(pEnd - pCurrent);
-	pNew = LocalAlloc(LPTR, (nLength + sizeof(szLayer) / sizeof(WCHAR) + 1) * sizeof(WCHAR));
-	if (pNew != NULL)
-	{
-		WCHAR * pOutput = pNew;
-
-		if (!IsProcessDPIAware())
-		{
-			lstrcpyW(pOutput, szLayer);
-			pOutput += lstrlenW(szLayer) + 1;
-		}
-		for (pEnd = pCurrent; *pEnd; pEnd += lstrlenW(pEnd) + 1)
-		{
-			if (_wcsnicmp(pEnd, L"__COMPAT_LAYER=", 15) == 0)
-				continue;
-			lstrcpyW(pOutput, pEnd);
-			pOutput += lstrlenW(pEnd) + 1;
-		}
-	}
-	FreeEnvironmentStringsW(pCurrent);
-	return pNew;
-}
-
 // The label for the command line of mpv, where $ and \ have a meaning
 static void AppendLabel(WCHAR * szCommand, int nSize, char * szMixed)
 {
@@ -551,24 +493,17 @@ static void AppendLabel(WCHAR * szCommand, int nSize, char * szMixed)
 static BOOL StartPlayerProcess(LIVEPLAYER * p)
 {
 	static SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
-	STARTUPINFOEXW si;
-	PROCESS_INFORMATION pi;
 	WCHAR szCommand[4096];
 	WCHAR szSound[256];
-	WCHAR * pEnvironment;
 	char szPath[MAX_PATH];
-	HANDLE hRead = NULL, hNull;
-	HANDLE hInherit[2];
-	SIZE_T nListSize = 0;
-	BOOL fOK = FALSE;
+	HANDLE hRead = NULL;
 	DWORD dwThreadID;
 
-	if (!FindPlayer(szPath, sizeof(szPath)))
+	if (!Player_Find(szPath, sizeof(szPath)))
 		return FALSE;
 	if (!CreatePipe(&hRead, &p->hPipe, &sa, 256 * 1024))
 		return FALSE;
 	SetHandleInformation(p->hPipe, HANDLE_FLAG_INHERIT, 0);
-	hNull = CreateFile("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
 
 	if (p->sound.nStreams == 0)
 		lstrcpyW(szSound, L"--aid=no");
@@ -605,52 +540,15 @@ static BOOL StartPlayerProcess(LIVEPLAYER * p)
 #endif LIVEVIDEO_TRACE
 	lstrcatW(szCommand, L"\" -- -");
 
-	// Only these handles go to the player, not the ones of recordings and pipes
-	hInherit[0] = hRead;
-	hInherit[1] = hNull;
-	memset(&si, 0, sizeof(si));
-	si.StartupInfo.cb = sizeof(si);
-	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	si.StartupInfo.hStdInput = hRead;
-	si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = hNull;
-	InitializeProcThreadAttributeList(NULL, 1, 0, &nListSize);
-	si.lpAttributeList = LocalAlloc(LPTR, nListSize);
-	pEnvironment = MakeEnvironment();
-	if (si.lpAttributeList != NULL && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &nListSize))
-	{
-		if (UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, hInherit, sizeof(hInherit), NULL, NULL))
-		{
-			// Below normal: receiving comes first
-			fOK = CreateProcessW(NULL, szCommand, NULL, NULL, TRUE,
-				                 CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | BELOW_NORMAL_PRIORITY_CLASS,
-				                 pEnvironment, NULL, &si.StartupInfo, &pi);
-		}
-		DeleteProcThreadAttributeList(si.lpAttributeList);
-	}
-	LocalFree(si.lpAttributeList);
-	LocalFree(pEnvironment);
+	p->hProcess = Player_Start(szCommand, hRead, NULL, BELOW_NORMAL_PRIORITY_CLASS);	// receiving comes first
 	CloseHandle(hRead);
-	CloseHandle(hNull);
-	if (!fOK)
+	if (p->hProcess == NULL)
 	{
 		CloseHandle(p->hPipe);
 		p->hPipe = NULL;
 		return FALSE;
 	}
 
-	// The player ends with TSReader, however that ends
-	if (hJob == NULL)
-	{
-		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
-
-		hJob = CreateJobObject(NULL, NULL);
-		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-		SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-	}
-	AssignProcessToJobObject(hJob, pi.hProcess);
-	ResumeThread(pi.hThread);
-	CloseHandle(pi.hThread);
-	p->hProcess = pi.hProcess;
 	p->nPictureTicks = 0;
 	p->fStopWriter = FALSE;
 	p->hWriterThread = CreateThread(NULL, 0, WriterThread, p, 0, &dwThreadID);
@@ -849,7 +747,7 @@ static BOOL KnowsDolbyE()
 
 	if (nKnows != -1)
 		return nKnows;
-	if (!FindPlayer(szPath, sizeof(szPath)))
+	if (!Player_Find(szPath, sizeof(szPath)))
 		return FALSE;
 	nKnows = 0;
 	hFile = CreateFile(szPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -1577,7 +1475,7 @@ BOOL LiveVideo_Enable(HWND hWnd, BOOL fEnable)
 {
 	char szPath[MAX_PATH];
 
-	if (fEnable && !FindPlayer(szPath, sizeof(szPath)))
+	if (fEnable && !Player_Find(szPath, sizeof(szPath)))
 	{
 		MessageBox(hWnd, "Live video needs the free player mpv, which wasn't found.\n\nCreate a folder \"mpv\" in the folder of TSReader and put mpv.exe in it. "
 			       "The builds for Windows are on https://mpv.io/installation/", gszAppName, MB_ICONINFORMATION);

@@ -160,6 +160,7 @@ static BOOL ParseH264SPS(BITS * b, PPARSEDH264VIDEO pH264)
 {
 	PARSEDH264VIDEO h = {0};
 	int chroma_format_idc = 1;
+	int nLumaDepth = 8, nChromaDepth = 8;
 	int separate_colour_plane_flag = 0;
 	int pic_order_cnt_type;
 	int nWidthMBs, nHeightMapUnits, frame_mbs_only_flag;
@@ -179,8 +180,8 @@ static BOOL ParseH264SPS(BITS * b, PPARSEDH264VIDEO pH264)
 		chroma_format_idc = UEMax(b, 3);
 		if (chroma_format_idc == 3)
 			separate_colour_plane_flag = U(b, 1);
-		UEMax(b, 6);						// bit_depth_luma_minus8
-		UEMax(b, 6);						// bit_depth_chroma_minus8
+		nLumaDepth = 8 + UEMax(b, 6);		// bit_depth_luma_minus8
+		nChromaDepth = 8 + UEMax(b, 6);		// bit_depth_chroma_minus8
 		Skip(b, 1);							// qpprime_y_zero_transform_bypass_flag
 		if (U(b, 1))						// seq_scaling_matrix_present_flag
 		{
@@ -239,6 +240,8 @@ static BOOL ParseH264SPS(BITS * b, PPARSEDH264VIDEO pH264)
 	h.horizontal_size_value = nWidthMBs * 16 - (nCropLeft + nCropRight) * nCropUnitX;
 	h.vertical_size_value = nHeightMapUnits * 16 * (2 - frame_mbs_only_flag) - (nCropTop + nCropBottom) * nCropUnitY;
 	h.interlaced = !frame_mbs_only_flag;
+	h.chroma_format_idc = chroma_format_idc;
+	h.bit_depth = max(nLumaDepth, nChromaDepth);
 	if (h.horizontal_size_value <= 0 || h.vertical_size_value <= 0)
 		return FALSE;
 

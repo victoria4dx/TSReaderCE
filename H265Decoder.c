@@ -18,6 +18,7 @@
 #include "TSReader.h"
 #include "resource.h"
 #include "util.h"
+#include "still_ce.h"
 
 extern PVARIABLES v;
 
@@ -328,14 +329,14 @@ static BOOL DecodeH265Packet(H265DECODE * hd, BYTE * pPacket, int nLength)
 	return fDone;
 }
 
-static BOOL DecodeH265Thumbnail(H265DECODE * hd, int nES)
+static BOOL DecodeH265Thumbnail(H265DECODE * hd, int nES, int nMaximumPackets)
 {
 	BYTE * pPacket = LocalAlloc(LMEM_FIXED, ES_PARSE_BUFFER_SIZE);
 	int nTotal = 0;
 	int nPackets = 0;
 	BOOL fDone = FALSE;
 
-	while (pPacket != NULL && !fDone && nTotal < MAX_H265_THUMBNAIL_BYTES && nPackets++ < MAX_H265_THUMBNAIL_PACKETS)
+	while (pPacket != NULL && !fDone && nTotal < MAX_H265_THUMBNAIL_BYTES && nPackets++ < nMaximumPackets)
 	{
 		int nLength = 0;
 
@@ -357,11 +358,15 @@ DWORD WINAPI H265DecoderThread(LPVOID lpv)
 {
 	PESPARSERINFO esparserinfo = (PESPARSERINFO)lpv;
 	int nES = esparserinfo->nES;
-	int nPMTIndex = v->nESParsePMTIndex[nES];
-	int nESIndex = v->nESParseESIndex[nES];
+	int nPMTIndex, nESIndex, nPID;
+	HANDLE hReadPipe, hWritePipe;
 	H265DECODE hd = {0};
+	PESLIST pES;
+	BOOL fHavePlayer = Still_Available();
 	BOOL fHaveDecoder = FALSE;
 	BOOL fSupported = TRUE;
+	BOOL fHDR = FALSE;
+	BOOL fUseDecoder;
 	BOOL fDone = FALSE;
 	HRESULT hrCOM;
 	char szTemp[128];
@@ -371,46 +376,63 @@ DWORD WINAPI H265DecoderThread(LPVOID lpv)
 
 	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
 	v->fMPEG2DecoderThreadRunning[nES] = TRUE;
-	if (v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData != NULL)
+	nPMTIndex = v->nESParsePMTIndex[nES];
+	nESIndex = v->nESParseESIndex[nES];
+	nPID = v->nESParsePID[nES];
+	hReadPipe = v->hMPEGDecoderReadPipe[nES];
+	hWritePipe = v->hMPEGDecoderWritePipe[nES];
+	pES = &v->pat.pmt[nPMTIndex].es[nESIndex];
+	if (pES->pParsedData != NULL)
 	{
-		PPARSEDH265VIDEO pH265 = (PPARSEDH265VIDEO)v->pat.pmt[nPMTIndex].es[nESIndex].pParsedData;
+		PPARSEDH265VIDEO pH265 = (PPARSEDH265VIDEO)pES->pParsedData;
 		hd.nWidth = pH265->horizontal_size_value;
 		hd.nHeight = pH265->vertical_size_value;
 		fSupported = (pH265->chroma_format_idc == 1);	// NV12 and P010 are 4:2:0
+		fHDR = (pH265->transfer_characteristics == 16 || pH265->transfer_characteristics == 18);
 	}
 	LeaveCriticalSection(&v->esparserinfo[nES].csThreadSignal);
 
+	// The decoder of Windows, if it's there and can handle the format. It leaves HDR dim
+	fUseDecoder = fSupported && !((pES->fDecodeWithPlayer || fHDR) && fHavePlayer);
 	hrCOM = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 	__try
 	{
-		if (fSupported)
+		if (fUseDecoder)
 			fHaveDecoder = OpenH265Decoder(&hd);
 		if (fHaveDecoder)
-			fDone = DecodeH265Thumbnail(&hd, nES);
+			fDone = DecodeH265Thumbnail(&hd, nES, fHavePlayer ? MAX_H265_THUMBNAIL_PACKETS / 2 : MAX_H265_THUMBNAIL_PACKETS);
 	} __except(EXCEPTION_EXECUTE_HANDLER)
 	{
 		OutputDebugString("TSReader: H265DecoderThread: the decoder crashed\n");
 		fDone = FALSE;
 	}
 
-	if (v->fRunning && fDone)
+	if (!fDone && v->fRunning && fHavePlayer)
 	{
-		int nDestHeight, nDestWidth;
-		int nSourceHeight = hd.nHeight;
+		int nWidth, nHeight;
+		BYTE * pImage = Still_Decode(nES, nPID, hReadPipe, STILL_H265, fHDR, TRUE, &nWidth, &nHeight);
 
-		GetNewThumbnailSize(&nSourceHeight, hd.nWidth, &nDestHeight, &nDestWidth, -1);
-		GenerateSizedThumbnail(hd.pImage, nDestWidth, nDestHeight, hd.nWidth, nSourceHeight, nPMTIndex, nESIndex);
-		if (v->fSaveThumbnails)
-			DecoderThread_SaveThumbnail(NULL, nES, hd.nWidth, hd.nHeight, hd.pImage);
-#ifdef PRO
-		if (v->fArchiveRunning)
-			SaveArchiveThumbnail(NULL, nES);
-		if (v->hWndVideoMosaic != NULL)
-			InvalidateRect(v->hWndVideoMosaic, NULL, FALSE);
-#endif
+		if (pImage != NULL)
+		{
+			if (hd.pImage != NULL)
+				LocalFree(hd.pImage);
+			hd.pImage = pImage;
+			hd.nWidth = nWidth;
+			hd.nHeight = nHeight;
+			fDone = TRUE;
+			if (v->fRunning)
+				pES->fDecodeWithPlayer = TRUE;	// for the next thumbnails
+		}
 	}
-	else if (v->fRunning && !v->pat.pmt[nPMTIndex].es[nESIndex].nBlacklisted)
-		SetupMessageThumbnail(nPMTIndex, nESIndex, !fSupported ? "H.265: only 4:2:0 can be shown" : fHaveDecoder ? "Unable to decode H.265" : "No H.265 decoder installed");
+
+	if (v->fRunning && v->nESParsePID[nES] == nPID)
+	{
+		if (fDone)
+			Still_Show(nES, nPMTIndex, nESIndex, hd.pImage, hd.nWidth, hd.nHeight);
+		else if (pES->pRGBVideoFrame == NULL)	// the last picture is better than a message
+			SetupMessageThumbnail(nPMTIndex, nESIndex, fHavePlayer || fHaveDecoder ? "Unable to decode H.265"
+			                      : fSupported ? "H.265 needs mpv" : "H.265 4:2:2 needs mpv");
+	}
 
 	if (hd.pImage != NULL)
 		LocalFree(hd.pImage);
@@ -423,13 +445,7 @@ DWORD WINAPI H265DecoderThread(LPVOID lpv)
 	if (SUCCEEDED(hrCOM))
 		CoUninitialize();
 
-	if (!v->pat.pmt[nPMTIndex].es[nESIndex].nBlacklisted)
-		CloseHandle(v->hMPEGDecoderReadPipe[nES]);
-	CloseHandle(v->hMPEGDecoderWritePipe[nES]);
-	EnterCriticalSection(&v->esparserinfo[nES].csThreadSignal);
-	v->fESParseDecoderCompletedLibMPEG[nES] = TRUE;
-	v->fMPEG2DecoderThreadRunning[nES] = FALSE;
-	LeaveCriticalSection(&v->esparserinfo[nES].csThreadSignal);
+	Still_Finish(nES, nPID, hReadPipe, hWritePipe);
 
 	wsprintf(szTemp, "TSReader: H265DecoderThread- %d/%d pictures=%d\n", esparserinfo->nProgramNumber, nES, hd.nPictures);
 	OutputDebugString(szTemp);

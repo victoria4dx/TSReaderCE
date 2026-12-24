@@ -3,6 +3,7 @@
 #include "TSReader.h"
 #include "resource.h"
 #include "util.h"
+#include "still_ce.h"
 #include "bcdmux.h"
 #include "parser.h"
 
@@ -63,17 +64,27 @@ DWORD WINAPI MPEG2DecoderThread(LPVOID lpv)
     mpeg2_state_t state;
 	char szStatus[256] = {0};
     mpeg2dec_t * mpeg2dec;
+	int nES = esparserinfo->nES;
+	int nPMTIndex, nESIndex, nPID;
+	HANDLE hReadPipe, hWritePipe;
+	BYTE * pImage = NULL;
+	int nWidth, nHeight;
     const mpeg2_info_t * info;
 
 	EnterCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
 	v->fMPEG2DecoderThreadRunning[esparserinfo->nES] = TRUE;
+	nPMTIndex = v->nESParsePMTIndex[nES];
+	nESIndex = v->nESParseESIndex[nES];
+	nPID = v->nESParsePID[nES];
+	hReadPipe = v->hMPEGDecoderReadPipe[nES];
+	hWritePipe = v->hMPEGDecoderWritePipe[nES];
 	LeaveCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
 
 	//wsprintf(szDebugName, "c:\\MPEG-ES\\%08x.m2v", GetTickCount());
 	//hDebug = CreateFile(szDebugName, GENERIC_WRITE, 0, (LPSECURITY_ATTRIBUTES) NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (HANDLE) NULL);
 
-	buffer[0] = LocalAlloc(LMEM_FIXED, 1024 * 1024);
-	buffer[1] = LocalAlloc(LMEM_FIXED, 1024 * 1024);
+	buffer[0] = LocalAlloc(LMEM_FIXED, ES_PARSE_BUFFER_SIZE);
+	buffer[1] = LocalAlloc(LMEM_FIXED, ES_PARSE_BUFFER_SIZE);
 	mpeg2_accel(MPEG2_ACCEL_DETECT);		
 	mpeg2dec = mpeg2_init();
 	info = mpeg2_info(mpeg2dec);
@@ -92,7 +103,7 @@ DWORD WINAPI MPEG2DecoderThread(LPVOID lpv)
 			break;
 
 		nReturned = ReadFromMPEG2ESPipe((BYTE *)&nReadLength, sizeof(nReadLength), esparserinfo->nES);
-		if (nReadLength == 0 || nReturned == 0)
+		if (nReturned == 0 || nReadLength <= 0 || nReadLength > ES_PARSE_BUFFER_SIZE)
 			break;
 
 		nPacketLength = ReadFromMPEG2ESPipe(buffer[nWriteBuffer], nReadLength, esparserinfo->nES);
@@ -177,6 +188,8 @@ DWORD WINAPI MPEG2DecoderThread(LPVOID lpv)
 					if (info->sequence == 0)
 						break;
 					{				
+						if (info->sequence->height > 1100)
+							goto MPEG2Crash;
 						if (info->sequence->height <= 1100)
 						{
 							int nDestHeight, nDestWidth;
@@ -234,6 +247,21 @@ MPEG2Crash:
 	//CloseHandle(hDebug);
 	LocalFree(buffer[0]);
 	LocalFree(buffer[1]);
+#ifndef LITE
+	Still_ResetFPU();
+	if (v->fRunning && Still_Available())
+		pImage = Still_Decode(nES, nPID, hReadPipe, STILL_MPEG2, FALSE, TRUE, &nWidth, &nHeight);
+	if (v->fRunning && v->nESParsePID[nES] == nPID)
+	{
+		if (pImage != NULL)
+			Still_Show(nES, nPMTIndex, nESIndex, pImage, nWidth, nHeight);
+		else
+			LoadVideoDecoderCrashThumbnail(nPMTIndex, nESIndex);
+	}
+	if (pImage != NULL)
+		LocalFree(pImage);
+	Still_Finish(nES, nPID, hReadPipe, hWritePipe);
+#else LITE
 	if (v->fRunning)
 		LoadVideoDecoderCrashThumbnail(v->nESParsePMTIndex[esparserinfo->nES], v->nESParseESIndex[esparserinfo->nES]);
 
@@ -241,5 +269,6 @@ MPEG2Crash:
 	v->fESParseDecoderCompletedLibMPEG[esparserinfo->nES] = TRUE;
 	v->fMPEG2DecoderThreadRunning[esparserinfo->nES] = FALSE;
 	LeaveCriticalSection(&v->esparserinfo[esparserinfo->nES].csThreadSignal);
+#endif LITE
 	return 0;
 }

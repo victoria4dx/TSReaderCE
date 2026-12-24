@@ -4,6 +4,7 @@
 #include <winsock.h>
 #include <shlobj.h>
 #include "tsreader.h"
+#include "dolbye_ce.h"
 #include "scte35.h"
 #include "es_parse.h"
 #include "bcdmux.h"
@@ -422,6 +423,13 @@ void FormatDVBSModulation(char * szModulation, int nModulationIndicator)
 
 void DecodeStreamType(int nStreamType, char * szStreamTypeEnglish, int nPMTIndex, int nESIndex)
 {
+#ifdef PRO
+	if (DolbyE_IsStream(nPMTIndex, nESIndex))	// the type is the one of LPCM
+	{
+		lstrcpy(szStreamTypeEnglish, "Dolby E Audio");
+		return;
+	}
+#endif PRO
 	switch(nStreamType)
 	{
 	case 0x00:
