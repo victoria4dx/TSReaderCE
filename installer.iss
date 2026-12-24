@@ -56,6 +56,17 @@ Source: "{#SourcePath}\TSReader_Scheduler.dll"; DestDir: "{app}"; Flags: ignorev
 Source: "{#SourcePath}\build\Release\TSReader_VLC.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_UDPSender.dll"; DestDir: "{app}"; Flags: ignoreversion
 
+; Plugin for constant code words (BISS), and FFdecsa, which does the descrambling (GPL 2 or later, source in FFDeCsa-1.0.0-Altx)
+Source: "{#SourcePath}\build\Release\CCW.dll"; DestDir: "{app}\MDPlugins"; Flags: ignoreversion
+Source: "{#SourcePath}\MDPlugins\ffdecsa_64_mmx.dll"; DestDir: "{app}"; DestName: "FFDecsa_64_MMX.dll"; Flags: ignoreversion
+Source: "{#SourcePath}\FFDeCsa-1.0.0-Altx\COPYING"; DestDir: "{app}"; DestName: "FFDecsa_LICENSE.txt"; Flags: ignoreversion
+
+; The player for live video and thumbnails, a 64 bit program. Not in the repository: mpv\README.txt tells where it is from.
+; All its builds have the same version number, so the time decides. A newer one of the user stays
+Source: "{#SourcePath}\mpv\mpv.exe"; DestDir: "{app}\mpv"; Flags: comparetimestamp; Check: IsWin64
+Source: "{#SourcePath}\mpv\README.txt"; DestDir: "{app}\mpv"; Flags: ignoreversion; Check: IsWin64
+Source: "{#SourcePath}\LICENSE"; DestDir: "{app}\mpv"; DestName: "LICENSE.txt"; Flags: ignoreversion; Check: IsWin64
+
 ; Helper executables
 Source: "{#SourcePath}\vc1-decoder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_ArchiveMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -70,7 +81,9 @@ Source: "{#SourcePath}\*.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\archive-siren.wav"; DestDir: "{app}"; Flags: ignoreversion
 
 ; INI config files (root) — user-writable so tune dialogs can persist settings under Program Files
-Source: "{#SourcePath}\BISS.ini"; DestDir: "{app}"; Flags: ignoreversion; Permissions: users-modify
+; The keys of the CCW plugin are in these two, so they stay as they are in an update
+Source: "{#SourcePath}\BISS.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist; Permissions: users-modify
+Source: "{#SourcePath}\CCW\DCW.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist; Permissions: users-modify
 Source: "{#SourcePath}\diseqcU.ini"; DestDir: "{app}"; Flags: ignoreversion; Permissions: users-modify
 Source: "{#SourcePath}\dvbt.ini"; DestDir: "{app}"; Flags: ignoreversion; Permissions: users-modify
 Source: "{#SourcePath}\S2emu.ini"; DestDir: "{app}"; Flags: ignoreversion; Permissions: users-modify

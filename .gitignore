@@ -44,5 +44,8 @@ user_overlay/
 installer_output/
 port_backup_*/
 
+# The player for the installer, see mpv/README.txt
+mpv/mpv.exe
+
 # Local notes and tests
 re/

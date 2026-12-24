@@ -100,7 +100,11 @@ TSReader loads these from its working directory:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\TSReaderCE_2.8.59_Setup.exe` (~10 MB)
+Output: `installer_output\TSReaderCE_2.8.59_Setup.exe` (~45 MB)
+
+The installer includes the player mpv for live video and thumbnails. It isn't in this
+repository: put `mpv.exe` in the folder `mpv` first, see [mpv/README.txt](mpv/README.txt)
+for the version, its license and its source code.
 
 The installer packages everything needed: executable, DLLs (including
 the built-from-source `TSReader_SourceHelper.dll`), bitmaps, configs,
@@ -111,7 +115,8 @@ data, and the memorial splash image. The default install location is
 32-bit applications); the user can change this during setup.
 Runtime-writable files (`*.lst`, `*.ini`, `Satellites\*.ini`) are
 installed with `Users:modify` ACLs so non-admin users can persist
-tune-dialog changes in place.
+tune-dialog changes in place. `BISS.ini` and `DCW.ini`, the keys of the CCW plugin, are kept
+when a newer version is installed.
 
 ## Recent Changes
 
@@ -136,8 +141,9 @@ Version 2.8.59:
 - **Recordings as `.ts`**: the save dialogs offer *Transport Stream Files (\*.ts)*.
 - **CCW plugin** (`MDPlugins\CCW.dll`), written anew in `CCW/` as there was no source: takes keys with
   the checksum bytes (16 characters) and with spaces, and checks the checksums. The key
-  files are the same as before. The installer does not contain it:
-  build it from the source.
+  files are the same as before. The installer brings it, together with
+  `FFDecsa_64_MMX.dll`, which does the descrambling (FFdecsa, GPL 2 or later, source in
+  `FFDeCsa-1.0.0-Altx/`).
 - **Check for New Version** opens the releases page of this repository.
 - **Live video of the selected program** in place of its thumbnail: *Settings > Thumbnail
   Thread > Live video of the selected program*, and *Live video with sound* below it
@@ -145,9 +151,9 @@ Version 2.8.59:
   program or one of its PIDs in the tree and its thumbnail becomes the live picture, usually
   in less than a second. The other thumbnails stay as they are. MPEG-2, H.264 and H.265;
   scrambled programs keep their thumbnail. Interlaced video (1080i, 576i, 480i) is
-  deinterlaced by itself, with each field shown for smooth motion. It needs the free player
-  [mpv](https://mpv.io/installation/), which isn't part of TSReader: put `mpv.exe` in a folder
-  `mpv` in the folder of TSReader. The player is a program of its own, so a slow or broken
+  deinterlaced by itself, with each field shown for smooth motion. It uses the free player
+  [mpv](https://mpv.io), which the installer brings on 64-bit Windows. Without the installer
+  put `mpv.exe` in a folder `mpv` in the folder of TSReader. The player is a program of its own, so a slow or broken
   one doesn't hold up reception or recordings.
 - **Live video of all programs**: the option of this name below *Live video of the selected
   program* (setting `LiveVideoAll`) plays every video that is on the screen, one player for
