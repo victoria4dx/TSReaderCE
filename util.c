@@ -2149,10 +2149,10 @@ BOOL GetPIDTooltipInfo(int nPID, char * szString)
 }
 
 // Order of the lines on the screen and in lists. The numbers of the lines are used in many places, so the minimum SNR
-// has got the last one although it's below the null BER. 0 to SOURCE_INFO_LINES - 1
+// has got the last one although it's between the SNR and the null BER. 0 to SOURCE_INFO_LINES - 1
 int GetSourceInfoOrder(int nRow)
 {
-	static int nOrder[SOURCE_INFO_LINES] = {0, 1, 2, 3, 4, 9, 5, 6, 7, 8};
+	static int nOrder[SOURCE_INFO_LINES] = {0, 1, 2, 3, 9, 4, 5, 6, 7, 8};
 
 	return nRow >= 0 && nRow < SOURCE_INFO_LINES ? nOrder[nRow] : nRow;
 }

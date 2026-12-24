@@ -3975,6 +3975,7 @@ BEGIN
 
             MENUITEM SEPARATOR
             MENUITEM "Live video of the selected program", ID_SETTINGS_LIVEVIDEO
+            MENUITEM "Live video of all programs",  ID_SETTINGS_LIVEVIDEOALL
             MENUITEM "Live video with sound",       ID_SETTINGS_LIVEVIDEOSOUND
             MENUITEM SEPARATOR
             MENUITEM "Animated",                    ID_SETTINGS_THUMBNAILTHREADPRIORITY_ANIMATED
@@ -4339,6 +4340,7 @@ BEGIN
         POPUP "Thumbnails"
         BEGIN
             MENUITEM "Live video of the selected program", ID_SETTINGS_LIVEVIDEO
+            MENUITEM "Live video of all programs",  ID_SETTINGS_LIVEVIDEOALL
             MENUITEM "Live video with sound",       ID_SETTINGS_LIVEVIDEOSOUND
             MENUITEM SEPARATOR
             MENUITEM "Animated",                    ID_SETTINGS_THUMBNAILTHREADPRIORITY_ANIMATED

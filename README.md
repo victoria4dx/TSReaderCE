@@ -126,8 +126,8 @@ After version 2.8.58:
   tells the SNR; other tuners stay as they were.
 - **Network Type** shows the modulation, for example `DVB-S2 8PSK 5/6 FEC`, for
   satellite signals of the TBS and StreamReader modules. Files and networks still show `DVB`.
-- **Minimum SNR** for this modulation and code rate and how much is left, below the null
-  BER: `Min SNR: 9.4dB Margin: 4.2dB`. DVB-S2 from table 13 of EN 302 307 (an ideal
+- **Minimum SNR** for this modulation and code rate and how much is left, between
+  the SNR and the null BER: `Min SNR: 9.4dB Margin: 4.2dB`. DVB-S2 from table 13 of EN 302 307 (an ideal
   receiver, real ones need up to about 1 dB more), DVB-S from EN 300 421.
 - **The installer brings the DLLs that some source modules need** (SRT, Airwavz, Alitronika,
   TechnoTrend, Teleview). On a PC without them these modules were missing in the list of
@@ -148,6 +148,21 @@ After version 2.8.58:
   [mpv](https://mpv.io/installation/), which isn't part of TSReader: put `mpv.exe` in a folder
   `mpv` in the folder of TSReader. The player is a program of its own, so a slow or broken
   one doesn't hold up reception or recordings.
+- **Live video of all programs**: the option of this name below *Live video of the selected
+  program* (setting `LiveVideoAll`) plays every video that is on the screen, one player for
+  each. Only the selected program has sound. Videos without a thumbnail, such as H.264 with
+  4:2:2, get the free space behind the thumbnails. Every video needs its share of the
+  processor, so on a slow PC show fewer thumbnails or large ones.
+- **Sound of the live video**: click on the live video with the right mouse button and choose
+  the audio track. *Live video with sound* is there too.
+  - *Dolby E* in SMPTE 302M is recognized and decoded, with an entry for each of its programs
+    (for example 5.1 and stereo). This needs a recent mpv; with one that cannot do it these
+    tracks stay silent, as they would be loud noise.
+  - *Phase aligned pairs*: several MPEG layer II tracks that belong together are played as one
+    surround track. *5.1 from PIDs ...* takes the first three pairs; with *Combine pairs to
+    surround sound* you check two to four pairs in the order front, center + LFE, surround, back.
+    They are put together by their time stamps to the sample, and a lost frame of one pair is
+    silence there and doesn't shift it against the others.
 
 Version 2.8.58:
 

@@ -8604,7 +8604,10 @@ void UpdateVideoPix(HWND hDlg)
 
 	ReleaseDC(hDlg, hRealDC);
 #ifdef PRO
-	LiveVideo_EndLayout();
+	if (v->fThumbnailsRightToLeft)
+		LiveVideo_EndLayout(xCurrent, yCurrent, nMaxThumbnailsHeight, fOutOfRoom);
+	else
+		LiveVideo_EndLayout(xStart, yCurrent, 0, fOutOfRoom);
 #endif PRO
 	InvalidateThumbnails();
 }
@@ -16309,6 +16312,8 @@ void SetInitialMenuStates(HWND hWnd)
 		CheckMenuItem(hMenu, ID_SETTINGS_LIVEVIDEO, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fLiveVideoSound)
 		CheckMenuItem(hMenu, ID_SETTINGS_LIVEVIDEOSOUND, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fLiveVideoAll)
+		CheckMenuItem(hMenu, ID_SETTINGS_LIVEVIDEOALL, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fChartGradientBitmap)
 		CheckMenuItem(hMenu, ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fWarnBeforeOverwritingRecordings)
@@ -19736,7 +19741,11 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 	case WM_RBUTTONDOWN:
 		{
 			int nPMTIndex, nESIndex;
+			int nLivePMTIndex = -1;
 
+#ifdef PRO
+			nLivePMTIndex = LiveVideo_FindAt(LOWORD(lParam), HIWORD(lParam));
+#endif PRO
 			if (FindThumbnail(LOWORD(lParam), HIWORD(lParam), &nPMTIndex, &nESIndex))
 			{
 				POINT pt = {LOWORD(lParam), HIWORD(lParam)};
@@ -19754,10 +19763,29 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				if (hMenu != NULL)
 				{
 					ClientToScreen(hDlg, &pt);
+#ifdef PRO
+					if (nLivePMTIndex != -1)
+					{
+						int nCommand = LiveVideo_Menu(hDlg, nLivePMTIndex, pt.x, pt.y, GetSubMenu(hMenu, 0));
+
+						if (nCommand)
+							PostMessage(hDlg, WM_COMMAND, nCommand, 0);
+					}
+					else
+#endif PRO
 					TrackPopupMenu(GetSubMenu(hMenu, 0), TPM_LEFTALIGN | TPM_LEFTBUTTON, pt.x, pt.y, 0, hDlg, NULL);
 					DestroyMenu(hMenu);
 				}
 			}
+#ifdef PRO
+			else if (nLivePMTIndex != -1)
+			{
+				POINT pt = {LOWORD(lParam), HIWORD(lParam)};
+
+				ClientToScreen(hDlg, &pt);
+				LiveVideo_Menu(hDlg, nLivePMTIndex, pt.x, pt.y, NULL);
+			}
+#endif PRO
 		}
 #endif LITE
 		break;
@@ -21010,6 +21038,17 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEO, &v->fLiveVideo);
 		if (!LiveVideo_Enable(hWnd, v->fLiveVideo))
 			ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEO, &v->fLiveVideo);
+		break;
+	case ID_SETTINGS_LIVEVIDEOALL:
+		if (!v->fLiveVideo)				// without live video a check mark here means nothing: choosing it switches both on
+			v->fLiveVideoAll = FALSE;
+		ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEOALL, &v->fLiveVideoAll);
+		if (v->fLiveVideoAll && !v->fLiveVideo)
+			SendMessage(hWnd, WM_COMMAND, ID_SETTINGS_LIVEVIDEO, 0);
+		if (v->fLiveVideoAll && !v->fLiveVideo)	// there's no player
+			ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEOALL, &v->fLiveVideoAll);
+		else
+			LiveVideo_Enable(hWnd, v->fLiveVideo);
 		break;
 	case ID_SETTINGS_LIVEVIDEOSOUND:
 		ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEOSOUND, &v->fLiveVideoSound);

@@ -147,6 +147,7 @@ static REGISTRYLIST rl[] =
 	"SignalLockAlarm", offsetof(VARIABLES, fSignalLockAlarm), sizeofstruct(VARIABLES, fSignalLockAlarm), REG_DWORD,
 	"LiveVideo", offsetof(VARIABLES, fLiveVideo), sizeofstruct(VARIABLES, fLiveVideo), REG_DWORD,
 	"LiveVideoSound", offsetof(VARIABLES, fLiveVideoSound), sizeofstruct(VARIABLES, fLiveVideoSound), REG_DWORD,
+	"LiveVideoAll", offsetof(VARIABLES, fLiveVideoAll), sizeofstruct(VARIABLES, fLiveVideoAll), REG_DWORD,
 	"ShowNonVideoPCR", offsetof(VARIABLES, fShowNonVideoPCR), sizeofstruct(VARIABLES, fShowNonVideoPCR), REG_DWORD,
 	//"", offsetof(VARIABLES, ), sizeofstruct(VARIABLES, ), REG_DWORD,
 
