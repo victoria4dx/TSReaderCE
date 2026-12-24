@@ -1,6 +1,6 @@
 # TSReader CE - MPEG Transport Stream Analyzer
 
-**Version 2.8.58** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+**Version 2.8.59** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
 
 > **Just want to use TSReader?** Download `TSReaderCE_..._Setup.exe` from the
 > [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest) and run it.
@@ -100,7 +100,7 @@ TSReader loads these from its working directory:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\TSReaderCE_2.8.58_Setup.exe` (~10 MB)
+Output: `installer_output\TSReaderCE_2.8.59_Setup.exe` (~10 MB)
 
 The installer packages everything needed: executable, DLLs (including
 the built-from-source `TSReader_SourceHelper.dll`), bitmaps, configs,
@@ -115,7 +115,7 @@ tune-dialog changes in place.
 
 ## Recent Changes
 
-After version 2.8.58:
+Version 2.8.59:
 
 - **Alarm when the lock is lost**: *Settings > Sound alarm if signal lock is lost*
   (setting `SignalLockAlarm` of the profile). The siren (`archive-siren.wav`) sounds

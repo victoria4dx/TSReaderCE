@@ -2,13 +2,13 @@
 ; AppId keeps the name of the earlier versions, so that this one replaces them
 AppId=TSReaderPro
 AppName=TSReader CE
-AppVersion=2.8.58
+AppVersion=2.8.59
 AppPublisher=TSReaderCE
 AppPublisherURL=https://github.com/victoria4dx/TSReaderCE
 DefaultDirName={commonpf32}\TSReaderPro
 DefaultGroupName=TSReaderPro
 OutputDir={#SourcePath}\installer_output
-OutputBaseFilename=TSReaderCE_2.8.58_Setup
+OutputBaseFilename=TSReaderCE_2.8.59_Setup
 Compression=lzma2
 SolidCompression=yes
 SetupIconFile={#SourcePath}\dvb.ico

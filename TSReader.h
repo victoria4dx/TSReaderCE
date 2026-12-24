@@ -12,7 +12,7 @@
 
 #define VERSION_MAJOR 2
 #define VERSION_MINOR 8
-#define VERSION_EDIT 58
+#define VERSION_EDIT 59
 #define VERSION_SUB_EDIT '\0'
 //#define BETA
 #ifdef BETA

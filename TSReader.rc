@@ -3587,8 +3587,8 @@ VS_VERSION_INFO$(STANDARD_ICON) VERSIONINFO
 #else
 VS_VERSION_INFO VERSIONINFO
 #endif
- FILEVERSION 2,8,58,0
- PRODUCTVERSION 2,8,58,0
+ FILEVERSION 2,8,59,0
+ PRODUCTVERSION 2,8,59,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -3606,14 +3606,14 @@ BEGIN
             VALUE "Comments", "\0"
             VALUE "CompanyName", "COOLSTF.com Inc.\0"
             VALUE "FileDescription", "TSReader CE\0"
-            VALUE "FileVersion", "2.8.58\0"
+            VALUE "FileVersion", "2.8.59\0"
             VALUE "InternalName", "TSReader\0"
             VALUE "LegalCopyright", "Copyright © 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
             VALUE "LegalTrademarks", "\0"
             VALUE "OriginalFilename", "TSReader.exe\0"
             VALUE "PrivateBuild", "\0"
             VALUE "ProductName", "TSReader CE\0"
-            VALUE "ProductVersion", "2.8.58\0"
+            VALUE "ProductVersion", "2.8.59\0"
             VALUE "SpecialBuild", "\0"
         END
     END
@@ -3630,8 +3630,8 @@ VS_VERSION_INFO$(ATSC_ICON) VERSIONINFO
 #else
 VS_VERSION_INFO VERSIONINFO
 #endif
- FILEVERSION 2,8,58,0
- PRODUCTVERSION 2,8,58,0
+ FILEVERSION 2,8,59,0
+ PRODUCTVERSION 2,8,59,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -3649,14 +3649,14 @@ BEGIN
             VALUE "Comments", "\0"
             VALUE "CompanyName", "COOLSTF.com Inc.\0"
             VALUE "FileDescription", "DTVSentinel\0"
-            VALUE "FileVersion", "2.8.58\0"
+            VALUE "FileVersion", "2.8.59\0"
             VALUE "InternalName", "TSReader\0"
             VALUE "LegalCopyright", "Copyright © 2003-2008 COOLSTF.com Inc. - Memorial build 2026\0"
             VALUE "LegalTrademarks", "\0"
             VALUE "OriginalFilename", "DTVSentinel.exe\0"
             VALUE "PrivateBuild", "\0"
             VALUE "ProductName", "COOLSTF.com DTVSentinel\0"
-            VALUE "ProductVersion", "2.8.58\0"
+            VALUE "ProductVersion", "2.8.59\0"
             VALUE "SpecialBuild", "\0"
         END
     END
