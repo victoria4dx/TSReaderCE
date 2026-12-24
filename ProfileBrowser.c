@@ -41,7 +41,6 @@ void SaveSettings();
 BOOL CALLBACK SettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 // In TSReader.c
-BOOL CALLBACK CheckNewVersionDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 // Code
 void LoadProfileSettings()
@@ -1117,7 +1116,7 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 		switch(LOWORD(wParam))
 		{
 		case ID_HELP_CHECKFORNEWVERSION:
-			DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_CHECK_NEW_VERSION), hWnd, CheckNewVersionDlgProc);
+			OpenReleasesPage(hWnd);
 			break;
 		case ID_FILE_NEW_PROFILE:
 			if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_PROFILE_NEW), hWnd, NewProfileDlgProc) == TRUE)

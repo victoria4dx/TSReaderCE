@@ -9,6 +9,7 @@
 #include "charset_257.h"
 #include "network_257.h"
 #include "source_257.h"
+#include "signal_ce.h"
 #include "stats_257.h"
 #include "cs_257.h"
 #include "formatter.h"
@@ -2147,6 +2148,15 @@ BOOL GetPIDTooltipInfo(int nPID, char * szString)
 	return FALSE;
 }
 
+// Order of the lines on the screen and in lists. The numbers of the lines are used in many places, so the minimum SNR
+// has got the last one although it's below the null BER. 0 to SOURCE_INFO_LINES - 1
+int GetSourceInfoOrder(int nRow)
+{
+	static int nOrder[SOURCE_INFO_LINES] = {0, 1, 2, 3, 4, 9, 5, 6, 7, 8};
+
+	return nRow >= 0 && nRow < SOURCE_INFO_LINES ? nOrder[nRow] : nRow;
+}
+
 void GetSourceInfoLine(int nLine, char * szOutput)
 {
 	switch(nLine)
@@ -2226,10 +2236,13 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			case 0x0010:
 				if (v->fISDB)
 					lstrcpy(szNetworkMode, "ISDB");
-				else if (v->t2mi.nPID != 0)
-					lstrcpy(szNetworkMode, "DVB T2-MI");
 				else
-					lstrcpy(szNetworkMode, "DVB");
+				{
+					if (!Signal_FormatType(szNetworkMode))
+						lstrcpy(szNetworkMode, "DVB");
+					if (v->t2mi.nPID != 0)
+						lstrcat(szNetworkMode, " T2-MI");
+				}
 				break;
 			case 0x0ffe:
 				lstrcpy(szNetworkMode, "DCII");
@@ -2243,6 +2256,10 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			}
 			wsprintf(szOutput, "Network Type: %s", szNetworkMode);
 		}
+		break;
+	case 9:
+		if (!Signal_FormatMinimum(szOutput))
+			lstrcpy(szOutput, "Min SNR: n/a");
 		break;
 	case 8:
 		{

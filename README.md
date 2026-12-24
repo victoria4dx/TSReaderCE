@@ -108,6 +108,28 @@ tune-dialog changes in place.
 
 ## Recent Changes
 
+After version 2.8.58:
+
+- **Alarm when the lock is lost**: *Settings > Sound alarm if signal lock is lost*
+  (setting `SignalLockAlarm` of the profile). The siren (`archive-siren.wav`) sounds
+  when a tuner that was locked has had no lock for 2 seconds, and ends when the lock is
+  back, a message is answered or the option is switched off.
+- **SNR in dB with the TBS modules** too: `RF:-35dBm SNR:14.8dB BER:0.0000000` in the
+  general information, where only the name of the tuner was. It needs a driver that
+  tells the SNR; other tuners stay as they were.
+- **Network Type** shows the modulation, for example `DVB-S2 8PSK 5/6 FEC`, for
+  satellite signals of the TBS and StreamReader modules. Files and networks still show `DVB`.
+- **Minimum SNR** for this modulation and code rate and how much is left, below the null
+  BER: `Min SNR: 9.4dB Margin: 4.2dB`. DVB-S2 from table 13 of EN 302 307 (an ideal
+  receiver, real ones need up to about 1 dB more), DVB-S from EN 300 421.
+- **Recordings as `.ts`**: the save dialogs offer *Transport Stream Files (\*.ts)*.
+- **CCW plugin** (`MDPlugins\CCW.dll`), written anew in `CCW/` as there was no source: takes keys with
+  the checksum bytes (16 characters) and with spaces, and checks the checksums. The key
+  files are the same as before.
+- **Check for New Version** opens the releases page of this repository.
+
+Version 2.8.58:
+
 - **Renamed to TSReader CE, version `2.8.58`** (`FILEVERSION` 2,8,58,0).
   The program file, the registry key (`HKCU\Software\TSReaderPro`) and the
   default folder keep their names, so settings, shortcuts and scheduled

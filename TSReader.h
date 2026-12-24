@@ -1758,6 +1758,7 @@ typedef struct tag_Variables
 	BOOL fProfileBrowserShellMode;
 	BOOL fMDIIndexActive;
 	BOOL fShowNonVideoPCR;
+	BOOL fSignalLockAlarm;					// a sound when the source loses its lock
 	BOOL fContinueAfterProfileBrowser;
 	BOOL fProfilesMaximized;
 	BOOL fProfileLabelEditActive;
@@ -1814,7 +1815,6 @@ typedef struct tag_Variables
 	BOOL fDisableBlacklisting;
 	BOOL fEITServerInitialized;
 	BOOL fStatusDirty;
-	BOOL fCheckNewVersionThreadRunning;
 	BOOL fQuietFromCommandLine;
 	BOOL fSchedulerWake;
 	BOOL fDefaultPlaybackViaStradis;
@@ -1950,8 +1950,6 @@ typedef struct tag_Variables
 	HANDLE hSyncThread_PipeWrite;
 	HWND hWndArchiveMonitor;
 	HWND hTableViewerSectionDisplayWindow;
-	HANDLE hCheckNewVersionThread;
-	HICON hCheckNewVersionStatusIconBad, hCheckNewVersionStatusIconGood;
 
 	SOCKET SocketControlBase, SocketControl;
 	SOCKET UDPsock;
@@ -2378,6 +2376,14 @@ typedef struct
 } sps_t;
 
 char * GetTSRVersion(char * szBuffer);
+
+// util.c
+#define SOURCE_INFO_LINES 10
+int GetSourceInfoOrder(int nRow);
+
+// TSReader.c
+#define RELEASES_PAGE "https://github.com/victoria4dx/TSReaderCE/releases"
+void OpenReleasesPage(HWND hWnd);
 
 // splash.c
 BOOL MemorialSplash_IsHidden(void);

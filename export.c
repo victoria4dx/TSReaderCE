@@ -2150,10 +2150,10 @@ void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename)
 		int nLine;
 
 		WriteHTMLLine(hHTMFile, "<H3>General Information</H3>");
-		for (nLine = 0; nLine < 10; nLine++)
+		for (nLine = 0; nLine < SOURCE_INFO_LINES; nLine++)
 		{
 			char szTemp[128];
-			GetSourceInfoLine(nLine, szTemp);
+			GetSourceInfoLine(GetSourceInfoOrder(nLine), szTemp);
 			if (lstrlen(szTemp))
 			{
 				wsprintf(v->szSIFormatBuffer, "%s<BR>", szTemp);

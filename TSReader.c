@@ -125,6 +125,7 @@ BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 #include "forwarder_257.h"
 #include "record_257.h"
 #include "source_257.h"
+#include "signal_ce.h"
 #include "stats_257.h"
 
 // Stuff in StreamMonitor.c
@@ -2768,6 +2769,14 @@ void SaveTableListDialog(HWND hDlg)
 	}
 }
 
+// The type of file that the save dialogs show first: the one of the last recording. In both dialogs 1 is .mpg and 2 is .ts
+static int GetRecordFilterIndex(char * szFile)
+{
+	int nLength = lstrlen(szFile);
+
+	return nLength > 3 && lstrcmpi(&szFile[nLength - 3], ".ts") == 0 ? 2 : 1;
+}
+
 BOOL CALLBACK RecordAdvancedFileDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	switch(uMsg)
@@ -3390,7 +3399,8 @@ Record_BuildESListDefault:
 					ofn.hwndOwner = hDlg;
 					ofn.lpstrFile = v->szRecordFile;
 					ofn.nMaxFile = MAX_PATH;
-					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0ALP Files (*.alpts)\0*.alpts\0All Files (*.*)\0*.*\0\0");	
+					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0Transport Stream Files (*.ts)\0*.ts\0ALP Files (*.alpts)\0*.alpts\0All Files (*.*)\0*.*\0\0");	
+					ofn.nFilterIndex = GetRecordFilterIndex(v->szRecordFile);
 					ofn.lpstrTitle = TEXT("Record Stream");
 					ofn.lpstrDefExt = TEXT("mpg");
 					ofn.lpstrInitialDir = v->ss.szTransportStreamInitialDir;
@@ -8620,7 +8630,7 @@ void UpdateSourceInfo(HWND hDlg)
 	yCurrent = yStart;
 	yEnd = yStart + (rcBorder.bottom - rcBorder.top) - textsize.cy;
 
-	for (nLine = 0; yCurrent + textsize.cy <= yEnd; nLine++)
+	for (nLine = 0; nLine < SOURCE_INFO_LINES && yCurrent + textsize.cy <= yEnd; nLine++)
 	{
 		HANDLE hBackgroundBrush;
 		DWORD dwForegroundColor, dwBackgroundColor;
@@ -8643,7 +8653,7 @@ dwForegroundColor = RGB(0x00, 0x00, 0x00);
 		SetTextColor(hDC, dwForegroundColor);
 		SetBkColor(hDC, dwBackgroundColor);
 		
-		GetSourceInfoLine(nLine, szOutput);
+		GetSourceInfoLine(GetSourceInfoOrder(nLine), szOutput);
 		Mixed_FitWidth(hDC, szOutput, xWidth);
 		rcFill.top = yCurrent; rcFill.bottom = yCurrent + textsize.cy;
 		rcFill.left = xStart; rcFill.right = rcFill.left + xWidth;
@@ -12377,7 +12387,8 @@ BOOL CALLBACK IPDVBPIDSelectDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 					ofn.hwndOwner = hDlg;
 					ofn.lpstrFile = v->szRecordPIDFolder;
 					ofn.nMaxFile = MAX_PATH;
-					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0All Files (*.*)\0*.*\0\0");	
+					ofn.lpstrFilter = TEXT("MPEG Files (*.mpg)\0*.mpg\0Transport Stream Files (*.ts)\0*.ts\0All Files (*.*)\0*.*\0\0");	
+					ofn.nFilterIndex = GetRecordFilterIndex(v->szRecordPIDFolder);
 					ofn.lpstrTitle = TEXT("Record PID(s)");
 					ofn.lpstrDefExt = TEXT("mpg");
 					ofn.lpstrInitialDir = v->ss.szTransportStreamInitialDir;
@@ -16245,6 +16256,8 @@ void SetInitialMenuStates(HWND hWnd)
 		CheckMenuItem(hMenu, ID_VIEW_ALWAYSONTOP, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fShowNonVideoPCR)
 		CheckMenuItem(hMenu, ID_SETTINGS_SHOWNONVIDEOPCRICONS, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fSignalLockAlarm)
+		CheckMenuItem(hMenu, ID_SETTINGS_SIGNALLOCKALARM, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fChartGradientBitmap)
 		CheckMenuItem(hMenu, ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fWarnBeforeOverwritingRecordings)
@@ -19240,6 +19253,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			}
 
 			UpdateStatistics(hDlg, TRUE);
+			Signal_Tick();
 			UpdateSourceInfo(hDlg);
 			if (!v->fRealtimeCharting)
 				UpdatePIDChart(hDlg);
@@ -19457,6 +19471,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			v->nGotKeys = GOT_DISABLE;
 
 			// Shut the TS source down
+			Signal_StopAlarm();
 			OutputDebugString("+Stop\n");
 			Source_Suspend(TRUE);
 			if (v->fRunning)
@@ -19970,241 +19985,11 @@ int GetVideoCompositionPID(HWND hWnd)
 }
 #endif LITE
 
-DWORD WINAPI CheckNewVersionThread(LPVOID lpv)
+// "Check for New Version". The server that TSReader used to ask doesn't exist any more
+void OpenReleasesPage(HWND hWnd)
 {
-	HWND hDlg = (HWND)lpv;
-	HINTERNET hInet;
-	HINTERNET hHTTP;
-	HANDLE hRequest;
-	DWORD dwRead;
-	DWORD dwSizeLen;
-	int nRetVal;
-	int nActSize;
-	char szTemp[128];
-	char szVersionBuffer[1024];
-
-	hInet = InternetOpen(gszAppName, INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
-	if (hInet == NULL)
-	{
-		PostMessage(hDlg, WM_USER + 1, 1, 0);
-		goto CheckNewVersionThread_Exit4;
-	}
-	PostMessage(hDlg, WM_USER + 1, 2, 0);
-
-	hHTTP = InternetConnect(hInet, "www.coolstf.com", INTERNET_DEFAULT_HTTP_PORT, 0, 0, INTERNET_SERVICE_HTTP, 0, 0); 
-	if (hHTTP == NULL)
-	{
-		PostMessage(hDlg, WM_USER + 1, 3, 0);
-		goto CheckNewVersionThread_Exit3;
-	}
-	PostMessage(hDlg, WM_USER + 1, 4, 0);
-
-#ifdef PRO
-	hRequest = HttpOpenRequest(hHTTP, "GET", "/tsreader/versions/pro/", NULL, NULL, NULL, INTERNET_FLAG_KEEP_CONNECTION, 0); 
-#else PRO
- #ifndef LITE
-	hRequest = HttpOpenRequest(hHTTP, "GET", "/tsreader/versions/std/", NULL, NULL, NULL, INTERNET_FLAG_KEEP_CONNECTION, 0);
- #else LITE
-	{
-		char szLiteExe[MAX_PATH];
-		if (VERSION_SUB_EDIT != '\0')
-			wsprintf(szLiteExe, "/tsreader/TSReaderLite%d.%d.%d%c.exe", VERSION_MAJOR, VERSION_MINOR, VERSION_EDIT, VERSION_SUB_EDIT);
-		else
-			wsprintf(szLiteExe, "/tsreader/TSReaderLite%d.%d.%d.exe", VERSION_MAJOR, VERSION_MINOR, VERSION_EDIT);
-		hRequest = HttpOpenRequest(hHTTP, "GET", szLiteExe, NULL, NULL, NULL, INTERNET_FLAG_KEEP_CONNECTION, 0);
-	}
- #endif LITE
-#endif PRO
-	if (hRequest == NULL)
-	{
-		PostMessage(hDlg, WM_USER + 1, 5, 0);
-		goto CheckNewVersionThread_Exit2;
-	}
-	PostMessage(hDlg, WM_USER + 1, 6, 0);
-
-	nRetVal = HttpSendRequest(hRequest, NULL, 0, NULL, 0); 
-	if (nRetVal == FALSE)
-	{
-		PostMessage(hDlg, WM_USER + 1, 7, 0);		
-		goto CheckNewVersionThread_Exit1;
-	}
-	PostMessage(hDlg, WM_USER + 1, 8, 0);		
-
-	memset(szTemp, 0, sizeof(szTemp));
-	dwSizeLen = sizeof(szTemp);
-	nRetVal = HttpQueryInfo(hRequest, HTTP_QUERY_CONTENT_LENGTH, szTemp, &dwSizeLen, NULL); 
-#ifndef LITE
-	if (nRetVal != 0)
-		nActSize = atol(szTemp); 
-	else
-		nActSize = 20;
-#else LITE
-	if (nRetVal != 0)
-	{
-		nActSize = atol(szTemp); 
-		if (nActSize > sizeof(szVersionBuffer))
-			nActSize = sizeof(szVersionBuffer);
-	}
-	else
-		nActSize = sizeof(szVersionBuffer);
-#endif LITE
-	PostMessage(hDlg, WM_USER + 1, 10, 0);		
-
-	memset(szVersionBuffer, 0, sizeof(szVersionBuffer));
-	nRetVal = InternetReadFile(hRequest, szVersionBuffer, nActSize, &dwRead); 
-	if (nRetVal != FALSE)
-	{
-#ifndef LITE
-		// We get the proper version for Standard and Lite
-		char * szLineBreak;
-		char szMyVersion[128];
-		
-		szLineBreak = strstr(szVersionBuffer, "\r");
-		if (szLineBreak != NULL)
-			*szLineBreak = '\0';
-		wsprintf(szMyVersion, "%d.%d.%d%c", 
-				 VERSION_MAJOR, VERSION_MINOR, VERSION_EDIT, VERSION_SUB_EDIT);
-		if (strcmp(szMyVersion, szVersionBuffer) == 0)
-			PostMessage(hDlg, WM_USER + 1, 12, 0);
-		else
-			PostMessage(hDlg, WM_USER + 1, 13, 0);
-		goto CheckNewVersionThread_Exit1;
-#else LITE
-		// For Lite we check for a HTTP 404 error - that means we have a new version
-		// because this version's setup util couldn't be found. If this is the latest
-		// we get the first 1KB of the setup util
-		char * szError404;
-
-		szError404 = strstr(szVersionBuffer, "<TITLE>404");
-		if (szError404 != NULL)
-			PostMessage(hDlg, WM_USER + 1, 13, 0);
-		else
-			PostMessage(hDlg, WM_USER + 1, 12, 0);
-		goto CheckNewVersionThread_Exit1;
-#endif LITE
-	}
-	PostMessage(hDlg, WM_USER + 1, 11, 0);
-
-
-CheckNewVersionThread_Exit1:
-	InternetCloseHandle(hRequest);
-CheckNewVersionThread_Exit2:
-	InternetCloseHandle(hHTTP);
-CheckNewVersionThread_Exit3:
-	InternetCloseHandle(hInet);
-CheckNewVersionThread_Exit4:
-
-	v->fCheckNewVersionThreadRunning = FALSE;
-
-	return 0;
-}
-
-BOOL CALLBACK CheckNewVersionDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-	switch(uMsg)
-	{
-	case WM_INITDIALOG:
-		{
-			DWORD dwThreadID;
-
-			v->hCheckNewVersionStatusIconBad = LoadImage(v->hInstance, MAKEINTRESOURCE(IDI_UPDATE_BAD), IMAGE_ICON, 32, 32, 0);
-			v->hCheckNewVersionStatusIconGood = LoadImage(v->hInstance, MAKEINTRESOURCE(IDI_UPDATE_GOOD), IMAGE_ICON, 32, 32, 0);
-					
-			v->fCheckNewVersionThreadRunning = TRUE;
-			v->hCheckNewVersionThread = CreateThread(NULL, 0, CheckNewVersionThread, (LPVOID)hDlg, 0, &dwThreadID);
-		}
-		break;
-	case WM_CLOSE:
-		EndDialog(hDlg, FALSE);
-		break;
-	case WM_COMMAND:
-		{
-			switch(LOWORD(wParam))
-			{
-			case IDCANCEL:
-				EndDialog(hDlg, FALSE);
-				break;
-			}
-		}
-		break;
-	case WM_DESTROY:
-		{
-			if (v->fCheckNewVersionThreadRunning == TRUE)
-			{
-				TerminateThread(v->hCheckNewVersionThread, -1);
-				v->fCheckNewVersionThreadRunning = FALSE;
-			}
-			CloseHandle(v->hCheckNewVersionThread);
-			DestroyIcon(v->hCheckNewVersionStatusIconBad);
-			DestroyIcon(v->hCheckNewVersionStatusIconGood);
-		}
-		break;
-	case WM_USER + 1:
-		switch(wParam)
-		{
-		case 1:		// InternetOpen failed
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_1, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconBad);
-			PostMessage(hDlg, WM_USER + 1, 11, 0);
-			break;
-		case 2:		// InternetOpen good
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_1, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconGood);
-			break;
-		case 3:		// InternetConnect failed
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_2, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconBad);
-			PostMessage(hDlg, WM_USER + 1, 11, 0);
-			break;
-		case 4:		// Internet Open good
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_2, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconGood);
-			break;
-		case 5:		// HttpOpenRequest failed
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_3, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconBad);
-			PostMessage(hDlg, WM_USER + 1, 11, 0);
-			break;
-		case 6:		// HttpOpenRequest Open good
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_3, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconGood);
-			break;
-		case 7:		// HttpSendRequest failed
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_4, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconBad);
-			PostMessage(hDlg, WM_USER + 1, 11, 0);
-			break;
-		case 8:		// HttpSendRequest Open good
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_4, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconGood);
-			break;
-//		case 9:		// HttpQueryInfo failed
-//			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_5, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconBad);
-//			PostMessage(hDlg, WM_USER + 1, 11, 0);
-//			break;
-		case 10:	// HttpQueryInfo Open good
-			SendDlgItemMessage(hDlg, IDC_UPDATE_STEP_5, STM_SETIMAGE, IMAGE_ICON, (LPARAM)v->hCheckNewVersionStatusIconGood);
-			break;
-		case 11:	// Something fatal happened
-			MessageBox(hDlg, "Unable to retreive current version number. Check your Internet connection or try later", gszAppName, MB_ICONSTOP);
-			EndDialog(hDlg, FALSE);
-			break;
-		case 12:	// Got the current version
-			{
-				char szTemp[256];
-
-				wsprintf(szTemp, "You already have the most current version of %s", gszAppName); 
-				MessageBox(hDlg, szTemp, gszAppName, MB_ICONINFORMATION);
-				EndDialog(hDlg, FALSE);
-			}
-			break;
-		case 13:	// New version
-#ifndef LITE
-			if (MessageBox(hDlg, "A new version available. Would you like to login in order to download it now?", gszAppName, MB_ICONINFORMATION | MB_YESNO) == IDYES)
-				ShellExecute(NULL, "open", "https://tsreader.co.uk", NULL, NULL, SW_SHOW);
-#else LITE
-			if (MessageBox(hDlg, "A new version of TSReader Lite is available. Would you like to go to the download page now?", gszAppName, MB_ICONINFORMATION | MB_YESNO) == IDYES)
-				ShellExecute(NULL, "open", "https://tsreader.co.uk", NULL, NULL, SW_SHOW);
-#endif LITE
-			EndDialog(hDlg, FALSE);
-			break;
-		}
-		break;
-	}
-	
-	return FALSE;
+	if ((INT_PTR)ShellExecute(hWnd, "open", RELEASES_PAGE, NULL, NULL, SW_SHOWNORMAL) <= 32)
+		MessageBox(hWnd, "The web browser can't be started. New versions are on this page:\n\n" RELEASES_PAGE, gszAppName, MB_ICONINFORMATION);
 }
 
 void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
@@ -20990,7 +20775,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_ABOUT), hWnd, AboutDlgProc);
 		break;
 	case ID_HELP_CHECKFORNEWVERSION:
-		DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_CHECK_NEW_VERSION), hWnd, CheckNewVersionDlgProc);
+		OpenReleasesPage(hWnd);
 		break;
 #ifdef LITE
 	case IDC_LITE_WARNING:
@@ -21160,6 +20945,11 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		break;
 	case ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND:
 		ToggleMenuOption(hWnd, ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND, &v->fChartGradientBitmap);
+		break;
+	case ID_SETTINGS_SIGNALLOCKALARM:
+		ToggleMenuOption(hWnd, ID_SETTINGS_SIGNALLOCKALARM, &v->fSignalLockAlarm);
+		if (!v->fSignalLockAlarm)
+			Signal_StopAlarm();
 		break;
 	case ID_SETTINGS_SHOWNONVIDEOPCRICONS:
 		ToggleMenuOption(hWnd, ID_SETTINGS_SHOWNONVIDEOPCRICONS, &v->fShowNonVideoPCR);
@@ -21342,6 +21132,8 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #ifdef LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #else LITE
+		Signal_StopAlarm();
+		Source_ForgetSignal();
 		Stop();
 #endif LITE
 		break;

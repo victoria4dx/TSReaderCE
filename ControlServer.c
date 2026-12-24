@@ -1079,10 +1079,10 @@ void CS__GetInfo(char * szParameters)
 	{
 		int nLine;
 
-		for (nLine = 0; nLine < 10; nLine++)
+		for (nLine = 0; nLine < SOURCE_INFO_LINES; nLine++)
 		{
 			char szTemp[512];
-			GetSourceInfoLine(nLine, szTemp);
+			GetSourceInfoLine(GetSourceInfoOrder(nLine), szTemp);
 			if (lstrlen(szTemp))
 			{
 				char szOutput[520];

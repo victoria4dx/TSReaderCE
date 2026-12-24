@@ -6,6 +6,7 @@
 #include "TSReader.h"
 #include "resource.h"
 #include "source_257.h"
+#include "signal_ce.h"
 
 extern PVARIABLES v;
 extern BOOL (* Tune) ();
@@ -99,12 +100,38 @@ void Source_Suspend(BOOL fSuspend)
 		return;
 	EnterCriticalSection(&csSource);
 	fSuspended = fSuspend;
+	if (fSuspend)
+		Signal_Detach();
 	LeaveCriticalSection(&csSource);
 }
 
 void Source_SetTuning(BOOL fNewTuning)
 {
 	fTuning = fNewTuning;
+}
+
+BOOL Source_IsOpening()
+{
+	return fSuspended || fTuning;
+}
+
+void Source_ReadSignal()
+{
+	if (!fLockReady)
+		return;
+	EnterCriticalSection(&csSource);
+	if (!fSuspended && !fTuning)
+		Signal_Start();
+	LeaveCriticalSection(&csSource);
+}
+
+void Source_ForgetSignal()
+{
+	if (!fLockReady)
+		return;
+	EnterCriticalSection(&csSource);
+	Signal_Detach();
+	LeaveCriticalSection(&csSource);
 }
 
 // For the Control Server's thread. If the source is closed while the main window is still tuning it, it
@@ -201,6 +228,7 @@ static int CenteredMessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, UINT u
 		UnhookWindowsHookEx(hCenterHook);
 		hCenterHook = NULL;
 	}
+	Signal_AlarmSeen();				// somebody is here
 	return nResult;
 }
 
@@ -229,30 +257,31 @@ static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, 
 	return CenteredMessageBox(hWnd, szMessage, szCaption, MB_ICONEXCLAMATION);
 }
 
-// Lets the module call Module_MessageBox instead of MessageBoxA. Only changes the module's import table in memory
-static void ReplaceMessageBox(HMODULE hModule)
+// Lets the module call another function than szFunction of szModule. Only changes the module's import table in memory
+static void ReplaceImport(HMODULE hModule, char * szModule, char * szFunction, FARPROC pReplacement)
 {
 	BYTE * pBase = (BYTE *)hModule;
 	IMAGE_NT_HEADERS * pHeaders = (IMAGE_NT_HEADERS *)(pBase + ((IMAGE_DOS_HEADER *)pBase)->e_lfanew);
 	IMAGE_DATA_DIRECTORY * pDirectory = &pHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	IMAGE_IMPORT_DESCRIPTOR * pImport;
-	FARPROC pMessageBox = GetProcAddress(GetModuleHandle("user32.dll"), "MessageBoxA");
+	HMODULE hExporter = GetModuleHandle(szModule);
+	FARPROC pOriginal = hExporter != NULL ? GetProcAddress(hExporter, szFunction) : NULL;
 
-	if (pDirectory->VirtualAddress == 0 || pMessageBox == NULL)
+	if (pDirectory->VirtualAddress == 0 || pOriginal == NULL)
 		return;
 	for (pImport = (IMAGE_IMPORT_DESCRIPTOR *)(pBase + pDirectory->VirtualAddress); pImport->Name != 0; pImport++)
 	{
 		FARPROC * pFunction;
 
-		if (lstrcmpi((char *)(pBase + pImport->Name), "user32.dll") != 0)
+		if (lstrcmpi((char *)(pBase + pImport->Name), szModule) != 0)
 			continue;
 		for (pFunction = (FARPROC *)(pBase + pImport->FirstThunk); *pFunction != NULL; pFunction++)
 		{
 			DWORD dwProtect;
 
-			if (*pFunction == pMessageBox && VirtualProtect(pFunction, sizeof(FARPROC), PAGE_READWRITE, &dwProtect))
+			if (*pFunction == pOriginal && VirtualProtect(pFunction, sizeof(FARPROC), PAGE_READWRITE, &dwProtect))
 			{
-				*pFunction = (FARPROC)Module_MessageBox;
+				*pFunction = pReplacement;
 				VirtualProtect(pFunction, sizeof(FARPROC), dwProtect, &dwProtect);
 			}
 		}
@@ -269,7 +298,8 @@ void Source_Loaded()
 		InitializeCriticalSection(&csSource);
 		fLockReady = TRUE;
 	}
-	ReplaceMessageBox(v->hSource);
+	ReplaceImport(v->hSource, "user32.dll", "MessageBoxA", (FARPROC)Module_MessageBox);
+	ReplaceImport(v->hSource, "ole32.dll", "CoCreateInstance", (FARPROC)Signal_CoCreateInstance);
 	if (Load != NULL)
 		Load(&v->ss);
 	Unload = (BOOL (*)())GetProcAddress(v->hSource, "TSReader_Unload");
@@ -288,6 +318,7 @@ void Source_Free()
 	Module_GetSignalString = NULL;
 	Module_GetSyncLossCount = NULL;
 	Module_GetRetuneCount = NULL;
+	Signal_Detach();
 	LeaveCriticalSection(&csSource);
 	Unload = NULL;
 	if (UnloadThis != NULL)
@@ -296,7 +327,8 @@ void Source_Free()
 	v->hSource = NULL;
 }
 
-// szString has 64 characters. Empty when the module has nothing to add
+// szString has 64 characters. Empty when the module has nothing to add. The BDA modules for TBS cards only have the
+// name of the tuner, the SNR is more useful
 void Source_GetMiscString(char * szString)
 {
 	char szMisc[256] = {0};			// more than the modules are told
@@ -308,6 +340,7 @@ void Source_GetMiscString(char * szString)
 			GetMiscString(szMisc);
 		LeaveCriticalSection(&csSource);
 	}
+	Signal_FormatSNR(szMisc);		// for StreamReader the same text, but from the same moment as the minimum below it
 	lstrcpyn(szString, szMisc, 64);
 }
 

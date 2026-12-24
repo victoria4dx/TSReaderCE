@@ -92,6 +92,16 @@ target_include_directories(TSReader_VLC PRIVATE
 target_link_libraries(TSReader_VLC PRIVATE kernel32 user32 ws2_32)
 
 # ============================================================
+# CCW: plugin for constant code words (BISS), goes to MDPlugins
+# ============================================================
+add_library(CCW SHARED
+    CCW/CCW.c
+    CCW/CCW.rc
+    CCW/CCW.def
+)
+target_link_libraries(CCW PRIVATE kernel32 user32)
+
+# ============================================================
 # libfaad2 (pre-built DLL + import library)
 # ============================================================
 add_library(libfaad2_import SHARED IMPORTED)
@@ -261,6 +271,7 @@ set(TSREADER_SOURCES
     charting_257.c
     viewers_257.c
     network_257.c
+    signal_ce.c
     source_257.c
     stats_257.c
     t2mi.c
@@ -327,7 +338,7 @@ target_link_libraries(TSReader PRIVATE
     odbc32 odbccp32
 )
 
-add_dependencies(TSReader TSReader_VLC)
+add_dependencies(TSReader TSReader_VLC CCW)
 
 # Copy runtime DLLs (TSReader_SourceHelper.dll is now built directly
 # into $<TARGET_FILE_DIR:TSReader> by its own CMake target above)

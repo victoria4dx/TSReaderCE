@@ -47,7 +47,7 @@ BEGIN
     CONTROL         "Disabled",IDC_PID_CHART_DISABLE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,209,142,40,8
     PUSHBUTTON      "",IDC_LITE_WARNING,377,276,28,9,NOT WS_VISIBLE
-    GROUPBOX        "General Information",IDC_SOURCE_BOX,1,296,161,101
+    GROUPBOX        "General Information",IDC_SOURCE_BOX,1,286,161,111
     EDITTEXT        IDC_SI_TEXT,162,0,258,137,ES_MULTILINE | WS_VSCROLL
 END
 
@@ -2617,24 +2617,6 @@ BEGIN
 END
 #endif
 
-IDD_CHECK_NEW_VERSION DIALOG DISCARDABLE  0, 0, 169, 157
-STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Check for New Version"
-FONT 8, "MS Sans Serif"
-BEGIN
-    PUSHBUTTON      "Cancel",IDCANCEL,63,132,50,14
-    LTEXT           "Connecting to Internet...",IDC_STATIC,47,9,91,8
-    LTEXT           "Connecting to Server...",IDC_STATIC,47,32,91,8
-    ICON            IDI_UPDATE,IDC_UPDATE_STEP_1,21,3,20,20
-    ICON            IDI_UPDATE,IDC_UPDATE_STEP_2,21,26,20,20
-    LTEXT           "Opening Request....",IDC_STATIC,47,56,91,8
-    ICON            IDI_UPDATE,IDC_UPDATE_STEP_3,21,50,20,20
-    LTEXT           "Sending Request....",IDC_STATIC,47,79,91,8
-    ICON            IDI_UPDATE,IDC_UPDATE_STEP_4,21,74,20,20
-    LTEXT           "Reading Versions...",IDC_STATIC,47,102,91,8
-    ICON            IDI_UPDATE,IDC_UPDATE_STEP_5,21,96,20,20
-END
-
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
 IDD_GPS_SIGNAL_EXPORT$(PRO) DIALOG DISCARDABLE  0, 0, 349, 228
@@ -3017,9 +2999,6 @@ IDI_DVBSMALL_LOGO       ICON    DISCARDABLE     "ico00011.ico"
 #endif
 #endif
 IDI_MONITOR_DISABLED    ICON    DISCARDABLE     "monitor_disabled.ico"
-IDI_UPDATE_GOOD         ICON    DISCARDABLE     "update_good.ico"
-IDI_UPDATE              ICON    DISCARDABLE     "update.ico"
-IDI_UPDATE_BAD          ICON    DISCARDABLE     "update_bad.ico"
 #if defined(APSTUDIO_INVOKED) || defined(PRO)
 #if defined(APSTUDIO_INVOKED)
 IDI_FWD_1$(PRO)         ICON    DISCARDABLE     "fwd_1.ico"
@@ -3546,14 +3525,6 @@ BEGIN
         RIGHTMARGIN, 398
         TOPMARGIN, 7
         BOTTOMMARGIN, 323
-    END
-
-    IDD_CHECK_NEW_VERSION, DIALOG
-    BEGIN
-        LEFTMARGIN, 7
-        RIGHTMARGIN, 162
-        TOPMARGIN, 7
-        BOTTOMMARGIN, 150
     END
 
     "IDD_GPS_SIGNAL_EXPORT$(PRO)", DIALOG
@@ -4089,6 +4060,7 @@ BEGIN
         END
         MENUITEM "Show memorial at startup",    ID_SETTINGS_SHOWMEMORIAL
         MENUITEM "Show non-video PCR icons",    ID_SETTINGS_SHOWNONVIDEOPCRICONS
+        MENUITEM "Sound alarm if signal lock is lost", ID_SETTINGS_SIGNALLOCKALARM
 
         MENUITEM "Split Record Filenames...",   ID_SETTINGS_SPLITRECORDFILENAMES
 
@@ -4432,6 +4404,7 @@ BEGIN
 
         MENUITEM "Show memorial at startup",    ID_SETTINGS_SHOWMEMORIAL
         MENUITEM "Show non-video PCR icons",    ID_SETTINGS_SHOWNONVIDEOPCRICONS
+        MENUITEM "Sound alarm if signal lock is lost", ID_SETTINGS_SIGNALLOCKALARM
 
         MENUITEM "Split Record Filenames...",   ID_SETTINGS_SPLITRECORDFILENAMES
 
