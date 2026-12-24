@@ -353,4 +353,17 @@ foreach(DLL libfaad2.dll PEGRPCS.DLL)
     endif()
 endforeach()
 
+# TSReader_SRT.dll and TSReader_Airwavz.dll need the Visual C++ runtime, which isn't part of
+# Windows: installer.iss puts these two next to the program
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+foreach(DLL ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+    get_filename_component(DLL_NAME "${DLL}" NAME)
+    if(DLL_NAME STREQUAL "vcruntime140.dll" OR DLL_NAME STREQUAL "msvcp140.dll")
+        add_custom_command(TARGET TSReader POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLL}" "$<TARGET_FILE_DIR:TSReader>/${DLL_NAME}"
+        )
+    endif()
+endforeach()
+
 install(TARGETS TSReader RUNTIME DESTINATION bin)

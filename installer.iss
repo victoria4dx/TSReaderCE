@@ -38,6 +38,16 @@ Source: "{#SourcePath}\_ISource.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\pthreadVSE2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\adpsi30.dll"; DestDir: "{app}"; Flags: ignoreversion
 
+; DLLs that some source modules need and Windows does not have. Without them these modules do not load.
+; Next to the program, where Windows looks for them first
+Source: "{#SourcePath}\build\Release\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\build\Release\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\msvcr71.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\ATDV_API2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\ttlcdacc.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\ttusb2acc.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}\TSPLLD0421.dll"; DestDir: "{app}"; Flags: ignoreversion
+
 ; Application plugin DLLs
 Source: "{#SourcePath}\TSReader_MPEG4.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReader_ForVid.dll"; DestDir: "{app}"; Flags: ignoreversion

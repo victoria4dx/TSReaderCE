@@ -2,6 +2,12 @@
 
 **Version 2.8.58** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
 
+> **Just want to use TSReader?** Download `TSReaderCE_..._Setup.exe` from the
+> [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest) and run it.
+> *Code > Download ZIP* is the source code, not the program. The programs in its folder
+> `old_versions` are kept only for history, and `TSReader.exe` doesn't start from there
+> ("TSReader_SourceHelper.dll was not found").
+
 This is a fork of [TSReader/TSReader](https://github.com/TSReader/TSReader),
 licensed under the GPL-3.0 like the original.
 
@@ -61,6 +67,7 @@ After a successful build, the following files will be in `build\Release\`:
 | `TSReader_SourceHelper.dll` | Helper library — **built from `TSReader_SourceHelper/` source** alongside the exe |
 | `libfaad2.dll` | AAC audio decoder (pre-built, auto-copied) |
 | `PEGRPCS.DLL` | Charting library (pre-built, auto-copied) |
+| `vcruntime140.dll`, `msvcp140.dll` | Visual C++ runtime for the SRT and Airwavz source modules (from Visual Studio, auto-copied) |
 
 ## Running
 
@@ -122,6 +129,10 @@ After version 2.8.58:
 - **Minimum SNR** for this modulation and code rate and how much is left, below the null
   BER: `Min SNR: 9.4dB Margin: 4.2dB`. DVB-S2 from table 13 of EN 302 307 (an ideal
   receiver, real ones need up to about 1 dB more), DVB-S from EN 300 421.
+- **The installer brings the DLLs that some source modules need** (SRT, Airwavz, Alitronika,
+  TechnoTrend, Teleview). On a PC without them these modules were missing in the list of
+  sources. The modules for MTSA, StreamLabs, TeVii, FutureTel, Alitronika 660 and Alitronika ASI v4
+  need DLLs from the maker of the device.
 - **Recordings as `.ts`**: the save dialogs offer *Transport Stream Files (\*.ts)*.
 - **CCW plugin** (`MDPlugins\CCW.dll`), written anew in `CCW/` as there was no source: takes keys with
   the checksum bytes (16 characters) and with spaces, and checks the checksums. The key
