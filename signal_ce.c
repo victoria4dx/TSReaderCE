@@ -84,6 +84,7 @@ static int nTunerSet;			// index into tbs[]
 #define READ_INTERVAL 2000			// ms between two questions
 #define TYPE_INTERVAL 10			// the modulation is asked every tenth time, it hardly ever changes
 static HANDLE hThread, hStop;
+static volatile BOOL fLocked;		// as the module says. Without a lock the driver takes 5 s for an answer and the module has to wait for it too
 static BOOL fNothingToRead;			// the thread has ended because the tuner doesn't tell
 
 // Called instead of CoCreateInstance() by the source module
@@ -124,6 +125,7 @@ void Signal_Detach()
 		pTuner = NULL;
 	}
 	fNothingToRead = FALSE;
+	fLocked = FALSE;
 	pGraph = NULL;
 	AcquireSRWLockExclusive(&csDetails);
 	memset(&details, 0, sizeof(details));
@@ -286,6 +288,14 @@ static DWORD WINAPI ReadThread(LPVOID lpv)
 	CoInitializeEx(NULL, COINIT_MULTITHREADED);
 	if (!fStreamReader)
 	{
+		while (!fLocked)
+		{
+			if (WaitForSingleObject(hStopThis, 200) == WAIT_OBJECT_0)
+			{
+				CoUninitialize();
+				return 0;
+			}
+		}
 		// It may take a moment until the graph is complete
 		for (i = 0; i < 5 && pGraph != NULL && !FindTuner(); i++)
 			if (WaitForSingleObject(hStopThis, 1000) == WAIT_OBJECT_0)
@@ -296,7 +306,12 @@ static DWORD WINAPI ReadThread(LPVOID lpv)
 	{
 		HMODULE hModule = fStreamReader ? GetModuleHandle("StreamReader.dll") : NULL;
 
-		if (!fStreamReader)
+		if (!fStreamReader && !fLocked)
+		{
+			memset(&d, 0, sizeof(d));
+			i = -1;					// the modulation too after the next lock
+		}
+		else if (!fStreamReader)
 			ReadTBS(&d, i % TYPE_INTERVAL == 0);
 		else if (hModule != NULL)
 			ReadStreamReader(hModule, &d);
@@ -411,18 +426,27 @@ void Signal_StopAlarm()
 	Signal_AlarmSeen();
 }
 
-static BOOL IsLocked()
+// What the module says: 1 locked, 0 not locked, -1 nothing about it
+static int GetLock()
 {
-	static DWORD64 lnLastPackets;
-	BOOL fData = v->lnTotalTSPackets != lnLastPackets;
 	char szSignal[256] = {0};
 
-	lnLastPackets = v->lnTotalTSPackets;
 	GetSourceInfoLine(2, szSignal);
 	strlwr(szSignal);
 	if (strstr(szSignal, "unlocked") != NULL || strstr(szSignal, "no lock") != NULL || strstr(szSignal, "not locked") != NULL || strstr(szSignal, "no signal") != NULL)
+		return 0;
+	return strstr(szSignal, "locked") != NULL ? 1 : -1;
+}
+
+static BOOL IsLocked(int nLock)
+{
+	static DWORD64 lnLastPackets;
+	BOOL fData = v->lnTotalTSPackets != lnLastPackets;
+
+	lnLastPackets = v->lnTotalTSPackets;
+	if (nLock == 0)
 		return FALSE;
-	if (strstr(szSignal, "locked") != NULL)
+	if (nLock == 1)
 	{
 		fWasLocked = TRUE;			// only a source that has a lock can lose it: files and networks never get here
 		return TRUE;
@@ -433,16 +457,19 @@ static BOOL IsLocked()
 void Signal_Tick()
 {
 	char szFile[MAX_PATH + 32];
+	int nLock;
 
 	if (!v->fRunning)
 		return;
 	Source_ReadSignal();
+	nLock = GetLock();
+	fLocked = nLock == 1;
 	if (!v->fSignalLockAlarm)
 	{
 		Signal_StopAlarm();
 		return;
 	}
-	if (IsLocked() || !fWasLocked)
+	if (IsLocked(nLock) || !fWasLocked)
 	{
 		Signal_AlarmSeen();
 		return;
