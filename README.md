@@ -127,6 +127,16 @@ After version 2.8.58:
   the checksum bytes (16 characters) and with spaces, and checks the checksums. The key
   files are the same as before.
 - **Check for New Version** opens the releases page of this repository.
+- **Live video of the selected program** in place of its thumbnail: *Settings > Thumbnail
+  Thread > Live video of the selected program*, and *Live video with sound* below it
+  (settings `LiveVideo` and `LiveVideoSound` of the profile, both off by default). Select a
+  program or one of its PIDs in the tree and its thumbnail becomes the live picture, usually
+  in less than a second. The other thumbnails stay as they are. MPEG-2, H.264 and H.265;
+  scrambled programs keep their thumbnail. Interlaced video (1080i, 576i, 480i) is
+  deinterlaced by itself, with each field shown for smooth motion. It needs the free player
+  [mpv](https://mpv.io/installation/), which isn't part of TSReader: put `mpv.exe` in a folder
+  `mpv` in the folder of TSReader. The player is a program of its own, so a slow or broken
+  one doesn't hold up reception or recordings.
 
 Version 2.8.58:
 

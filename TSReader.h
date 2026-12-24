@@ -1759,6 +1759,8 @@ typedef struct tag_Variables
 	BOOL fMDIIndexActive;
 	BOOL fShowNonVideoPCR;
 	BOOL fSignalLockAlarm;					// a sound when the source loses its lock
+	BOOL fLiveVideo;						// the selected program plays in place of its thumbnail
+	BOOL fLiveVideoSound;
 	BOOL fContinueAfterProfileBrowser;
 	BOOL fProfilesMaximized;
 	BOOL fProfileLabelEditActive;

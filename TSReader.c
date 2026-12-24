@@ -25,6 +25,7 @@
 #include "TSReader.h"
 #include "es_parse.h"
 #include "viewers_257.h"
+#include "live_video_ce.h"
 #include "network_257.h"
 #include "scte35.h"
 #include "charting_257.h"
@@ -7175,7 +7176,10 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 						tv->nVideoDataESFillPtr = tv->nVideoDataPESLength = 0;
 				}
 				if (tv->nPacketLength == 188)
+				{
 					Nielsen_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+					LiveVideo_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+				}
 #endif PRO
 				{
 					int nChartIndex = 0;
@@ -7779,6 +7783,7 @@ void CleanupMPEGParsingThread(HWND hDlg)
 	SCTE35_FreeAll();
 #ifdef PRO
 	Viewers_NewMux();
+	LiveVideo_NewMux();
 #endif PRO
 #endif LITE
 	for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
@@ -8219,14 +8224,29 @@ int GetNextThumbnailHeight(int nPMTIndex, int nESIndex)
 	return nRetVal;
 }
 
-void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd, int xStart, int xEnd)
+// Number and name of the program, mixed text. szLabel has room for 1024 characters
+void GetThumbnailLabel(int nPMTIndex, char * szLabel)
 {
 	int nLCN = GetLogicalChannelNumber(v->pat.pmt[nPMTIndex].nProgramNumber);
+	char szChannelNumber[64];
+
+	if (nLCN == 0)
+		wsprintf(szChannelNumber, "%d", v->pat.pmt[nPMTIndex].nProgramNumber);
+	else
+		{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelNumber, "%s/%d", szLCN, v->pat.pmt[nPMTIndex].nProgramNumber); }
+
+	if (v->pat.pmt[nPMTIndex].fSetupSDTName && v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
+		wsprintf(szLabel, "%s - %s", szChannelNumber, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
+	else
+		wsprintf(szLabel, "%s", szChannelNumber);
+}
+
+void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd, int xStart, int xEnd)
+{
 	int nThumbnailWidth, nThumbnailHeight;
 	int nDrawHeight, nDrawWidth;
 	DWORD dwChannelTextColor = RGB(0x00, 0xff, 0x00);
 	char szChannelDescription[1024];
-	char szChannelNumber[64];
 	char szCurrentProgram[1024] = {0};
 	HFONT hFont, hOldFont;
 	int yText;
@@ -8252,15 +8272,7 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 	if (v->nSelectedProgram == nPMTIndex)
 		dwChannelTextColor = RGB(0x00, 0x00, 0xff);
 
-	if (nLCN == 0)
-		wsprintf(szChannelNumber, "%d", v->pat.pmt[nPMTIndex].nProgramNumber);
-	else
-		{ char szLCN[32]; FormatLogicalChannelNumber(szLCN, nLCN, ""); wsprintf(szChannelNumber, "%s/%d", szLCN, v->pat.pmt[nPMTIndex].nProgramNumber); }
-	
-	if (v->pat.pmt[nPMTIndex].fSetupSDTName && v->pChannelData[v->pat.pmt[nPMTIndex].nProgramNumber] != NULL)
-		wsprintf(szChannelDescription, "%s - %s", szChannelNumber, Text_ShortName(v->pat.pmt[nPMTIndex].nProgramNumber));
-	else
-		wsprintf(szChannelDescription, "%s", szChannelNumber);
+	GetThumbnailLabel(nPMTIndex, szChannelDescription);
 
 	if (   v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_MPEG2_VIDEO
 		|| v->pat.pmt[nPMTIndex].es[nESIndex].nParseType == PARSE_ES_TYPE_H264_VIDEO
@@ -8425,6 +8437,9 @@ void DrawThumbnail(HDC hDC, int nPMTIndex, int nESIndex, int yCurrent, int yEnd,
 		v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.top = yCurrent + yStartOffset;
 		v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.right = xStart + nDrawWidth + xStartOffset;
 		v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail.bottom = yCurrent + nDrawHeight + yStartOffset;
+#ifdef PRO
+		LiveVideo_Thumbnail(nPMTIndex, nESIndex, &v->pat.pmt[nPMTIndex].es[nESIndex].rcThumbnail, szChannelDescription);
+#endif PRO
 	}
 
 }
@@ -8490,6 +8505,9 @@ void UpdateVideoPix(HWND hDlg)
 	if (nStartPMTIndex == -1)
 		nStartPMTIndex = 0;
 	v->nThumbnailDisplayCount = 0;
+#ifdef PRO
+	LiveVideo_BeginLayout();
+#endif PRO
 
 	for (nPMTIndex = nStartPMTIndex; nPMTIndex < MAX_PAT_ENTRIES; nPMTIndex++)
 	{
@@ -8585,6 +8603,9 @@ void UpdateVideoPix(HWND hDlg)
 	}
 
 	ReleaseDC(hDlg, hRealDC);
+#ifdef PRO
+	LiveVideo_EndLayout();
+#endif PRO
 	InvalidateThumbnails();
 }
 
@@ -9507,6 +9528,9 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 
 				ForcePIDChartRepaint(hDlg);
 				v->nSelectedVideoDisplayProgram = v->nSelectedProgram = nItemIndex;			
+#ifdef PRO
+				LiveVideo_Select(nItemIndex, 0);
+#endif PRO
 				UpdateVideoPix(hDlg);				
 				if (v->fMDPluginsLoaded == TRUE)
 				{
@@ -9625,7 +9649,26 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 				Mixed_SetDetails(hDlg, Stats_FormatPCR(nItemIndex));
 			}
 			else
+			{
 				Mixed_SetDetails(hDlg, FormatESEntry(nItemIndex, hti));
+#ifdef PRO
+				{
+					HTREEITEM hParent = TreeView_GetParent(GetDlgItem(hDlg, IDC_SI_TREE), hti);
+					int nPMTIndex;
+
+					for (nPMTIndex = 0; nPMTIndex < MAX_PAT_ENTRIES && v->pat.pmt[nPMTIndex].nPMTPID != 0; nPMTIndex++)
+					{
+						if (hParent != NULL && v->pat.pmt[nPMTIndex].hPMTTreeItem == hParent)
+						{
+							LiveVideo_Select(nPMTIndex, nItemIndex);
+							if (v->fLiveVideo)
+								UpdateVideoPix(hDlg);
+							break;
+						}
+					}
+				}
+#endif PRO
+			}
 			memset(&v->nHighlightPIDs, -1, sizeof(v->nHighlightPIDs));
 			v->nHighlightPIDs[0] = nItemIndex;
 			ForcePIDChartRepaint(hDlg);
@@ -12681,6 +12724,7 @@ void RestartTSReader_Stop(HWND hWnd)
 		v->hWndEPGGrid = NULL;
 	}
 #ifdef PRO
+	LiveVideo_Close();
 	if (v->hWndVideoMosaic != NULL)
 	{
 		DestroyWindow(v->hWndVideoMosaic);
@@ -16258,6 +16302,10 @@ void SetInitialMenuStates(HWND hWnd)
 		CheckMenuItem(hMenu, ID_SETTINGS_SHOWNONVIDEOPCRICONS, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fSignalLockAlarm)
 		CheckMenuItem(hMenu, ID_SETTINGS_SIGNALLOCKALARM, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fLiveVideo)
+		CheckMenuItem(hMenu, ID_SETTINGS_LIVEVIDEO, MF_CHECKED | MF_BYCOMMAND);
+	if (v->fLiveVideoSound)
+		CheckMenuItem(hMenu, ID_SETTINGS_LIVEVIDEOSOUND, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fChartGradientBitmap)
 		CheckMenuItem(hMenu, ID_VIEW_CHART_SETTINGS_STYLE_GRADIENTBITMAPBACKGROUND, MF_CHECKED | MF_BYCOMMAND);
 	if (v->fWarnBeforeOverwritingRecordings)
@@ -18594,6 +18642,9 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				int xStart, yStart, xWidth, yHeight;
 
 				GetVideoArea(&xStart, &yStart, &xWidth, &yHeight);
+#ifdef PRO
+				LiveVideo_ExcludeClip(hRealDC);
+#endif PRO
 				BitBlt(hRealDC,
 				       xStart, yStart, 
 					   xWidth, yHeight,
@@ -20951,6 +21002,16 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		if (!v->fSignalLockAlarm)
 			Signal_StopAlarm();
 		break;
+#ifdef PRO
+	case ID_SETTINGS_LIVEVIDEO:
+		ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEO, &v->fLiveVideo);
+		if (!LiveVideo_Enable(hWnd, v->fLiveVideo))
+			ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEO, &v->fLiveVideo);
+		break;
+	case ID_SETTINGS_LIVEVIDEOSOUND:
+		ToggleMenuOption(hWnd, ID_SETTINGS_LIVEVIDEOSOUND, &v->fLiveVideoSound);
+		break;
+#endif PRO
 	case ID_SETTINGS_SHOWNONVIDEOPCRICONS:
 		ToggleMenuOption(hWnd, ID_SETTINGS_SHOWNONVIDEOPCRICONS, &v->fShowNonVideoPCR);
 		break;

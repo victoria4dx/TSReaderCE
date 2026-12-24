@@ -3974,6 +3974,9 @@ BEGIN
             MENUITEM "Disabled",                    ID_SETTINGS_THUMBNAILTHREADPRIORITY_DISABLED
 
             MENUITEM SEPARATOR
+            MENUITEM "Live video of the selected program", ID_SETTINGS_LIVEVIDEO
+            MENUITEM "Live video with sound",       ID_SETTINGS_LIVEVIDEOSOUND
+            MENUITEM SEPARATOR
             MENUITEM "Animated",                    ID_SETTINGS_THUMBNAILTHREADPRIORITY_ANIMATED
 
             MENUITEM "Audio thumbnails enabled",    ID_SETTINGS_THUMBNAILTHREAD_ENABLEAUDIOTHUMBNAILS
@@ -4335,6 +4338,9 @@ BEGIN
     BEGIN
         POPUP "Thumbnails"
         BEGIN
+            MENUITEM "Live video of the selected program", ID_SETTINGS_LIVEVIDEO
+            MENUITEM "Live video with sound",       ID_SETTINGS_LIVEVIDEOSOUND
+            MENUITEM SEPARATOR
             MENUITEM "Animated",                    ID_SETTINGS_THUMBNAILTHREADPRIORITY_ANIMATED
 
             MENUITEM "Display full thumbnails only", 

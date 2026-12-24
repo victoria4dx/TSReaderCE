@@ -145,6 +145,8 @@ static REGISTRYLIST rl[] =
 	"UnscrambledInactivePIDColor", offsetof(VARIABLES, dwUnscrambledInactivePIDColor), sizeofstruct(VARIABLES, dwUnscrambledInactivePIDColor), REG_DWORD,
 	"HighlightedPIDColor", offsetof(VARIABLES, dwHighlightedPIDColor), sizeofstruct(VARIABLES, dwHighlightedPIDColor), REG_DWORD,
 	"SignalLockAlarm", offsetof(VARIABLES, fSignalLockAlarm), sizeofstruct(VARIABLES, fSignalLockAlarm), REG_DWORD,
+	"LiveVideo", offsetof(VARIABLES, fLiveVideo), sizeofstruct(VARIABLES, fLiveVideo), REG_DWORD,
+	"LiveVideoSound", offsetof(VARIABLES, fLiveVideoSound), sizeofstruct(VARIABLES, fLiveVideoSound), REG_DWORD,
 	"ShowNonVideoPCR", offsetof(VARIABLES, fShowNonVideoPCR), sizeofstruct(VARIABLES, fShowNonVideoPCR), REG_DWORD,
 	//"", offsetof(VARIABLES, ), sizeofstruct(VARIABLES, ), REG_DWORD,
 

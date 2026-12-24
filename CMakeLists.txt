@@ -272,6 +272,7 @@ set(TSREADER_SOURCES
     viewers_257.c
     network_257.c
     signal_ce.c
+    live_video_ce.c
     source_257.c
     stats_257.c
     t2mi.c
