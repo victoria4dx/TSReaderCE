@@ -47,5 +47,16 @@ port_backup_*/
 # The player for the installer, see mpv/README.txt
 mpv/mpv.exe
 
+# Local files
+/MDPlugins/
+/MDPluginsx/
+/nagra/
+[Vv][Pp][Ll][Uu][Gg].*
+[Ss][Oo][Ff][Tt][Cc][Aa][Mm]*
+*.key
+[Bb][Ii][Ss][Ss].[Ii][Nn][Ii]
+[Vv]_[Bb][Ii][Ss][Ss].[Ii][Nn][Ii]
+[Dd][Cc][Ww].[Ii][Nn][Ii]
+
 # Local notes and tests
 re/

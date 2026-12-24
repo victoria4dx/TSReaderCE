@@ -115,8 +115,8 @@ data, and the memorial splash image. The default install location is
 32-bit applications); the user can change this during setup.
 Runtime-writable files (`*.lst`, `*.ini`, `Satellites\*.ini`) are
 installed with `Users:modify` ACLs so non-admin users can persist
-tune-dialog changes in place. `BISS.ini` and `DCW.ini`, the keys of the CCW plugin, are kept
-when a newer version is installed.
+tune-dialog changes in place. The CCW plugin saves the keys you type in `BISS.ini` and `DCW.ini`.
+The installer creates them empty and leaves them alone in an update; no keys are included.
 
 ## Recent Changes
 
