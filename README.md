@@ -113,7 +113,8 @@ later. Several TSReader programs can run at the same time, the app changes betwe
 
 **On the phone**
 
-1. Install the app (`app-release.apk`, [android/README.md](android/README.md) tells how to build it). Android asks whether it may
+1. Install the app: open `TSReader-Remote-1.0.apk` from the [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+   on the phone ([android/README.md](android/README.md) tells how to build it yourself). Android asks whether it may
    install apps from this source.
 2. Scan the QR code, or type in the address and the code that the PC shows.
 3. Choose a profile. If TSReader isn't running with it yet, it's started on the PC.
