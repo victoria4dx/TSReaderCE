@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "TSReader.h"
+#include "dark_ce.h"
 #include "Pegrpapi.h"
 #include "bcdmux.h"
 #include "util.h"
@@ -168,7 +169,8 @@ void Charting__UpdateQuickStyle(int nChartIndex)
 		return;
 #endif LITE
 	PEnset(v->m_hPE[nChartIndex], PEP_bBITMAPGRADIENTMODE, v->fChartGradientBitmap);
-	PEnset(v->m_hPE[nChartIndex], PEP_nQUICKSTYLE, v->nChartStyle);
+	// Dark mode: the dark style with the same border
+	PEnset(v->m_hPE[nChartIndex], PEP_nQUICKSTYLE, !Dark_IsOn() ? v->nChartStyle : v->nChartStyle == PEQS_NO_STYLE ? PEQS_DARK_NO_BORDER : PEQS_DARK_INSET + (v->nChartStyle - 1) % 4);
 }
 
 void SetupPIEGraphData(int nChartIndex)

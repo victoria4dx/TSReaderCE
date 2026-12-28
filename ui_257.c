@@ -8,11 +8,13 @@
 #include <stdlib.h>
 #include <math.h>
 #include "TSReader.h"
+#include "record_ce.h"
 #include "resource.h"
 #include "formatter.h"
 #include "util.h"
 #include "ui_257.h"
 #include "record_257.h"
+#include "source_257.h"
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -317,6 +319,8 @@ void StepMux(HWND hWnd, int nStep)
 		UpdateMainStatusText("There's no list of muxes for this source");
 		return;
 	}
+	if (Source_IsBusy())
+		return;
 	v->nMuxStep = nStep;
 	PostMessage(hWnd, WM_COMMAND, ID_FILE_RESTART_SOURCE, 0);
 }
@@ -849,7 +853,7 @@ BOOL WriteRecordData(HANDLE hFile, void * pData, DWORD dwLength, DWORD * pdwWrit
 
 	*pdwWritten = 0;
 	fOK = WriteFile(hFile, pData, dwLength, pdwWritten, NULL);
-	if (*pdwWritten != dwLength && v->fRecording && !v->fStradisActive && !v->fDontWarnAboutRecordingErrors && v->dwRecordingError == 0)
+	if (*pdwWritten != dwLength && v->fRecording && !v->fStradisActive && (!v->fDontWarnAboutRecordingErrors || Record_StartedHere()) && v->dwRecordingError == 0)
 	{
 		v->dwRecordingError = fOK ? ERROR_DISK_FULL : GetLastError();
 		if (v->dwRecordingError == 0)
@@ -881,6 +885,11 @@ void RecordingError(HWND hWnd)
 			SendMessage(hWnd, WM_COMMAND, IDC_SI_PARSER_RECORD_PID, 0);
 		else
 			SendMessage(hWnd, WM_COMMAND, v->fRecordAllTS ? IDC_SI_PARSER_RECORD_ALL : IDC_SI_PARSER_RECORD, 0);
+	}
+	if (Record_Failed(v->dwRecordingError))		// by the remote control, which shows it
+	{
+		v->dwRecordingError = 0;
+		return;
 	}
 	MessageBeep(MB_ICONSTOP);
 	DialogBoxParam(v->hInstance, MAKEINTRESOURCE(IDD_RECORDING_ERROR), hWnd, RecordingErrorDlgProc, (LPARAM)&v->fDontWarnAboutRecordingErrors);

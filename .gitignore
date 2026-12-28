@@ -60,3 +60,17 @@ mpv/mpv.exe
 
 # Local notes and tests
 re/
+
+# Android app
+/android/.gradle/
+/android/.kotlin/
+/android/.idea/
+/android/local.properties
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+!/android/app/src/debug/
+!/android/app/src/release/

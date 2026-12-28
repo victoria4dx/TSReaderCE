@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include "resource.h"
 
+#define LIST_LENGTH 65536				// all names of the programs with a key
 #define NAME_LENGTH 90				// struct TProgramm: TSReader writes long names over the two texts after the name
 #define MDAPI_DVB_COMMAND 0x01020060
 
@@ -95,14 +96,14 @@ static BOOL ParseKeys(char * szText, BYTE pKeys[2][8], BOOL * pfChecksums, BOOL 
 	return TRUE;
 }
 
-static void FormatKeys(char * szText, BOOL fDual)
+static void FormatKeys(char * szText, BYTE b[2][8], BOOL fDual)
 {
 	int i;
 
 	szText[0] = '\0';
 	for (i = 0; i < (fDual ? 16 : 8); i++)
 		if (fDual || i % 4 != 3)
-			sprintf(szText + strlen(szText), "%02x", bKey[i / 8][i % 8]);
+			sprintf(szText + strlen(szText), "%02x", b[i / 8][i % 8]);
 }
 
 static BOOL ReadKeys()
@@ -145,9 +146,27 @@ static void SendKeys()
 	}
 }
 
+// To the file, FALSE if that isn't possible
+static BOOL WriteKeys(char * szName, BYTE b[2][8], BOOL fDual)
+{
+	char szKeys[33], szFile[MAX_PATH + 16];
+
+	FormatKeys(szKeys, b, fDual);
+	GetIniFile(szFile, fDual ? "\\DCW.INI" : "\\BISS.INI");
+	if (!WritePrivateProfileString(fDual ? "DCWKEYS" : "BISSKEYS", szName, szKeys, szFile))
+		return FALSE;
+	if (fDual)
+	{
+		// The simple key comes first when they are read, so it would hide the new ones
+		GetIniFile(szFile, "\\BISS.INI");
+		WritePrivateProfileString("BISSKEYS", szName, NULL, szFile);
+	}
+	return TRUE;
+}
+
 static BOOL SaveKeys(HWND hDlg)
 {
-	char szText[256], szKeys[33], szFile[MAX_PATH + 16];
+	char szText[256];
 	BOOL fChecksums, fDual;
 	BYTE b[2][8];
 
@@ -170,16 +189,8 @@ static BOOL SaveKeys(HWND hDlg)
 			return FALSE;
 	}
 	memcpy(bKey, b, sizeof(bKey));
-	FormatKeys(szKeys, fDual);
-	GetIniFile(szFile, fDual ? "\\DCW.INI" : "\\BISS.INI");
-	if (!WritePrivateProfileString(fDual ? "DCWKEYS" : "BISSKEYS", szChannel, szKeys, szFile))
+	if (!WriteKeys(szChannel, b, fDual))
 		MessageBox(hDlg, "The key can't be saved, it's only used until the program is changed.", "CCW", MB_ICONWARNING);
-	else if (fDual)
-	{
-		// The simple key comes first when they are read, so it would hide the new ones
-		GetIniFile(szFile, "\\BISS.INI");
-		WritePrivateProfileString("BISSKEYS", szChannel, NULL, szFile);
-	}
 	return TRUE;
 }
 
@@ -192,7 +203,7 @@ static INT_PTR CALLBACK KeyDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 			char szText[33];
 
 			SetDlgItemText(hDlg, IDC_PROGRAM, szChannel);
-			FormatKeys(szText, memcmp(bKey[0], bKey[1], 8) != 0);
+			FormatKeys(szText, bKey, memcmp(bKey[0], bKey[1], 8) != 0);
 			SetDlgItemText(hDlg, IDC_KEY, szText);
 			SendDlgItemMessage(hDlg, IDC_KEY, EM_LIMITTEXT, 200, 0);
 			SendDlgItemMessage(hDlg, IDC_KEY, EM_SETSEL, 0, -1);
@@ -233,6 +244,68 @@ void On_Channel_Change(CHANNEL channel)
 	szChannel[NAME_LENGTH] = '\0';
 	if (ReadKeys())
 		SendKeys();
+}
+
+// Not a part of MDAPI: a key from the remote control of TSReader CE, without any window. fCurrent: the program is the selected one, so the
+// key is used at once. Returns 0, 1: this isn't a key, 2: the checksum bytes are wrong and fForce isn't set, 3: it can't be saved
+int On_Set_Key(char * szName, char * szKey, BOOL fForce, BOOL fCurrent)
+{
+	BOOL fChecksums, fDual, fSaved;
+	char szProgram[NAME_LENGTH + 1];
+	BYTE b[2][8];
+
+	if (szName[0] == '\0' || !ParseKeys(szKey, b, &fChecksums, &fDual))
+		return 1;
+	if (!fChecksums && !fForce)
+		return 2;
+	lstrcpyn(szProgram, szName, sizeof(szProgram));
+	fSaved = WriteKeys(szProgram, b, fDual);
+	if (fCurrent)
+	{
+		strcpy(szChannel, szProgram);
+		memcpy(bKey, b, sizeof(bKey));
+		SendKeys();
+	}
+	return fSaved ? 0 : 3;
+}
+
+// Is there a key for this program in one of the files? Only the names are read, and only when a file has changed
+BOOL On_Has_Key(char * szName)
+{
+	static struct { char * szSection, * szFile; FILETIME ft; char * szNames; } list[] = {{"BISSKEYS", "\\BISS.INI"}, {"DCWKEYS", "\\DCW.INI"}};
+	static DWORD dwLast;
+	static BOOL fRead;
+	char szProgram[NAME_LENGTH + 1], * p;
+	int i;
+
+	lstrcpyn(szProgram, szName, sizeof(szProgram));
+	if (!fRead || GetTickCount() - dwLast > 500)
+	{
+		for (i = 0; i < 2; i++)
+		{
+			char szFile[MAX_PATH + 16];
+			WIN32_FILE_ATTRIBUTE_DATA data = {0};
+
+			GetIniFile(szFile, list[i].szFile);
+			GetFileAttributesEx(szFile, GetFileExInfoStandard, &data);
+			if (list[i].szNames != NULL && CompareFileTime(&list[i].ft, &data.ftLastWriteTime) == 0)
+				continue;
+			if (list[i].szNames == NULL)
+				list[i].szNames = malloc(LIST_LENGTH);
+			if (list[i].szNames == NULL)
+				continue;
+			list[i].ft = data.ftLastWriteTime;
+			list[i].szNames[0] = list[i].szNames[1] = '\0';
+			GetPrivateProfileString(list[i].szSection, NULL, "", list[i].szNames, LIST_LENGTH, szFile);
+		}
+		fRead = TRUE;
+		dwLast = GetTickCount();
+	}
+	for (i = 0; i < 2; i++)
+		for (p = list[i].szNames; p != NULL && *p != '\0'; p += strlen(p) + 1)
+			if (lstrcmpi(p, szProgram) == 0)
+				return TRUE;
+	return FALSE;
 }
 
 void On_Filter_Receive()

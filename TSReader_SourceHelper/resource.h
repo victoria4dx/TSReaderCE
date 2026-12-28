@@ -192,6 +192,8 @@
 #define IDC_POSITIONER_DEBUG            1119
 #define IDC_POSITIONER_CUSTOM           1120
 #define IDC_POSITIONER_DISEQC_STRING    1121
+#define IDC_POSITIONER_SATELLITE        1137
+#define IDC_POSITIONER_ASSIGN           1138
 #define IDC_SATCODX_DONT_ASK            1123
 #define IDC_DVBS2_PILOT                 1124
 #define IDC_BANDWIDTH                   1125
@@ -213,7 +215,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        123
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1137
+#define _APS_NEXT_CONTROL_VALUE         1139
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

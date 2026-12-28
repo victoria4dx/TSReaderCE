@@ -9,6 +9,7 @@
 #include "TSReader.h"
 #include "resource.h"
 #include "ui_257.h"
+#include "dark_ce.h"
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -1054,8 +1055,8 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 						   RBBIM_CHILDSIZE |                 // cxMinChild and cyMinChild are valid
 						   RBBIM_STYLE;                      // fStyle is valid
 
-			rbBand.clrFore = GetSysColor(COLOR_BTNTEXT);
-			rbBand.clrBack = GetSysColor(COLOR_BTNFACE);
+			rbBand.clrFore = Dark_Color(COLOR_BTNTEXT);
+			rbBand.clrBack = Dark_Color(COLOR_BTNFACE);
 			rbBand.fStyle = RBBS_NOVERT |  // Do not display in vertical orientation.
  							RBBS_CHILDEDGE |
 							RBBS_GRIPPERALWAYS;
@@ -1064,6 +1065,9 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 			rbBand.cyMinChild = 24;
 			SendMessage(v->hWndProfileRB, RB_INSERTBAND, (WPARAM) -1, (LPARAM)(LPREBARBANDINFO)&rbBand);
 
+			CheckMenuItem(GetMenu(hWnd), ID_VIEW_DARKMODE, MF_BYCOMMAND | (Dark_IsOn() ? MF_CHECKED : MF_UNCHECKED));
+			if (!Dark_IsPossible())
+				EnableMenuItem(GetMenu(hWnd), ID_VIEW_DARKMODE, MF_GRAYED | MF_BYCOMMAND);
 			SetProfileLVState(hWnd);
 			PostMessage(hWnd, WM_COMMAND, ID_VIEW_REFRESH, 0);
 
@@ -1416,6 +1420,11 @@ LRESULT FAR PASCAL ProfileWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 		case ID_VIEW_PROFILE_DETAILS:
 			v->nProfileListViewState = LOWORD(wParam);
 			SetProfileLVState(hWnd);
+			break;
+		case ID_VIEW_DARKMODE:
+			if (!Dark_Set(!Dark_IsOn()))
+				MessageBox(hWnd, "Unable to save this setting in the registry", gszAppName, MB_ICONSTOP);
+			CheckMenuItem(GetMenu(hWnd), ID_VIEW_DARKMODE, MF_BYCOMMAND | (Dark_IsOn() ? MF_CHECKED : MF_UNCHECKED));
 			break;
 		case ID_VIEW_REFRESH:
 			CursorWait(hWnd);

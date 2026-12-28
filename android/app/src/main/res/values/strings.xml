@@ -1,0 +1,413 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TSReader Remote</string>
+
+    <!-- General -->
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="clear">Clear</string>
+    <string name="close">Close</string>
+    <string name="open">Open</string>
+    <string name="save">Save</string>
+    <string name="store">Store</string>
+    <string name="remove">Remove</string>
+    <string name="reload">Load again</string>
+    <string name="allow">Allow</string>
+    <string name="go">Go</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="chosen">Selected</string>
+    <string name="not_chosen">Not selected</string>
+    <string name="try_again">Try again</string>
+    <string name="try_now">Try now</string>
+    <string name="settings">Settings</string>
+    <string name="settings_text">Picture quality, colors</string>
+    <string name="about">About and licenses</string>
+    <string name="about_text">Version, open source software</string>
+
+    <!-- Sections -->
+    <string name="section_live">Live</string>
+    <string name="section_programs">Programs</string>
+    <string name="section_tune">Tune</string>
+    <string name="section_dish">Dish</string>
+    <string name="section_more">More</string>
+
+    <!-- Connection -->
+    <string name="at_home">Home network</string>
+    <string name="on_internet">Internet</string>
+    <string name="not_connected">Not connected</string>
+    <string name="link_off">Not connected</string>
+    <string name="link_home">Connected at home, %1$s</string>
+    <string name="link_internet">Connected over the Internet, %1$s</string>
+    <string name="link_connecting">Connecting to the PC…</string>
+    <string name="link_again">Trying to reach the PC again…</string>
+    <string name="link_refused">The PC doesn’t know this device any more.</string>
+    <string name="link_unreachable">The PC can’t be reached.</string>
+    <string name="link_other_pc">Another computer answers at this address.</string>
+    <string name="link_no_answer">The PC doesn’t answer.</string>
+    <string name="link_protocol">The PC answers in a way this app doesn’t understand.</string>
+    <string name="link_lost">The connection was lost.</string>
+    <string name="link_retry_in">Next try in %1$d s.</string>
+    <string name="pair_again">Pair again</string>
+    <string name="refused_hint">It was removed from the list of devices on the PC. Pair it again to use it.</string>
+    <string name="offline">No connection to the PC</string>
+    <string name="offline_hint">TSReader Remote has to run on the PC, and the PC has to be switched on.</string>
+    <string name="dialog_on_pc">“%1$s” waits for an answer on the PC. Most commands work again after that.</string>
+    <string name="home_network_blocked">Android blocks the home network for this app.</string>
+    <string name="home_network_hint">To reach the PC at home the app needs the permission for devices in the local network.</string>
+    <string name="home_network_allow">Allow the home network</string>
+
+    <!-- Errors of commands -->
+    <string name="error_busy">The PC is busy. Try again in a moment.</string>
+    <string name="error_recording">A recording is running on the PC.</string>
+    <string name="error_not_allowed">The PC doesn’t allow this for your device.</string>
+    <string name="error_not_running">This TSReader isn’t running any more.</string>
+    <string name="error_not_supported">This source can’t do that.</string>
+    <string name="error_timeout">The PC didn’t answer in time.</string>
+    <string name="error_below_horizon">This satellite is below the horizon.</string>
+    <string name="error_no_location">The location of the dish isn’t entered on the PC.</string>
+    <string name="error_failed">That didn’t work.</string>
+    <string name="error_not_connected">No connection to the PC.</string>
+
+    <!-- Messages -->
+    <string name="message_detached">TSReader was closed on the PC.</string>
+    <string name="message_paired">Paired with %1$s.</string>
+    <string name="message_recording">Recording to %1$s</string>
+    <string name="message_key">The key was sent to the PC.</string>
+    <string name="message_goto">The dish moves to position %1$s.</string>
+    <string name="message_usals">The dish moves, motor angle %1$s°.</string>
+
+    <!-- Profiles -->
+    <string name="profiles">Tuner profiles</string>
+    <string name="profiles_text">Start, switch and close TSReader</string>
+    <string name="profiles_none">There are no profiles on the PC.</string>
+    <string name="profile_default">Default</string>
+    <string name="profile_show">Show</string>
+    <string name="profile_start">Start</string>
+    <string name="profile_change">Change the profile</string>
+    <string name="profile_starting">Starting…</string>
+    <string name="profile_running">Running</string>
+    <string name="profile_attached">Shown here</string>
+    <string name="profile_recording">Recording</string>
+    <string name="profile_close">Close %1$s</string>
+    <string name="tuner_number">Tuner %1$d</string>
+    <string name="choose_profile">Choose a profile</string>
+    <string name="opening">Opening %1$s…</string>
+    <string name="no_instance">No TSReader is chosen</string>
+    <string name="no_instance_hint">Choose a tuner profile. TSReader starts with it on the PC, or is shown when it is already running.</string>
+
+    <!-- Questions -->
+    <string name="ask_tuner_title">The tuner is in use</string>
+    <string name="ask_tuner">“%1$s” uses the same tuner. Close it and start “%2$s”?</string>
+    <string name="ask_tuner_recording">It is recording right now.</string>
+    <string name="ask_tuner_yes">Close and start</string>
+    <string name="ask_close_title">Close %1$s?</string>
+    <string name="ask_close">TSReader ends on the PC.</string>
+    <string name="ask_close_recording">TSReader is recording. The recording ends when it is closed.</string>
+    <string name="ask_recording_title">A recording is running</string>
+    <string name="ask_recording">This would end the recording.\n%1$s</string>
+    <string name="ask_recording_yes">End the recording</string>
+    <string name="ask_loses_title">Go on anyway?</string>
+    <string name="ask_loses_yes">Go on</string>
+    <string name="ask_stop_title">Stop the recording?</string>
+    <string name="ask_store_title">Store position %1$d?</string>
+    <string name="ask_store">The motor remembers where the dish points now. What was stored there before is lost.</string>
+    <string name="ask_limit_east_title">Set the east limit here?</string>
+    <string name="ask_limit_west_title">Set the west limit here?</string>
+    <string name="ask_limit">The motor won’t go beyond the place where the dish points now.</string>
+    <string name="ask_limit_yes">Set the limit</string>
+    <string name="ask_limit_off_title">Switch the limits off?</string>
+    <string name="ask_limit_off">The motor can then turn the dish until something stops it. Make sure that nothing is in its way.</string>
+    <string name="ask_remove_title">Remove %1$s?</string>
+    <string name="ask_remove">This device forgets the PC. To use it again it has to be paired again. The PC keeps this device in its list until it is removed there.</string>
+
+    <!-- Live picture -->
+    <string name="live_start">Start live picture</string>
+    <string name="live_stop">Stop live picture</string>
+    <string name="live_connecting">Starting the live picture…</string>
+    <string name="live_reconnecting">Starting the live picture again…</string>
+    <string name="live_waiting">Waiting for the picture…</string>
+    <string name="live_no_instance">No TSReader is chosen</string>
+    <string name="live_no_video">This source has no live picture</string>
+    <string name="live_too_many">The PC already sends two live pictures of this TSReader.</string>
+    <string name="live_player_error">This device can’t play the picture. Try a lower quality.</string>
+    <string name="live_failed">The PC can’t send a live picture.</string>
+    <string name="video_show_controls">Show the controls</string>
+    <string name="video_hide_controls">Hide the controls</string>
+    <string name="sound_on">Sound on</string>
+    <string name="sound_off">Sound off</string>
+    <string name="fullscreen">Full screen</string>
+    <string name="fullscreen_exit">Leave full screen</string>
+    <string name="pip">Small window</string>
+    <string name="picture_quality">Quality</string>
+    <string name="audio_track">Audio track</string>
+    <string name="quality_original">Original, as received</string>
+    <string name="quality_1080">1080p · 6 Mbit/s</string>
+    <string name="quality_720">720p · 3 Mbit/s</string>
+    <string name="quality_480">480p · 1.2 Mbit/s</string>
+    <string name="quality_360">360p · 0.6 Mbit/s</string>
+    <string name="quality_audio">Sound only</string>
+
+    <!-- Keys -->
+    <string name="key_enter">Enter key</string>
+    <string name="key_change">Change key</string>
+    <string name="key_title">Key for %1$s</string>
+    <string name="key_label">Constant code word (CCW, BISS)</string>
+    <string name="key_hint">12 or 16 characters, or 32 for two keys</string>
+    <string name="key_count">%1$d characters</string>
+    <string name="key_checksum">The checksum bytes don’t match the rest of the key. It may have been mistyped.</string>
+    <string name="key_stored">The PC stores it for this program, the app doesn’t.</string>
+    <string name="key_use">Use</string>
+    <string name="key_use_anyway">Use anyway</string>
+
+    <!-- Signal -->
+    <string name="signal_lock">Locked</string>
+    <string name="signal_weak">Locked, weak</string>
+    <string name="signal_no_lock">No lock</string>
+    <string name="signal_unknown">No level</string>
+    <string name="signal_tuning">Tuning…</string>
+    <string name="signal_scanning">Scanning…</string>
+    <string name="signal_stopped">Stopped</string>
+    <string name="snr_spoken">Signal to noise ratio %1$s decibels, %2$s</string>
+    <string name="snr_unknown">Signal to noise ratio unknown</string>
+    <string name="snr_spoken_rough">Signal to noise ratio about %1$s decibels, %2$s</string>
+    <string name="strip_margin">Margin %1$s dB</string>
+    <string name="strip_rf">%1$s dBm</string>
+    <string name="margin">Margin</string>
+    <string name="min_snr">Needed</string>
+    <string name="rf_level">RF level</string>
+    <string name="ber">BER</string>
+    <string name="quality">Quality</string>
+    <string name="strength">Strength</string>
+    <string name="graph_description">SNR of the last %1$d minutes: now %2$s, lowest %3$s, highest %4$s decibels</string>
+    <string name="graph_threshold">Needed %1$s dB</string>
+    <string name="graph_now">now</string>
+    <string name="graph_past">−%1$d min</string>
+    <string name="graph_touch">%1$s dB, %2$d s ago</string>
+    <string name="graph_no_lock">no lock</string>
+    <string name="graph_with_lock">With lock</string>
+    <string name="graph_without_lock">Without lock</string>
+    <string name="align">Align</string>
+    <string name="align_open">Open the alignment view</string>
+    <string name="align_title">Align the dish</string>
+    <string name="align_text">Very large numbers and a tone that follows the signal</string>
+    <string name="align_tone">Tone that follows the signal</string>
+    <string name="align_best">Best so far %1$s dB</string>
+
+    <!-- Tuning -->
+    <string name="tuning">Tuning</string>
+    <string name="tuning_satellite">%1$s %2$s %3$d</string>
+    <string name="no_tuning">Nothing is tuned.</string>
+    <string name="tune">Tune</string>
+    <string name="tune_again">Tune again</string>
+    <string name="tuned_now">Tuned now</string>
+    <string name="data_rate">Data rate</string>
+    <string name="lnb">LNB</string>
+    <string name="tone_22k">22 kHz</string>
+    <string name="switch_input">Switch input</string>
+    <string name="input_keep">Keep</string>
+    <string name="input_number">Input %1$d</string>
+    <string name="errors">TEI / continuity</string>
+    <string name="running">Running for</string>
+    <string name="tune_satellites">Satellites</string>
+    <string name="tune_manual">By hand</string>
+    <string name="tune_recent">Recent</string>
+    <string name="tune_not_possible">This source can’t be tuned here</string>
+    <string name="tune_not_possible_hint">Frequencies can only be entered for satellite tuners. The source can be tuned again as it is.</string>
+    <string name="tune_dish_hint">Tuning doesn’t move the dish. That is done under “Dish”.</string>
+    <string name="frequency_mhz">Frequency, MHz</string>
+    <string name="symbol_rate">Symbol rate</string>
+    <string name="polarity">Polarity</string>
+    <string name="polarity_h">Horizontal</string>
+    <string name="polarity_v">Vertical</string>
+    <string name="polarity_both">Both</string>
+    <string name="satellites_none">No satellite lists</string>
+    <string name="satellites_none_hint">The lists belong to TSReader on the PC.</string>
+    <string name="recent_none">Nothing tuned yet</string>
+    <string name="recent_none_hint">What you tune with this app is kept here.</string>
+    <plurals name="transponders">
+        <item quantity="one">%1$d transponder</item>
+        <item quantity="other">%1$d transponders</item>
+    </plurals>
+
+    <!-- Blind scan -->
+    <string name="scan">Blind scan</string>
+    <string name="scan_from">From, MHz</string>
+    <string name="scan_to">To, MHz</string>
+    <string name="scan_last_range">Left empty, the PC takes the range of its last scan.</string>
+    <string name="scan_start">Start the scan</string>
+    <string name="scan_stop">Stop the scan</string>
+    <string name="scan_searching">Searching</string>
+    <string name="scan_checking">Reading level and services</string>
+    <string name="scan_failed">The scan failed.</string>
+    <string name="scan_stopped">The scan was stopped.</string>
+    <string name="scan_watch">Tune and watch</string>
+    <string name="scan_nothing">Nothing was found</string>
+    <string name="scan_found_only">Not checked yet</string>
+    <string name="scan_not_possible">This tuner can’t scan</string>
+    <string name="scan_not_possible_hint">A blind scan needs a tuner that supports it.</string>
+    <string name="sort_by">Sort by</string>
+    <string name="sort_frequency">Frequency</string>
+    <string name="sort_snr">SNR</string>
+    <string name="show_services">Show the services</string>
+    <string name="hide_services">Hide the services</string>
+    <plurals name="scan_found">
+        <item quantity="one">%1$d carrier</item>
+        <item quantity="other">%1$d carriers</item>
+    </plurals>
+
+    <!-- Programs -->
+    <string name="programs_search">Search</string>
+    <string name="programs_none_found">No program with this name</string>
+    <string name="programs_no_lock">No lock, no programs</string>
+    <string name="programs_no_lock_hint">The programs appear as soon as the tuner has a signal.</string>
+    <string name="programs_loading">Waiting for the programs</string>
+    <string name="programs_loading_hint">TSReader is still reading the tables.</string>
+    <string name="program_number">Program %1$d</string>
+    <string name="scrambled">Scrambled</string>
+    <string name="next_program">%1$s %2$s</string>
+    <string name="show_pids">Show the PIDs of %1$s</string>
+    <string name="hide_pids">Hide the PIDs of %1$s</string>
+    <string name="pmt_and_pcr">PMT %1$s, PCR %2$s</string>
+
+    <!-- Guide -->
+    <string name="guide">Guide</string>
+    <string name="guide_failed">The guide can’t be loaded</string>
+    <string name="guide_empty">No events</string>
+    <string name="guide_empty_hint">This program sends no guide, or it hasn’t come in yet.</string>
+
+    <!-- Recording -->
+    <string name="recording">Recording</string>
+    <string name="recording_text">Record a program, everything or single PIDs</string>
+    <string name="recording_since">Recording since %1$s</string>
+    <string name="record_program">Record</string>
+    <string name="record_kind_program">Program</string>
+    <string name="record_kind_all">Everything</string>
+    <string name="record_kind_pids">PIDs</string>
+    <string name="record_all">Everything</string>
+    <string name="record_pids">Single PIDs</string>
+    <string name="record_all_hint">The whole stream with all programs.</string>
+    <string name="record_pids_hint">Choose from %1$s:</string>
+    <string name="record_no_program">Select a program first.</string>
+    <string name="record_no_end">Until stopped</string>
+    <string name="record_own_time">Other</string>
+    <string name="record_name">File name</string>
+    <string name="record_name_hint">Channel, date and time</string>
+    <string name="record_folder">Folder on the PC</string>
+    <string name="record_folder_default">Where TSReader recorded last</string>
+    <string name="record_folder_change">Change</string>
+    <string name="record_folder_reset">Let the PC choose the folder</string>
+    <string name="folder_title">Record to</string>
+    <string name="folder_drives">Drives of the PC</string>
+    <string name="folder_free">%1$s free</string>
+    <string name="folder_up">Up</string>
+    <string name="folder_empty">No folders in here</string>
+    <string name="folder_choose">Use this folder</string>
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop recording</string>
+    <string name="minutes">%1$d min</string>
+    <string name="minutes_label">Minutes</string>
+
+    <!-- Dish -->
+    <string name="dish">Dish</string>
+    <string name="dish_stop">Stop the dish</string>
+    <string name="dish_steps">Single steps</string>
+    <string name="dish_position">Stored position</string>
+    <string name="dish_position_range">0 to %1$d</string>
+    <string name="dish_choose_satellite">Choose a satellite</string>
+    <string name="dish_position_number">position %1$d</string>
+    <string name="dish_assign">Assign position %1$d to it</string>
+    <string name="dish_unassign">Remove position %1$d from it</string>
+    <string name="dish_assign_hint">No position is assigned to this satellite. Enter the number under which the motor has stored it.</string>
+    <string name="dish_orbital">Orbital position (USALS)</string>
+    <string name="degrees">Degrees</string>
+    <string name="dish_from_list">Take it from the satellite list</string>
+    <string name="dish_no_location">Enter the latitude and longitude of the dish on the PC first.</string>
+    <string name="dish_setup">Set up the motor</string>
+    <string name="dish_store">Store the place where the dish points now</string>
+    <string name="dish_limits">Limits</string>
+    <string name="dish_limits_hint">Move the dish to the end of its way first, then set the limit there.</string>
+    <string name="limits_off">Off</string>
+    <string name="dish_last_position">Last sent to position %1$d</string>
+    <string name="dish_last_orbital">Last sent to %1$s</string>
+    <string name="dish_not_possible">No motor here</string>
+    <string name="dish_not_possible_hint">The tuner or the profile on the PC has no positioner.</string>
+    <string name="dish_not_allowed">This device may not move the dish</string>
+    <string name="dish_not_allowed_hint">It can be allowed on the PC, in the list of the paired devices. Stopping is always possible.</string>
+    <string name="east">East</string>
+    <string name="west">West</string>
+    <string name="east_short">E</string>
+    <string name="west_short">W</string>
+    <string name="move_east">Move the dish to the east. Hold to move.</string>
+    <string name="move_west">Move the dish to the west. Hold to move.</string>
+    <plurals name="steps_east">
+        <item quantity="one">%1$d step to the east</item>
+        <item quantity="other">%1$d steps to the east</item>
+    </plurals>
+    <plurals name="steps_west">
+        <item quantity="one">%1$d step to the west</item>
+        <item quantity="other">%1$d steps to the west</item>
+    </plurals>
+    <string name="one_step">Move one step</string>
+    <string name="hold_to_move">Hold to move</string>
+    <string name="moving">Moving…</string>
+
+    <!-- PCs and pairing -->
+    <string name="pcs">PCs</string>
+    <string name="pc_current">In use</string>
+    <string name="pc_use">Use this PC</string>
+    <string name="pc_add">Add a PC</string>
+    <string name="pc_address">Address</string>
+    <string name="pc_own_address">Additional address</string>
+    <string name="pc_own_address_hint">For example a name of your own for the Internet. The other addresses come from the PC.</string>
+    <string name="pair">Pair with a PC</string>
+    <string name="pair_intro">Start TSReader Remote on the PC and let it show a pairing code. It is valid for five minutes.</string>
+    <string name="pair_with_qr">With the QR code</string>
+    <string name="pair_qr_hint">The easy way: the code contains the address of the PC and its certificate.</string>
+    <string name="pair_scan">Scan the QR code</string>
+    <string name="pair_scan_hint">Point the camera at the QR code on the PC</string>
+    <string name="pair_no_camera">Without the camera only the typed code is possible. The camera can be allowed in the Android settings of this app.</string>
+    <string name="pair_camera_failed">The camera doesn’t work. Type in the code instead.</string>
+    <string name="pair_with_code">With a typed code</string>
+    <string name="pair_address">Address of the PC</string>
+    <string name="pair_code">Code</string>
+    <string name="pair_start">Pair</string>
+    <string name="pair_working">Pairing…</string>
+    <string name="pair_confirm">Pair with this PC?</string>
+    <string name="pair_confirm_hint">Only continue if the PC shows the code %1$s right now.</string>
+    <string name="pair_unnamed">Unnamed PC</string>
+    <string name="pair_not_a_link">This is not a pairing code of TSReader Remote.</string>
+    <string name="pair_other_version">This code comes from another version. Update the app or the program on the PC.</string>
+    <string name="pair_damaged">The pairing code is incomplete.</string>
+    <string name="pair_bad_address">This is not a valid address.</string>
+    <string name="pair_bad_code">The code has 12 letters and digits.</string>
+    <string name="pair_unreachable">The PC can’t be reached at this address. Is it in the same network, and is TSReader Remote running?</string>
+    <string name="pair_other_pc">Another computer answered than the one that made the code. Nothing was sent to it.</string>
+    <string name="pair_wrong_code">The code is wrong or has expired.</string>
+    <string name="pair_not_pairing">The PC doesn’t show a code at the moment.</string>
+    <string name="pair_not_genuine">This computer doesn’t know the code itself. It is not your PC; nothing was stored.</string>
+    <string name="pair_failed">Pairing failed.</string>
+
+    <!-- Settings -->
+    <string name="live_picture">Live picture</string>
+    <string name="quality_at_home">At home</string>
+    <string name="quality_on_internet">On the Internet</string>
+    <string name="auto_play">Start by itself</string>
+    <string name="auto_play_hint">The live picture begins when a TSReader is opened.</string>
+    <string name="keep_screen_on">Keep the screen on</string>
+    <string name="keep_screen_on_hint">As long as the live picture runs.</string>
+    <string name="appearance">Appearance</string>
+    <string name="theme">Theme</string>
+    <string name="theme_system">Automatic</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="system_colors">System colors</string>
+    <string name="system_colors_hint">Takes the colors of the wallpaper.</string>
+
+    <!-- About -->
+    <string name="version">Version %1$s</string>
+    <string name="version_pc">TSReader Remote on the PC: %1$s</string>
+    <string name="about_app">Remote control for TSReader CE. Free software without any warranty. The app talks to your own PCs only and collects nothing.</string>
+    <string name="about_license">The license of this app</string>
+    <string name="libraries">Software in this app</string>
+</resources>

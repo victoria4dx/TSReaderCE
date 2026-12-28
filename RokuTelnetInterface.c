@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "TSReader.h"
+#include "dark_ce.h"
 #include "util.h"
 #include "resource.h"
 
@@ -389,6 +390,7 @@ DWORD WINAPI RokuTraceWindowThread(LPVOID lpv)
 {
 	MSG msg;
 
+	Dark_Thread();
 	hWndTrace = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_ROKU_TRACE), NULL, RokuTraceDlgProc);
 	ShowWindow(hWndTrace, SW_SHOW);
 

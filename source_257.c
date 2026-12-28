@@ -61,9 +61,24 @@ static BOOL Ask_GetTunerString(char * szString)
 	return AskForString(&Module_GetTunerString, szString);
 }
 
+// If the module may be asked for the signal, only in csSource. Not while the source is being tuned: the drivers of the TBS cards let a
+// question wait for the end of the search, and after 10 s they go on without the lock they are waiting for, which can crash the PC
+static BOOL MayAskForSignal()
+{
+	return !fSuspended && !fTuning && Tuner_StreamReaderDevice() == STREAMREADER_ASK;
+}
+
 static BOOL Ask_GetSignalString(char * szString)
 {
-	return AskForString(&Module_GetSignalString, szString);
+	BOOL fResult = FALSE;
+
+	EnterCriticalSection(&csSource);
+	if (MayAskForSignal() && Module_GetSignalString != NULL)
+		fResult = Module_GetSignalString(szString);
+	else
+		lstrcpy(szString, "n/a");
+	LeaveCriticalSection(&csSource);
+	return fResult;
 }
 
 static int Ask_GetSyncLossCount(BOOL fReset)
@@ -105,14 +120,64 @@ void Source_Suspend(BOOL fSuspend)
 	LeaveCriticalSection(&csSource);
 }
 
+// TRUE before Source_Suspend(FALSE), so that there is no moment for a question between them
 void Source_SetTuning(BOOL fNewTuning)
 {
+	if (!fNewTuning)
+		Tuner_CheckStreamReader();
 	fTuning = fNewTuning;
 }
 
+// Only the main window's thread closes and opens the source, but messages of other threads get in between, for example while a module
+// builds its filter graph. TRUE from the start of RestartTSReader_Stop() until it's being tuned or a blind scan has it
+static BOOL fRestarting;
+
+void Source_SetRestarting(BOOL fNewRestarting)
+{
+	fRestarting = fNewRestarting;
+}
+
+// Closed by RestartTSReader_Stop(). It stays like that after a TUNE command with parameters that the module doesn't understand, and
+// the modules can't be closed a second time
+static BOOL fClosed;
+
+void Source_SetClosed(BOOL fNewClosed)
+{
+	fClosed = fNewClosed;
+}
+
+BOOL Source_IsClosed()
+{
+	return fClosed;
+}
+
+// If it can't be restarted now. While the parser is paused a restart would wait for ever for its end
+BOOL Source_IsBusy()
+{
+	return fRestarting || fTuning || v->fStopping || v->fPauseParsing;
+}
+
+// Not when it's closed and nobody is going to open it
 BOOL Source_IsOpening()
 {
-	return fSuspended || fTuning;
+	return fTuning || (fSuspended && (fRestarting || !fClosed));
+}
+
+#define TIMER_CLOSE 0x434C
+
+static VOID CALLBACK CloseAgain(HWND hWnd, UINT uMsg, UINT nID, DWORD dwTime)
+{
+	KillTimer(hWnd, nID);
+	PostMessage(hWnd, WM_CLOSE, 0, 0);
+}
+
+// For WM_CLOSE of the main window. TRUE if it comes in the middle of a restart: then it's sent again after that
+BOOL Source_CloseLater(HWND hWnd)
+{
+	if (!fRestarting && !v->fStopping && !v->fPauseParsing)
+		return FALSE;
+	SetTimer(hWnd, TIMER_CLOSE, 100, (TIMERPROC)CloseAgain);
+	return TRUE;
 }
 
 void Source_ReadSignal()
@@ -237,6 +302,11 @@ static int CenteredMessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, UINT u
 // forget to check that. The driver of the 6904SE doesn't have these properties, so there was always the message
 // "PLP interface not supported" or "PLS interface not supported" although nothing is wrong. The answer only matters
 // if a stream has been chosen
+//
+// What a module says about an error while it is being tuned is kept for TuneSource(), which decides if it matters
+static BOOL fKeepErrors;
+static char szTuneError[256];
+
 static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, UINT uType)
 {
 	static int nReported = SINGLE_STREAM;
@@ -244,7 +314,15 @@ static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, 
 	char szMessage[512];
 
 	if (szText == NULL || (strncmp(szText, "PLP interface not supported", 27) != 0 && strncmp(szText, "PLS interface not supported", 27) != 0))
-		return CenteredMessageBox(hWnd, szText, szCaption, uType);
+	{
+		if (!fKeepErrors || szText == NULL || (uType & MB_TYPEMASK) != MB_OK)
+			return CenteredMessageBox(hWnd, szText, szCaption, uType);
+		if (szTuneError[0] == '\0' && strstr(szText, "Failed to lock") == NULL)
+			lstrcpyn(szTuneError, szText, sizeof(szTuneError));
+		sprintf(szMessage, "TSReader: Source module while tuning: %.256s\n", szText);
+		OutputDebugString(szMessage);
+		return IDOK;
+	}
 
 	wsprintf(szMessage, "TSReader: the driver can't select streams (%.3s), chosen: %d\n", szText, nStream);
 	OutputDebugString(szMessage);
@@ -288,6 +366,137 @@ static void ReplaceImport(HMODULE hModule, char * szModule, char * szFunction, F
 	}
 }
 
+// The modules for the TBS cards write the signal into the status line every 5 s, in a thread of their own. DeInit() waits for the
+// end of this thread, but it sleeps: every tuning stopped the window for up to 5 s. So long pauses of a module's own threads end
+// when the module is closed. The thread may also be asking the driver at this moment with what DeInit() takes away first, so
+// DeInit() comes after its end
+typedef struct tagMODULETHREAD
+{
+	HANDLE hThread;
+	DWORD dwID;
+	int nPauses, nIgnored;				// long ones, and how often it wanted to sleep again after it was woken up
+} MODULETHREAD;
+
+#define MAX_MODULE_THREADS 16
+#define LONG_PAUSE 1000					// ms
+#define THREAD_END_TIME 3000
+#define QUESTION_TIME 10000				// so long at most for an answer of the driver
+
+static MODULETHREAD thread[MAX_MODULE_THREADS];
+static CRITICAL_SECTION csThreads;
+static HANDLE hWakeUp;
+static BOOL (* Module_DeInit)();
+
+static HANDLE WINAPI Module_CreateThread(LPSECURITY_ATTRIBUTES pAttributes, SIZE_T nStack, LPTHREAD_START_ROUTINE pStart, LPVOID pParameter, DWORD dwFlags, LPDWORD pdwID)
+{
+	HANDLE hThread;
+	DWORD dwID = 0;
+	int i;
+
+	EnterCriticalSection(&csThreads);	// before it sleeps it has to be in the list
+	hThread = CreateThread(pAttributes, nStack, pStart, pParameter, dwFlags, &dwID);
+	for (i = 0; hThread != NULL && i < MAX_MODULE_THREADS; i++)
+	{
+		if (thread[i].hThread != NULL && WaitForSingleObject(thread[i].hThread, 0) != WAIT_TIMEOUT)
+		{
+			CloseHandle(thread[i].hThread);
+			thread[i].hThread = NULL;
+		}
+		if (thread[i].hThread == NULL)
+		{
+			memset(&thread[i], 0, sizeof(thread[i]));
+			if (DuplicateHandle(GetCurrentProcess(), hThread, GetCurrentProcess(), &thread[i].hThread, SYNCHRONIZE, FALSE, 0))
+				thread[i].dwID = dwID;
+			else
+				thread[i].hThread = NULL;
+			break;
+		}
+	}
+	LeaveCriticalSection(&csThreads);
+	if (pdwID != NULL)
+		*pdwID = dwID;
+	return hThread;
+}
+
+static void WINAPI Module_Sleep(DWORD dwTime)
+{
+	int i = MAX_MODULE_THREADS;
+
+	if (dwTime >= LONG_PAUSE && dwTime != INFINITE)
+	{
+		EnterCriticalSection(&csThreads);
+		for (i = 0; i < MAX_MODULE_THREADS && (thread[i].hThread == NULL || thread[i].dwID != GetCurrentThreadId()); i++)
+			;
+		if (i < MAX_MODULE_THREADS)
+		{
+			thread[i].nPauses++;
+			if (WaitForSingleObject(hWakeUp, 0) == WAIT_OBJECT_0 && ++thread[i].nIgnored > 1)
+				dwTime = 20;			// it doesn't want to end
+		}
+		LeaveCriticalSection(&csThreads);
+	}
+	if (i == MAX_MODULE_THREADS)		// also when the program tunes or scans: this isn't a thread of the module
+		Sleep(dwTime);
+	else if (dwTime < LONG_PAUSE)
+		Sleep(dwTime);
+	else
+		WaitForSingleObject(hWakeUp, dwTime);
+}
+
+// Waits for the threads that make long pauses, or may be on the way to their first one
+static void WaitForModule()
+{
+	BOOL fTBS = Tuner_IsTBSModule();		// not v->szSourceName: the dialog for the source has written the new name already
+	DWORD dwStart = GetTickCount();
+	int i;
+
+	for (;;)
+	{
+		HANDLE hWait = NULL;
+		MSG msg;
+
+		EnterCriticalSection(&csThreads);
+		for (i = 0; i < MAX_MODULE_THREADS && hWait == NULL; i++)
+		{
+			if (thread[i].hThread != NULL && (thread[i].nPauses > 0 || fTBS) && thread[i].nIgnored < 2 &&
+				WaitForSingleObject(thread[i].hThread, 0) == WAIT_TIMEOUT)
+				DuplicateHandle(GetCurrentProcess(), thread[i].hThread, GetCurrentProcess(), &hWait, SYNCHRONIZE, FALSE, 0);
+		}
+		LeaveCriticalSection(&csThreads);
+		if (hWait == NULL)
+			return;
+		// Some send a message to the window at their end
+		if (MsgWaitForMultipleObjects(1, &hWait, FALSE, 10, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+			PeekMessage(&msg, NULL, WM_NULL, WM_NULL, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		CloseHandle(hWait);
+		if (GetTickCount() - dwStart > (DWORD)(fTBS ? QUESTION_TIME : THREAD_END_TIME))
+			return;
+	}
+}
+
+static BOOL CloseModule()
+{
+	BOOL fResult;
+	int i;
+
+	EnterCriticalSection(&csThreads);
+	for (i = 0; i < MAX_MODULE_THREADS; i++)
+		thread[i].nIgnored = 0;
+	LeaveCriticalSection(&csThreads);
+	SetEvent(hWakeUp);
+	WaitForModule();
+	fResult = Module_DeInit();
+	ResetEvent(hWakeUp);
+	return fResult;
+}
+
+// The module's DeInit(), or NULL if it doesn't have it
+FARPROC Source_GetDeInit()
+{
+	Module_DeInit = (BOOL (*)())GetProcAddress(v->hSource, "TSReader_DeInit");
+	return Module_DeInit != NULL ? (FARPROC)CloseModule : NULL;
+}
+
 // Directly after LoadLibrary
 void Source_Loaded()
 {
@@ -298,8 +507,16 @@ void Source_Loaded()
 		InitializeCriticalSection(&csSource);
 		fLockReady = TRUE;
 	}
+	Tuner_SetModule();
 	ReplaceImport(v->hSource, "user32.dll", "MessageBoxA", (FARPROC)Module_MessageBox);
-	ReplaceImport(v->hSource, "ole32.dll", "CoCreateInstance", (FARPROC)Signal_CoCreateInstance);
+	ReplaceImport(v->hSource, "ole32.dll", "CoCreateInstance", (FARPROC)Tuner_CoCreateInstance);
+	if (hWakeUp == NULL)
+	{
+		InitializeCriticalSection(&csThreads);
+		hWakeUp = CreateEvent(NULL, TRUE, FALSE, NULL);
+	}
+	ReplaceImport(v->hSource, "kernel32.dll", "CreateThread", (FARPROC)Module_CreateThread);
+	ReplaceImport(v->hSource, "kernel32.dll", "Sleep", (FARPROC)Module_Sleep);
 	if (Load != NULL)
 		Load(&v->ss);
 	Unload = (BOOL (*)())GetProcAddress(v->hSource, "TSReader_Unload");
@@ -336,8 +553,12 @@ void Source_GetMiscString(char * szString)
 	if (fLockReady)
 	{
 		EnterCriticalSection(&csSource);
-		if (!fSuspended && GetMiscString != NULL)
+		if (MayAskForSignal() && GetMiscString != NULL)
 			GetMiscString(szMisc);
+		else if (!fSuspended && !fTuning && Tuner_StreamReaderDevice() == STREAMREADER_6904SE)
+			lstrcpy(szMisc, "TBS 6904SE: no signal data through StreamReader");
+		else if (!fSuspended && !fTuning && Tuner_StreamReaderDevice() == STREAMREADER_UNKNOWN)
+			lstrcpy(szMisc, "No signal data: the device may be a TBS 6904SE");
 		LeaveCriticalSection(&csSource);
 	}
 	Signal_FormatSNR(szMisc);		// for StreamReader the same text, but from the same moment as the minimum below it
@@ -347,25 +568,62 @@ void Source_GetMiscString(char * szString)
 // The "..." button of the source dialog. 2.8.57 took the functions from the source in use
 // instead of the one that is selected in the list
 // The BDA modules for TBS cards look for the lock only once, 200 ms after tuning. The driver often isn't
-// ready by then although the data already arrives: "Failed to lock signal" two times out of three on a
-// TBS 6908, with 2.8.57 as well. So wait for data without transport errors before giving up
+// ready by then although the data already arrives: no lock two times out of three on a TBS 6908, with 2.8.57
+// as well. So wait for data without transport errors before giving up
+//
+// Without a lock these modules leave the tuner tuned and their filter graph running. So a signal that is too weak
+// isn't an error any more: the program runs, shows the level and goes on by itself when the lock comes. The other
+// modules may have closed everything, with them it's an error as before
 #define LOCK_WAIT 2000				// ms
 #define LOCK_PACKETS 200
 
-BOOL TuneSource(HWND hWnd)
+// Another transponder that is too weak hasn't lost its lock. The same one again has, if it's still missing
+static void CheckNewSignal()
 {
-	BOOL fQuietMode = v->ss.fQuietMode;
-	DWORD dwStart;
-	BOOL fLocked;
+	static char szLastSource[MAX_PATH];
+	static int nLast[5];
+	int nNow[5] = {v->ss.nFrequency, v->ss.nPolarity, v->ss.nSymbolRate, v->ss.nDiSEqCInput, v->ss.n22KHz};
 
-	if (strstr(v->szSourceName, "TSReader_BDASource_TBS") == NULL)
-		return Tune();
+	if (memcmp(nLast, nNow, sizeof(nLast)) != 0 || strcmp(szLastSource, v->szSourceName) != 0)
+		Signal_StopAlarm();
+	memcpy(nLast, nNow, sizeof(nLast));
+	lstrcpyn(szLastSource, v->szSourceName, sizeof(szLastSource));
+}
 
+char * Source_GetError()
+{
+	return szTuneError;
+}
+
+int Source_TuneQuietly(char * szError, int nErrorSize)
+{
+	BOOL fQuietMode = v->ss.fQuietMode, fLocked;
+
+	szTuneError[0] = '\0';
+	fKeepErrors = TRUE;
 	v->ss.fQuietMode = TRUE;
 	fLocked = Tune();
 	v->ss.fQuietMode = fQuietMode;
-	if (fLocked)
-		return TRUE;
+	fKeepErrors = FALSE;
+	lstrcpyn(szError, szTuneError, nErrorSize);
+	return fLocked ? TUNE_LOCKED : szTuneError[0] != '\0' ? TUNE_FAILED : TUNE_NOT_LOCKED;
+}
+
+int TuneSource(HWND hWnd)
+{
+	char szError[sizeof(szTuneError)];
+	DWORD dwStart;
+	int nResult;
+
+	CheckNewSignal();
+	if (!Tuner_IsTBSModule())
+		return Tune() ? TUNE_LOCKED : TUNE_FAILED;
+
+	nResult = Source_TuneQuietly(szError, sizeof(szError));
+	if (nResult == TUNE_FAILED && !v->ss.fQuietMode)
+		CenteredMessageBox(hWnd, szError, v->szSourceModuleDescription, MB_ICONEXCLAMATION);
+	if (nResult != TUNE_NOT_LOCKED)
+		return nResult;
 
 	Sleep(100);						// what is left from before
 	v->nSyncThread_GoodPackets = 0;
@@ -379,12 +637,10 @@ BOOL TuneSource(HWND hWnd)
 
 			wsprintf(szTemp, "TSReader: Data after %d ms - locked\n", GetTickCount() - dwStart);
 			OutputDebugString(szTemp);
-			return TRUE;
+			return TUNE_LOCKED;
 		}
 	}
-	if (!fQuietMode)
-		CenteredMessageBox(hWnd, "Failed to lock signal", v->szSourceModuleDescription, MB_ICONEXCLAMATION);
-	return FALSE;
+	return TUNE_NOT_LOCKED;
 }
 
 void Source_DisplayMultipleDevices(HWND hDlg, char * szModule)
@@ -402,14 +658,19 @@ void Source_DisplayMultipleDevices(HWND hDlg, char * szModule)
 	}
 	if (ModuleInit == NULL || ModuleDeInit == NULL || DisplayMultipleDevices == NULL)
 		MessageBox(hDlg, DEVICES_NOT_SUPPORTED, gszAppName, MB_ICONINFORMATION);
-	else if (hModule == v->hSource && v->fRunning)
+	else if (hModule == v->hSource && !fClosed)
 		MessageBox(hDlg, "The devices can't be listed while this source module is running.", gszAppName, MB_ICONINFORMATION);
 	else
 	{
+		BOOL fOwn = hModule == v->hSource;
+
+		if (fOwn)
+			Source_SetRestarting(TRUE);	// a TUNE command has to wait until the list is closed
 		ModuleInit(&v->ss);
 		DisplayMultipleDevices(hDlg, GetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, NULL, FALSE));
-		if (hModule != v->hSource)
-			ModuleDeInit();
+		ModuleDeInit();
+		if (fOwn)
+			Source_SetRestarting(FALSE);
 	}
 	if (hModule != NULL)
 		FreeLibrary(hModule);

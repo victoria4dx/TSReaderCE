@@ -2664,6 +2664,7 @@ LRESULT FAR PASCAL EPGridWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 		}
 		break;
 	case WM_DESTROY:
+		v->hWndEPGGrid = NULL;			// a restart of the source that comes in below would destroy it a second time
 		v->fEPGDisplayActive = FALSE;
 		Sleep(100);
 		{

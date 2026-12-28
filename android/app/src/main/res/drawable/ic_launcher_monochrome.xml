@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon in one colour -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,68 L36,84 A2,2 0 0 0 38,86.5 L60,86.5 A2,2 0 0 0 62,84 L55,74 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.5,41.5 A3,3 0 0 1 35.5,40 L68.5,73 A3,3 0 0 1 67,78 C55,82.5 43.500,79.500 36,72 C28.500,64.500 26,53 30.5,41.5 Z" />
+    <path
+        android:pathData="M50,58.500 L62.500,46"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M57,46 a5.500,5.500 0 1 0 11,0 a5.500,5.500 0 1 0 -11,0 Z" />
+    <path
+        android:pathData="M62.500,34 A12,12 0 0 1 74.500,46"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M62.500,25 A21,21 0 0 1 83.500,46"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+</vector>

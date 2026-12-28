@@ -788,6 +788,40 @@ void MD__ChannelChange(int nProgramNumber,
 	}
 }
 
+typedef int (* Extern_Set_Key)(char * szName, char * szKey, BOOL fForce, BOOL fCurrent);
+
+static FARPROC FindExport(char * szFunction)
+{
+	FARPROC Function = NULL;
+	int i;
+
+	for (i = 0; i < 5 && v->fMDPluginsLoaded && Function == NULL; i++)
+	{
+		if (Ext_Dll[i].Externe_DLL != NULL)
+			Function = GetProcAddress(Ext_Dll[i].Externe_DLL, szFunction);
+	}
+	return Function;
+}
+
+BOOL MD__CanSetKey()
+{
+	return FindExport("On_Set_Key") != NULL;
+}
+
+BOOL MD__HasKey(char * szChannelName)
+{
+	BOOL (* HasKey)(char *) = (BOOL (*)(char *))FindExport("On_Has_Key");
+
+	return HasKey != NULL && HasKey(szChannelName);
+}
+
+int MD__SetKey(int nProgramNumber, char * szChannelName, char * szKey, BOOL fForce, BOOL fCurrent)
+{
+	Extern_Set_Key SetKey = (Extern_Set_Key)FindExport("On_Set_Key");
+
+	return SetKey == NULL ? -1 : SetKey(szChannelName, szKey, fForce, fCurrent);
+}
+
 void PotentiallyDecrypt(BYTE * pData, int nPID, int nPacketCounter)
 {
 	int j;

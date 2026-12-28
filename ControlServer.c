@@ -13,6 +13,7 @@
 #include "charting_257.h"
 #include "network_257.h"
 #include "source_257.h"
+#include "positioner_ce.h"
 #include "util.h"
 #include "formatter.h"
 #include "resource.h"
@@ -27,7 +28,7 @@ void XMLExport(HWND hDlg, HANDLE hXMLFile);
 void HTMLExport(HANDLE hHTMFile, int nExportSITables, char * szOutputFilename);
 void RestartTSReader_Stop(HWND hDlg);
 void RestartTSReader_Start(HWND hDlg);
-BOOL LoadSource(HWND hWnd);
+BOOL ChangeSource(HWND hWnd, char * szNewSource, char * szOldSource, int nOldSourceIndex);
 void CloseExistingChart(HWND hDlg, DWORD dwMenuID);
 void GetSourceInfoLine(int nLine, char * szOutput);
 int __cdecl SortPIDsByPID(const void *elem1, const void *elem2);
@@ -2355,10 +2356,53 @@ void CS__Graph(char * szParameters)
 	}
 }
 
-void CS__Tune(char * szParameters)
+// The TUNE command in the main window's thread. Two threads mustn't close and open the source at the same time: the one could be
+// tuning while the other one asks the tuner, and the drivers of some TBS cards can crash the PC then
+int CS_Restart(char * szParameters)
 {
 	BOOL (* ParseCommandLine) (PSOURCESTRUCT ss, char * szCommandLine, BOOL fQuiet);
-	static char szSourceParameters[256];
+	static char szSourceParameters[1024];	// the modules for files keep a pointer to it
+	char szOldSourceName[MAX_PATH];
+	BOOL fLoaded = TRUE;
+
+	if (Source_IsBusy())
+		return CONTROL_TUNE_BUSY;
+	if (lstrlen(szParameters) >= sizeof(szSourceParameters))
+		return CONTROL_TUNE_PARAMETERS;
+
+	// Stop current processing
+	RestartTSReader_Stop(v->hWndMainWindow);
+
+	// Switch source if we need to
+	if (lstrlen(szNewSourceName))
+	{
+		lstrcpy(szOldSourceName, v->szSourceName);
+		fLoaded = ChangeSource(v->hWndMainWindow, szNewSourceName, szOldSourceName, v->ss.nSourceIndex);
+		if (!fLoaded)
+			szNewSourceName[0] = '\0';
+	}
+
+	// Send command-line over
+	ParseCommandLine = v->hSource != NULL ? (td_ParseCommandLine)GetProcAddress(v->hSource, "TSReader_ParseCommandLine") : NULL;
+	lstrcpy(szSourceParameters, szParameters);
+	if (!fLoaded || ParseCommandLine == NULL || ParseCommandLine(&v->ss, szSourceParameters, TRUE) == FALSE)
+	{
+		v->fRunning = FALSE;
+		Source_SetRestarting(FALSE);
+		return CONTROL_TUNE_PARAMETERS;
+	}
+
+	// Now restart
+	v->ss.fQuietMode = TRUE;
+	v->fTuneFromControlServer = TRUE;
+	RestartTSReader_Start(v->hWndMainWindow);
+	return CONTROL_TUNE_OK;
+}
+
+void CS__Tune(char * szParameters)
+{
+	DWORD dwStart = GetTickCount(), dwWaited;
+	int nResult = CONTROL_TUNE_BUSY;
 
 	if (szParameters == NULL)
 	{
@@ -2367,37 +2411,23 @@ void CS__Tune(char * szParameters)
 		return;
 	}
 
-	// Stop current processing
-	if (Source_WaitForTuning(60000) == FALSE)
+	while (nResult == CONTROL_TUNE_BUSY && (dwWaited = GetTickCount() - dwStart) < CONTROL_TUNE_WAIT && Source_WaitForTuning(CONTROL_TUNE_WAIT - dwWaited))
 	{
-		static char szError[] = {"699 Source is still being tuned\r\n"};
-		SendControlResponse(szError, lstrlen(szError));
-		return;
+		nResult = SendMessage(v->hWndMainWindow, WM_CONTROL_TUNE, 0, (LPARAM)szParameters);
+		if (nResult == CONTROL_TUNE_BUSY)
+			Sleep(50);
 	}
-	RestartTSReader_Stop(v->hWndMainWindow);
-
-	// Switch source if we need to
-	if (lstrlen(szNewSourceName))
-	{
-		Source_Free();
-		lstrcpy(v->szSourceName, szNewSourceName);
-		LoadSource(v->hWndMainWindow);
-	}
-
-	// Send command-line over
-	ParseCommandLine = (td_ParseCommandLine)GetProcAddress(v->hSource, "TSReader_ParseCommandLine");
-	lstrcpy(szSourceParameters, szParameters);
-	if (ParseCommandLine(&v->ss, szSourceParameters, TRUE) == FALSE)
+	if (nResult == CONTROL_TUNE_PARAMETERS)
 	{
 		static char szError[] = {"522 Source reported error in parameters\r\n"};
 		SendControlResponse(szError, lstrlen(szError));
-		return;
 	}
-	
-	// Now restart
-	v->ss.fQuietMode = TRUE;
-	v->fTuneFromControlServer = TRUE;
-	RestartTSReader_Start(v->hWndMainWindow);
+	else if (nResult != CONTROL_TUNE_OK)	// 0: the window is gone
+	{
+		static char szError[] = {"699 Source is still being tuned\r\n"};
+		SendControlResponse(szError, lstrlen(szError));
+	}
+	else
 	{
 		static char szOK[] = {"308 Source restarted\r\n"};
 		SendControlResponse(szOK, lstrlen(szOK));
@@ -2720,7 +2750,7 @@ void CS__Audio(char * szParameters)
 
 void CS__DiSEqC(char * szParameters)
 {
-	int nDiSEqCSequenceLength = 0;
+	int nDiSEqCSequenceLength = 0, nResult;
 	BYTE bDiSEqCSequence[16];
 
 	BOOL (*SendDiSEqC) (BYTE * bCommand, int nLength);
@@ -2755,8 +2785,8 @@ void CS__DiSEqC(char * szParameters)
 			szParameters++;
 			continue;
 		}
-		if (*szParameters >= '0' && *szParameters <= '9' ||
-			*szParameters >= 'A' && *szParameters <= 'F')
+		if (nDiSEqCSequenceLength < sizeof(bDiSEqCSequence) && (*szParameters >= '0' && *szParameters <= '9' ||
+			*szParameters >= 'A' && *szParameters <= 'F'))
 		{
 			int nValue;
 			char szTemp[4];
@@ -2783,7 +2813,14 @@ void CS__DiSEqC(char * szParameters)
 		SendControlResponse(szTemp, lstrlen(szTemp));
 		return;
 	}
-	SendDiSEqC(bDiSEqCSequence, nDiSEqCSequenceLength);
+	// The TUNE command answers before the source is tuned
+	nResult = Source_WaitForTuning(CONTROL_TUNE_WAIT) ? Positioner_SendCommand(bDiSEqCSequence, nDiSEqCSequenceLength) : POSITIONER_NOT_RUNNING;
+	if (nResult != POSITIONER_OK)
+	{
+		static char szTemp[] = {"557 Source isn't open\r\n"};
+		SendControlResponse(szTemp, lstrlen(szTemp));
+	}
+	else
 	{
 		static char szOK[] = {"324 DiSEqC sequence sent\r\n"};
 		SendControlResponse(szOK, lstrlen(szOK));

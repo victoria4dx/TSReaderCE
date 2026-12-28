@@ -56,6 +56,7 @@ endif()
 add_library(TSReader_SourceHelper SHARED
     TSReader_SourceHelper/TSReader_SourceHelper.c
     TSReader_SourceHelper/helper_257.c
+    satposition_ce.c
     TSReader_SourceHelper/serial.c
     TSReader_SourceHelper/crc.c
     TSReader_SourceHelper/TSReader_SourceHelper.rc
@@ -246,6 +247,7 @@ set(TSREADER_SOURCES
     charset_257.c
     epg_257.c
     ui_257.c
+    dark_ce.c
     record_257.c
     switches_257.c
     sky_huffman.c
@@ -272,6 +274,17 @@ set(TSREADER_SOURCES
     viewers_257.c
     network_257.c
     signal_ce.c
+    tuner_ce.c
+    fastscan_ce.c
+    psi_ce.c
+    blindscan_ce.c
+    remote_stream_ce.c
+    positioner_ce.c
+    satposition_ce.c
+    record_ce.c
+    remote_ce.c
+    TSReader_Remote/json_ce.c
+    TSReader_Remote/frame_ce.c
     live_video_ce.c
     live_audio_ce.c
     player_ce.c
@@ -338,12 +351,15 @@ target_link_libraries(TSReader PRIVATE
     libvo_prebuilt
     PEGRPCS
     kernel32 user32 gdi32 advapi32 shell32
-    ole32 oleaut32 uuid mfuuid setupapi comctl32
+    ole32 oleaut32 uuid mfuuid setupapi comctl32 uxtheme
     winmm ws2_32 wininet comdlg32 winspool
     odbc32 odbccp32
 )
 
 add_dependencies(TSReader TSReader_VLC CCW)
+
+# TSReaderRemote.exe: the program on the PC that the Android app connects to
+add_subdirectory(TSReader_Remote)
 
 # Copy runtime DLLs (TSReader_SourceHelper.dll is now built directly
 # into $<TARGET_FILE_DIR:TSReader> by its own CMake target above)

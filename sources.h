@@ -117,6 +117,45 @@ typedef struct _tagSourceStruct
 #define STREAM_ISI(n) ((n) & 0xfff)
 #define STREAM_PLS(n) ((n) >> 14)
 
+// Optional functions of a source module for satellites, since TSReader CE 2.9.0. The program asks the drivers of TBS cards
+// by itself, for other tuners the module can tell the same. All are __cdecl and are called while the source is open.
+//
+// The signal, also without a lock. Called every two seconds in a thread of its own, it may take a while
+// BOOL TSReader_GetSignalDetails(PSOURCESIGNAL pSignal);				FALSE: not known at the moment
+//
+// Blind scan. First comes a TSReader_Tune() somewhere in the range, for the power of the LNB and the switch. Then only these
+// functions are called until the scan is done or has been stopped
+// BOOL TSReader_BlindScanStart(int nVoltage, BOOL f22KHz, DWORD dwStart, DWORD dwStop);	0 = 13 V, 1 = 18 V; kHz after the LNB
+// int TSReader_BlindScanGet(PSOURCECARRIER pCarriers, int nMaximum, BOOL * pfDone);		all that has been found so far, returns the number
+// BOOL TSReader_BlindScanStop();
+#define SOURCE_STANDARD_DVBS 1
+#define SOURCE_STANDARD_DVBS2 2
+#define SOURCE_STANDARD_DSS 3
+#define SOURCE_STANDARD_TURBO 4
+#define SOURCE_STANDARD_DVBS2X 5
+#define SOURCE_MOD_QPSK 1
+#define SOURCE_MOD_8PSK 2
+#define SOURCE_MOD_16APSK 3
+#define SOURCE_MOD_32APSK 4
+// Code rates 1 to 14: 1/2, 2/3, 3/4, 3/5, 4/5, 5/6, 5/11, 7/8, 1/4, 1/3, 2/5, 6/7, 8/9, 9/10. 0 is unknown, in all of them
+
+typedef struct _tagSourceSignal
+{
+	BOOL fLocked;
+	int nRF;					// dBm
+	double dSNR;				// dB, 0 if it can't be measured without a lock
+	double dBER;
+	int nQuality, nStrength;	// percent
+	int nStandard, nModulation, nCodeRate;
+} SOURCESIGNAL, *PSOURCESIGNAL;
+
+typedef struct _tagSourceCarrier
+{
+	DWORD dwFrequency;			// kHz after the LNB
+	DWORD dwSymbolRate;			// symbols per second
+	int nStandard, nModulation, nCodeRate;
+} SOURCECARRIER, *PSOURCECARRIER;
+
 // Routines exported from TSReader_SourceHelper.dll
 #ifdef  __cplusplus
 extern "C" {

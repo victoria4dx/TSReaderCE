@@ -27,6 +27,14 @@ void SelectControlServerScript(HWND hWnd);
 void GetControlServerState(char * szState);		// up to 63 characters
 BOOL CALLBACK ControlServerFailedDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
+// ControlServer.c
+#define WM_CONTROL_TUNE (WM_USER + 20)			// to the main window, returns CONTROL_TUNE_... or 0 without the window
+#define CONTROL_TUNE_OK 1
+#define CONTROL_TUNE_PARAMETERS 2
+#define CONTROL_TUNE_BUSY 3
+#define CONTROL_TUNE_WAIT 60000					// ms
+int CS_Restart(char * szParameters);
+
 // archive.c
 void SendArchiveStatus();
 void SendArchiveSpace();

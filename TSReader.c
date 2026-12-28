@@ -34,6 +34,7 @@
 #include "epg_257.h"
 #include "charset_257.h"
 #include "ui_257.h"
+#include "dark_ce.h"
 #include "switches_257.h"
 #ifdef LITE
 #define PAT_PID 0x0000
@@ -129,6 +130,11 @@ BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 #include "record_257.h"
 #include "source_257.h"
 #include "signal_ce.h"
+#include "blindscan_ce.h"
+#include "remote_stream_ce.h"
+#include "positioner_ce.h"
+#include "record_ce.h"
+#include "remote_ce.h"
 #include "stats_257.h"
 
 // Stuff in StreamMonitor.c
@@ -183,6 +189,9 @@ tMDISTREAM * mdi;
 
 #define SOURCE_INFO_COLOR_1 RGB(41, 253, 136)
 #define SOURCE_INFO_COLOR_2 RGB(7,141,44)
+#define SOURCE_INFO_DARK_1 RGB(30, 74, 47)		// the same two in dark mode
+#define SOURCE_INFO_DARK_2 RGB(20, 50, 32)
+#define SOURCE_INFO_DARK_TEXT RGB(205, 240, 216)
 
 extern char szProValue[];
 #ifdef NONOEM
@@ -245,6 +254,7 @@ int FindT2MIStreams(HWND hWndList, int * pnStream);
 // Some strings
 char gszDecimalString[] = {"(decimal)"};
 char gszHexString[] = {"(hex)"};
+static char szNoLock[] = {"No lock - waiting for the signal"};
 
 // Code
 void StartIncomingTSDataThread()
@@ -808,6 +818,8 @@ char * GetTSRVersion(char * szOutput)
 
 	if (VERSION_SUB_EDIT != '\0')
 		wsprintf(szOutput, "%d.%d.%d%c", VERSION_MAJOR, VERSION_MINOR, VERSION_EDIT, VERSION_SUB_EDIT);
+	else if (VERSION_EDIT == 0)
+		wsprintf(szOutput, "%d.%d", VERSION_MAJOR, VERSION_MINOR);
 	else
 		wsprintf(szOutput, "%d.%d.%d", VERSION_MAJOR, VERSION_MINOR, VERSION_EDIT);
 	return szOutput;
@@ -2231,7 +2243,8 @@ void GenerateSplitFilename(char * szInputFileName, char * szOutputFileName, char
 	char szFileName[MAX_PATH];
 	char szExtension[128] = {0};
 	char * szExtensionPtr;
-	char szStringArguments[MAX_ARGUMENTS][128];
+	char szStringArguments[MAX_ARGUMENTS][MAX_PATH];	// one may be the whole path
+	char szResult[1100];			// wsprintf() writes at most 1024
 	char * szArgumentPtrs[MAX_ARGUMENTS];
 	char szEITEventName[256] = {0};
 	char szNull[] = {""};
@@ -2350,6 +2363,9 @@ void GenerateSplitFilename(char * szInputFileName, char * szOutputFileName, char
 					break;
 				default:
 					wsprintf(szOutputFileName, "Invalid argument '%c'", cArgument);
+#ifdef PRO
+					LeaveCriticalSection(&v->csActualRecordFilename);
+#endif PRO
 					return;
 				}
 				nNumberFormat = -1;
@@ -2357,18 +2373,22 @@ void GenerateSplitFilename(char * szInputFileName, char * szOutputFileName, char
 			else
 			{
 				lstrcpy(szOutputFileName, "Invalid format mask");
+#ifdef PRO
+				LeaveCriticalSection(&v->csActualRecordFilename);
+#endif PRO
 				return;
 			}
 		}
 	} while (*szFormatString++ != '\0' && nArgumentIndex < MAX_ARGUMENTS);
 
 	// Now we can generate the filename
-	wsprintf(szOutputFileName, szCFormatString,
+	wsprintf(szResult, szCFormatString,
 		     szArgumentPtrs[0], szArgumentPtrs[1], szArgumentPtrs[2], szArgumentPtrs[3],
 		     szArgumentPtrs[4], szArgumentPtrs[5], szArgumentPtrs[6], szArgumentPtrs[7],
 		     szArgumentPtrs[8], szArgumentPtrs[9], szArgumentPtrs[10], szArgumentPtrs[11],
 		     szArgumentPtrs[12], szArgumentPtrs[13], szArgumentPtrs[14], szArgumentPtrs[15],
 			 szArgumentPtrs[16], szArgumentPtrs[17], szArgumentPtrs[18], szArgumentPtrs[19]);
+	lstrcpyn(szOutputFileName, szResult, MAX_PATH);
 #ifdef PRO
 	LeaveCriticalSection(&v->csActualRecordFilename);
 #endif PRO
@@ -4390,6 +4410,7 @@ void StreamDecoder(HWND hWnd)
 		if (VerifySelectedProgram(hWnd) == FALSE)
 			return;
 
+		v->fRecordPIDMode = FALSE;
 		v->fRecordDialogStreamOnly = TRUE;
 		if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_STRADIS), hWnd, RecordDlgProc) == TRUE)
 		{
@@ -4715,6 +4736,8 @@ void RecordStream(HWND hWnd, BOOL fEntireTS, int nPID)
 				return;
 		}
 
+		Record_Tick();						// the one of the remote control has just been stopped: its name isn't suggested
+		v->fRecordPIDMode = FALSE;			// from the last recording of PIDs, nothing would be written
 		v->fRecordAllTS = fEntireTS;
 		v->fRecordDialogStreamOnly = FALSE;
 		v->nRecordProgram = v->pat.pmt[v->nSelectedProgram].nProgramNumber;
@@ -7183,6 +7206,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 				{
 					Nielsen_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					LiveVideo_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+					RemoteStream_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					DolbyE_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 				}
 #endif PRO
@@ -7712,6 +7736,9 @@ void CleanupMPEGParsingThread(HWND hDlg)
 	int nPMTIndex, nESIndex;
 
 	CursorWait(hDlg);
+#ifdef PRO
+	RemoteStream_NewMux();			// first, it reads the names of the programs
+#endif PRO
 
 #ifdef DEBUG_MESSAGES
 	OutputDebugString("CleanupMPEGParsingThread: EIT\n");
@@ -7789,6 +7816,7 @@ void CleanupMPEGParsingThread(HWND hDlg)
 #ifdef PRO
 	Viewers_NewMux();
 	LiveVideo_NewMux();
+	Remote_NewMux();
 	DolbyE_NewMux();
 #endif PRO
 #endif LITE
@@ -8620,7 +8648,7 @@ void UpdateVideoPix(HWND hDlg)
 
 void CreateBrushes(HDC hDC)
 {
-	v->hBr = CreateSolidBrush(GetSysColor(COLOR_APPWORKSPACE));
+	v->hBr = CreateSolidBrush(Dark_Color(COLOR_APPWORKSPACE));
 	v->hBrRed = CreateSolidBrush(RGB(0xff, 0, 0));
 	v->hBrDarkRed = CreateSolidBrush(RGB(0x80, 0, 0));
 	v->hBrGreen = CreateSolidBrush(RGB(0, 0xff, 0));
@@ -8679,6 +8707,13 @@ dwForegroundColor = RGB(0xff, 0xff, 0xff);
 			dwBackgroundColor = SOURCE_INFO_COLOR_1;
 			hBackgroundBrush = v->hSourceInfoBrush1;
 dwForegroundColor = RGB(0x00, 0x00, 0x00);
+		}
+		if (Dark_IsOn())
+		{
+			dwForegroundColor = SOURCE_INFO_DARK_TEXT;
+			dwBackgroundColor = (nLine & 1) ? SOURCE_INFO_DARK_1 : SOURCE_INFO_DARK_2;
+			SetDCBrushColor(hDC, dwBackgroundColor);
+			hBackgroundBrush = GetStockObject(DC_BRUSH);
 		}
 		SetTextColor(hDC, dwForegroundColor);
 		SetBkColor(hDC, dwBackgroundColor);
@@ -8826,12 +8861,12 @@ void UpdatePIDChart(HWND hDlg)
 		if (v->pc[i].fScrambled == TRUE)
 		{
 			if (IsPIDActive(v->pc[i].nPID) == TRUE)
-				SetTextColor(hDC, v->dwScrambledPIDColor);
+				SetTextColor(hDC, Dark_Text(v->dwScrambledPIDColor));
 			else
-				SetTextColor(hDC, v->dwScrambledInactivePIDColor);
+				SetTextColor(hDC, Dark_Text(v->dwScrambledInactivePIDColor));
 		}
 		else
-			SetTextColor(hDC, 0);
+			SetTextColor(hDC, Dark_IsOn() ? Dark_Color(COLOR_BTNTEXT) : 0);
 
 		for (j = 0; j < MAX_ESLIST_ENTRIES; j++)
 		{
@@ -8839,7 +8874,7 @@ void UpdatePIDChart(HWND hDlg)
 				break;
 			if (v->nHighlightPIDs[j] == v->pc[i].nPID)
 			{
-				SetTextColor(hDC, v->dwHighlightedPIDColor);
+				SetTextColor(hDC, Dark_Text(v->dwHighlightedPIDColor));
 				break;
 			}
 		}
@@ -8932,7 +8967,7 @@ void UpdatePIDChart(HWND hDlg)
 		TextOut(hDC, xTextPos, rect.top, szPID, lstrlen(szPID));
 		if (fResetBkColor == TRUE)
 		{
-			SetBkColor(hDC, GetSysColor(COLOR_APPWORKSPACE));
+			SetBkColor(hDC, Dark_Color(COLOR_APPWORKSPACE));
 		}
 		else
 		{
@@ -8955,7 +8990,7 @@ void UpdatePIDChart(HWND hDlg)
 		rcFillIn.bottom = yEnd - 18;
 		rcFillIn.left = xStart;
 		rcFillIn.right = xStart + xWidth;
-		FillRect(hDC, &rcFillIn, (HBRUSH) (COLOR_3DFACE + 1));
+		FillRect(hDC, &rcFillIn, Dark_Brush(COLOR_3DFACE));
 	}
 
 	SetBkMode(hDC, OPAQUE);
@@ -9539,6 +9574,8 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 				v->nSelectedVideoDisplayProgram = v->nSelectedProgram = nItemIndex;			
 #ifdef PRO
 				LiveVideo_Select(nItemIndex, 0);
+				RemoteStream_Select(nItemIndex, 0);
+				Remote_Selected(nItemIndex, 0);
 #endif PRO
 				UpdateVideoPix(hDlg);				
 				if (v->fMDPluginsLoaded == TRUE)
@@ -9670,6 +9707,8 @@ void HandleTreeClickMPEG2(HWND hDlg, LPNMHDR pnmh)
 						if (hParent != NULL && v->pat.pmt[nPMTIndex].hPMTTreeItem == hParent)
 						{
 							LiveVideo_Select(nPMTIndex, nItemIndex);
+							RemoteStream_Select(nPMTIndex, nItemIndex);
+							Remote_Selected(nPMTIndex, nItemIndex);
 							if (v->fLiveVideo)
 								UpdateVideoPix(hDlg);
 							break;
@@ -10660,7 +10699,9 @@ void WaitForThumbnailThread(HWND hWnd)
 	{
 		MSG msg;
 
-		while (PeekMessage(&msg, hWnd, 0, 0, PM_REMOVE))
+		if (Source_IsBusy())			// a command for another restart, or to close the program, has to wait
+			PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		else while (PeekMessage(&msg, hWnd, 0, 0, PM_REMOVE))
 		{
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
@@ -11725,7 +11766,7 @@ void HandleWMUSER2MPEG2Mode(HWND hDlg, WPARAM wParam, LPARAM lParam)
 			int nIcon;
 			char szTemp[1024], szMask[256];
 			
-			if (v->nNetworkPID == 0x0ffe)
+			if (v->nNetworkPID == 0x0ffe || v->pChannelData[nChannelNumber] == NULL)
 				break;
 
 			if (v->hWndEPGGrid != NULL && v->fEPGDisplayActive && v->fEPGUpdateRealtime)
@@ -12692,8 +12733,12 @@ void RestartTSReader_Stop(HWND hWnd)
 {
 	int i;
 	MSG msg;
+	BOOL fStarted;
 
+	Source_SetRestarting(TRUE);
+	fStarted = !BlindScan_Release();	// a scan only opens the source
 	v->fStopping = TRUE;
+	Positioner_Release(FALSE);
 
 #ifdef PRO
 	if (v->fArchiveRunning)
@@ -12739,6 +12784,7 @@ void RestartTSReader_Stop(HWND hWnd)
 	}
 #ifdef PRO
 	LiveVideo_Close();
+	RemoteStream_Stop();
 	if (v->hWndVideoMosaic != NULL)
 	{
 		DestroyWindow(v->hWndVideoMosaic);
@@ -12752,8 +12798,13 @@ void RestartTSReader_Stop(HWND hWnd)
 #endif PRO
 
 	Source_Suspend(TRUE);
-	Stop();
-	DeInit();
+	if (!Source_IsClosed())
+	{
+		if (fStarted)
+			Stop();
+		DeInit();
+		Source_SetClosed(TRUE);
+	}
 
 	if ( (v->dwSourceCapabilities && CAPABILITIES_SERIAL_CONTROL) && (v->ss.fSerialReceiverControlEnabled == TRUE) )
 		SourceHelper_DeInitSerialControl();
@@ -12858,7 +12909,15 @@ void SaveManualChannels(HWND hDlg)
 #ifndef LITE
 void RestartTSReader_Start(HWND hWnd)
 {
+	if (v->hSource == NULL)				// neither the new nor the old module could be loaded
+	{
+		v->fRunning = FALSE;
+		Source_SetRestarting(FALSE);
+		return;
+	}
 	Init(&v->ss);
+	Source_SetClosed(FALSE);
+	Source_SetTuning(TRUE);
 	Source_Suspend(FALSE);
 	if ( (v->dwSourceCapabilities && CAPABILITIES_SERIAL_CONTROL) && (v->ss.fSerialReceiverControlEnabled == TRUE) )
 	{
@@ -12866,8 +12925,8 @@ void RestartTSReader_Start(HWND hWnd)
 			v->ss.fSerialReceiverControlEnabled = FALSE;
 	}
 
-	Source_SetTuning(TRUE);
 	PostMessage(hWnd, WM_USER + 5, 0, 0);
+	Source_SetRestarting(FALSE);
 }
 #endif LITE
 
@@ -12876,11 +12935,13 @@ void RestartTSReader(HWND hDlg)
 #ifdef LITE
 	MessageBox(hDlg, "The Restart Source function is not supported in this version of TSReader.\nYou must exit and restart TSReader to restart the source.", gszAppName, MB_ICONSTOP);
 #else LITE
-	if (v->fDirtyManualChannels == TRUE)
+	if (v->fDirtyManualChannels == TRUE && !Source_IsBusy())
 	{
 		if (MessageBox(hDlg, "Manual channels have not been saved. Would you like to save them now?", gszAppName, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1) == IDYES)
 			SaveManualChannels(hDlg);
 	}
+	if (Source_IsBusy())				// it's being restarted already, for example by the TUNE command
+		return;
 
 	RestartTSReader_Stop(hDlg);
 	RestartTSReader_Start(hDlg);
@@ -13274,14 +13335,13 @@ int FindT2MIStreams(HWND hWndList, int * pnStream)
 // Starts again with the inner or the outer transport stream while the source keeps running
 void SetT2MIMode(HWND hWnd, int nPID, int nPLP, int nStreamID)
 {
+	MSG msg;
 	int i;
 
 	// Wait until the parser is between two buffers. It may be waiting for this window to handle a message.
 	v->fPauseParsing = TRUE;
 	for (i = 0; i < 400 && !v->fParsingPaused && v->fParseThreadRunning; i++)
 	{
-		MSG msg;
-
 		PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE);
 		Sleep(5);
 	}
@@ -13290,6 +13350,11 @@ void SetT2MIMode(HWND hWnd, int nPID, int nPLP, int nStreamID)
 		v->fPauseParsing = FALSE;
 		MessageBox(hWnd, "The stream parser is busy. Please try again.", gszAppName, MB_ICONSTOP);
 		return;
+	}
+	while (PeekMessage(&msg, hWnd, WM_USER + 2, WM_USER + 2, PM_REMOVE))	// about the tables that are deleted now
+	{
+		TranslateMessage(&msg);
+		DispatchMessage(&msg);
 	}
 	v->fKeepTSBuffers = TRUE;
 	SetupForNewStream(hWnd);
@@ -15750,8 +15815,8 @@ BOOL LoadSource(HWND hWnd)
 	char szSourceNameCopy[MAX_PATH];
 	char szCurrentDir[MAX_PATH];
 
-	// If Ctrl is down or we're using an obsolete source
-	if (GetKeyState(VK_CONTROL) & 0x8000)
+	// If Ctrl is down at the start of the program or we're using an obsolete source
+	if (hWnd == NULL && (GetKeyState(VK_CONTROL) & 0x8000))
 	{
 		v->szSourceName[0] = 0;
 		v->ss.fSerialReceiverControlEnabled = FALSE;
@@ -15809,7 +15874,7 @@ BOOL LoadSource(HWND hWnd)
 			}
 			Source_Loaded();
 			Init = (td_Init)GetProcAddress(v->hSource, "TSReader_Init");
-			DeInit = (td_DeInit)GetProcAddress(v->hSource, "TSReader_DeInit");
+			DeInit = (td_DeInit)Source_GetDeInit();
 			Start = (td_Start)GetProcAddress(v->hSource, "TSReader_Start");
 			Stop = (td_Stop)GetProcAddress(v->hSource, "TSReader_Stop");
 			Tune = (td_Tune)GetProcAddress(v->hSource, "TSReader_Tune");
@@ -15842,6 +15907,19 @@ BOOL LoadSource(HWND hWnd)
 	return FALSE;			// should never get here
 }
 
+// Loads another source module, the old one is closed already. FALSE: that's not possible, and the old one is loaded again
+BOOL ChangeSource(HWND hWnd, char * szNewSource, char * szOldSource, int nOldSourceIndex)
+{
+	Source_Free();
+	lstrcpy(v->szSourceName, szNewSource);
+	if (LoadSource(hWnd))
+		return TRUE;
+	lstrcpy(v->szSourceName, szOldSource);
+	v->ss.nSourceIndex = nOldSourceIndex;	// otherwise it would open another tuner
+	LoadSource(hWnd);
+	return FALSE;
+}
+
 void EnableDisableSourceMenuItems(HWND hWnd)
 {
 	HMENU hMenu = GetMenu(hWnd);
@@ -15855,6 +15933,7 @@ void EnableDisableSourceMenuItems(HWND hWnd)
 		EnableMenuItem(hMenu, ID_FILE_DISEQCPOSITIONER, MF_DISABLED | MF_GRAYED | MF_BYCOMMAND);
 	else
 		EnableMenuItem(hMenu, ID_FILE_DISEQCPOSITIONER, MF_ENABLED | MF_BYCOMMAND);
+	EnableMenuItem(hMenu, ID_FILE_BLINDSCAN, v->dwSourceCapabilities & CAPABILITIES_POWER ? MF_ENABLED | MF_BYCOMMAND : MF_DISABLED | MF_GRAYED | MF_BYCOMMAND);
 
 #ifndef LITE
 	if ((v->dwSourceCapabilities & CAPABILITIES_TIMESTAMP) == 0)
@@ -16222,6 +16301,10 @@ void SetInitialMenuStates(HWND hWnd)
 	if (v->fKeepPastEITData)
 		CheckMenuItem(hMenu, ID_SETTINGS_KEEPPASTEITDATA, MF_CHECKED | MF_BYCOMMAND);			
 #ifndef LITE
+	if (Dark_IsOn())
+		CheckMenuItem(hMenu, ID_VIEW_DARKMODE, MF_CHECKED | MF_BYCOMMAND);
+	if (!Dark_IsPossible())
+		EnableMenuItem(hMenu, ID_VIEW_DARKMODE, MF_GRAYED | MF_BYCOMMAND);
 	if (v->fAllowPCSleep)
 		CheckMenuItem(hMenu, ID_SETTINGS_ALLOWPCSLEEP, MF_CHECKED | MF_BYCOMMAND);
 	if (!MemorialSplash_IsHidden())
@@ -19257,8 +19340,14 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				}
 			}
 #endif LITE
-			// Update counter for remote control
-			if (v->nTreeUpdateCounter2 != -1)
+			if (v->fNoLock)
+			{
+				v->fNoLock = !v->fDataReceviedInParseIncomingDataThread;
+				UpdateMainStatusText(v->fNoLock ? szNoLock : "Reading PAT");
+			}
+
+			// Update counter for remote control. The tables aren't complete because nothing arrives
+			if (v->nTreeUpdateCounter2 != -1 && !v->fNoLock)
 			{
 				v->nTreeUpdateCounter2++;
 				if (v->nTreeUpdateCounter2 == v->nAutoExportDelay)
@@ -19266,7 +19355,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			}
 
 			// Update counter for auto export
-			if (v->nTreeUpdateCounter != -1)
+			if (v->nTreeUpdateCounter != -1 && !v->fNoLock)
 			{
 				v->nTreeUpdateCounter++;
 				if (v->fAutoXMLExport == TRUE)
@@ -19522,6 +19611,11 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 					SaveManualChannels(hDlg);
 			}
 #endif LITE
+			Source_SetRestarting(TRUE);	// for good
+			Positioner_Release(TRUE);
+			BlindScan_Close();			// the tuning from before is saved, not the one of the scan
+			if (Record_StartedHere())
+				Record_Stop();			// the settings of the user for recordings are saved, not the ones of the remote control
 			SaveSettings();
 
 			// Stop recording/streaming
@@ -19544,11 +19638,9 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			Signal_StopAlarm();
 			OutputDebugString("+Stop\n");
 			Source_Suspend(TRUE);
-			if (v->fRunning)
-			{
+			if (v->fRunning && !Source_IsClosed())
 				Stop();
-				v->fRunning = FALSE;
-			}
+			v->fRunning = FALSE;
 			while (v->fParseThreadRunning == TRUE)
 			{
 				while (PeekMessage(&msg, hDlg, 0, 0, PM_REMOVE))
@@ -19584,7 +19676,8 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			else
 				CleanupIPParsingThread(hDlg);
 
-			DeInit();
+			if (!Source_IsClosed())
+				DeInit();
 
 			for (i = 0; i < 5; i++)
 			{
@@ -20288,6 +20381,22 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	case ID_SETTINGS_ALLOWPCSLEEP:
 		ToggleMenuOption(hWnd, ID_SETTINGS_ALLOWPCSLEEP, &v->fAllowPCSleep);
 		break;
+	case ID_VIEW_DARKMODE:
+		if (!Dark_Set(!Dark_IsOn()))
+			MessageBox(hWnd, "Unable to save this setting in the registry", gszAppName, MB_ICONSTOP);
+		{
+			int nChartIndex;
+			void Charting__UpdateQuickStyle(int nChartIndex);
+
+			for (nChartIndex = 0; nChartIndex < MAX_CHARTS; nChartIndex++)
+				if (v->m_hPE[nChartIndex] != NULL)
+				{
+					Charting__UpdateQuickStyle(nChartIndex);
+					InvalidateRect(v->m_hPE[nChartIndex], NULL, FALSE);
+				}
+		}
+		CheckMenuItem(GetMenu(hWnd), ID_VIEW_DARKMODE, MF_BYCOMMAND | (Dark_IsOn() ? MF_CHECKED : MF_UNCHECKED));
+		break;
 	case ID_SETTINGS_SHOWMEMORIAL:
 		{
 			// Not a setting of the profile: the splash comes before one is loaded
@@ -20519,20 +20628,32 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		break;
 	case ID_FILE_SELECTSOURCE:
 		{
-			char szCurrentSource[MAX_PATH];
+			char szCurrentSource[MAX_PATH], szNewSource[MAX_PATH];
+			int nCurrentSourceIndex = v->ss.nSourceIndex;
+			HMODULE hCurrentSource = v->hSource;
 
+			if (Source_IsBusy())
+				break;
 			lstrcpy(szCurrentSource, v->szSourceName);
 			if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_SOURCE), hWnd, SourceDlgProc) == TRUE)
 			{
+				if (v->hSource != hCurrentSource && v->hSource != NULL)		// changed by a TUNE command while the dialog was open
+					GetModuleFileName(v->hSource, szCurrentSource, sizeof(szCurrentSource));
 				if (lstrcmp(szCurrentSource, v->szSourceName) != 0)
 				{
 #ifndef LITE
+					if (Source_IsBusy())		// a TUNE command came in while the dialog was open
+					{
+						GetModuleFileName(v->hSource, v->szSourceName, sizeof(v->szSourceName));
+						v->ss.nSourceIndex = nCurrentSourceIndex;
+						break;
+					}
 					RestartTSReader_Stop(hWnd);
 
 					// Switch source if we need to
-					Source_Free();
 					SourceHelper_ResetFirstTimeFlag();
-					LoadSource(hWnd);						
+					lstrcpy(szNewSource, v->szSourceName);
+					ChangeSource(hWnd, szNewSource, szCurrentSource, nCurrentSourceIndex);
 					EnableDisableSourceMenuItems(hWnd);
 					RestartTSReader_Start(hWnd);
 #else LITE
@@ -20789,7 +20910,8 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #else LITE
 		if (   v->nMaxSourcePIDs != 8192
 			&& v->fIgnoreRecordAllPIDLimitationWarning == FALSE
-			&& v->nAutoRecord == AUTO_RECORD_NONE)
+			&& v->nAutoRecord == AUTO_RECORD_NONE
+			&& !v->fRecording)
 		{
 			if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_PID_WARNING), hWnd, PIDWarningDlgProc) == FALSE)
 				break;
@@ -20816,6 +20938,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			}
 			else
 			{
+				Record_Tick();
 				v->fRecordPIDMode = TRUE;
 				if (DialogBoxParam(v->hInstance, MAKEINTRESOURCE(IDD_RECORD_PID_SELECT), hWnd, IPDVBPIDSelectDlgProc, TRUE) == TRUE)
 				{
@@ -21284,6 +21407,13 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #ifdef LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #else LITE
+		if (BlindScan_IsActive())		// it uses the source in a thread of its own
+		{
+			BlindScan_Stop();
+			break;
+		}
+		if (Source_IsClosed() || Source_IsBusy())
+			break;
 		Signal_StopAlarm();
 		Source_ForgetSignal();
 		Stop();
@@ -21293,8 +21423,21 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #ifdef LITE
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #else LITE
-		SourceHelper_DiSEqCPositionerDialog(hWnd);
+		if (BlindScan_IsActive())		// its commands would go to the switch and the dish in the middle of the scan
+			MessageBox(hWnd, "A blind scan is running. Stop it before you use the positioner.", gszAppName, MB_ICONINFORMATION);
+		else
+			SourceHelper_DiSEqCPositionerDialog(hWnd);
 #endif LITE
+		break;
+	case ID_FILE_BLINDSCAN:
+		BlindScan_Show(hWnd);
+		break;
+	case ID_FILE_REMOTECONTROL:
+#ifdef PRO
+		Remote_ShowHost(hWnd);
+#else
+		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
+#endif
 		break;
 	case ID_SETTINGS_SERIALRECEVIERCONTROL:
 #ifndef LITE
@@ -21455,6 +21598,8 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		ProcessMain_WM_COMMAND(hWnd, wParam, lParam);
 		break;
 	case WM_CLOSE:
+		if (Source_CloseLater(hWnd))
+			return 0;
 #ifdef PRO
 		{
 			int nConnectionCount = 0;
@@ -21479,7 +21624,7 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 			if (IsWindow(v->hDlgStreamMonitor))
 				SendMessage(v->hDlgStreamMonitor, WM_CLOSE, 0, 0);
 			nConnectionCount = GetEITConnectionCount();
-			if (nConnectionCount)
+			if (nConnectionCount && !v->fCloseQuietly)
 			{
 				char szTemp[128];
 				wsprintf(szTemp, "There are %d EIT Server connection(s) - are you want to quit?", nConnectionCount);
@@ -21578,13 +21723,21 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		{
 			BOOL fAborted = FALSE;
 			BOOL fLocked = FALSE;
+			BOOL fStarted = FALSE;
 			BOOL fOKToChangeQuietMode = FALSE;
+
+			v->fNoLock = FALSE;
 
 			do
 			{
 				int nTuneLoop;
 				BOOL fTuneDialogRequired = TRUE;
 
+				if (v->fSkipTuneDialog)
+				{
+					fTuneDialogRequired = FALSE;
+					v->fSkipTuneDialog = FALSE;
+				}
 				if (v->fAutoRestartNoTuneDialog == TRUE && v->fAutoRestartNoDialogInProgress == TRUE)
 				{
 					fTuneDialogRequired = FALSE;
@@ -21622,6 +21775,7 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 
 				for (nTuneLoop = 0; nTuneLoop < v->nTunerLoops; nTuneLoop++)
 				{
+					int nResult;
 					char szTemp[128];
 
 					if (fOKToChangeQuietMode == TRUE)
@@ -21631,7 +21785,9 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						else
 							v->ss.fQuietMode = TRUE;
 					}
-					fLocked = TuneSource(hWnd);
+					nResult = TuneSource(hWnd);
+					fLocked = nResult == TUNE_LOCKED;
+					v->fNoLock = nResult == TUNE_NOT_LOCKED;
 					wsprintf(szTemp, "TSReader: TuneLoop = %d fLocked = %d v->ss.fQuietMode = %d\n",
 						nTuneLoop, fLocked, v->ss.fQuietMode);
 					OutputDebugString(szTemp);
@@ -21639,7 +21795,7 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						return FALSE;			// closed while the source showed a message: it isn't open any more
 					if (fLocked)
 						break;
-					if (!fLocked && v->fQuietFromCommandLine)
+					if (!fLocked && v->fQuietFromCommandLine && !v->fTuneFromControlServer)
 					{
 						fAborted = TRUE;
 						nTSReaderReturnValue = 1;
@@ -21647,19 +21803,40 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						break;
 					}
 				}
+				if (fAborted)
+					break;
+				if (!fLocked && v->fNoLock)
+				{
+					// Too weak or nothing there. The source runs anyway, so that the level can be seen, for example while
+					// a dish is being aligned. If the module can't start it, its tuner isn't ready and it's an error
+					fLocked = fStarted = Start();
+					v->fRunning = fStarted;		// whoever closes the source before the end of all this has to stop it first
+					if (!fStarted)
+					{
+						v->fNoLock = FALSE;
+						if (!v->ss.fQuietMode)
+							MessageBox(hWnd, "The source module couldn't start the tuner.", gszAppName, MB_ICONEXCLAMATION);
+					}
+				}
 				if (!fLocked && v->fTuneFromControlServer)
 				{
 					v->fTuneFromControlServer = FALSE;
+					v->ss.fQuietMode = v->fQuietFromCommandLine || v->fAutoXMLExport;
+					v->fRunning = FALSE;
+					v->ss.fReadThreadTerminated = TRUE;	// nothing was started, the next Stop() mustn't wait for it
+					CursorNormal();
 					Source_SetTuning(FALSE);
 					return FALSE;
 				}
 			} while (!fLocked);
+			if (v->fTuneFromControlServer)
+				v->ss.fQuietMode = v->fQuietFromCommandLine || v->fAutoXMLExport;	// messages again
 			v->fTuneFromControlServer = FALSE;
 			OutputDebugString("TSReader: Past tune section - ready to run\n");
 			CursorNormal();
 			if (fAborted == FALSE)
 			{
-				UpdateMainStatusText("Reading PAT");
+				UpdateMainStatusText(v->fNoLock ? szNoLock : "Reading PAT");
 #ifndef LITE
 				if (lstrlen(v->szAutoLoadManualChannelFilename))
 				{
@@ -21669,11 +21846,14 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 				}
 #endif LITE
 				LoadPlugins(hWnd);
+				if (!IsWindow(hWnd))
+					return FALSE;				// closed while a plugin showed a message
 				StartIncomingTSDataThread();
 #ifndef LITE
 				ReadPersistantEPG();
 #endif LITE
-				Start();
+				if (!fStarted)				// only once, some modules start a thread each time
+					Start();
 				v->fRunning = TRUE;
 				SetTimer(v->hDlgSIParser, 1, 1000, NULL);
 				SetTimer(v->hDlgSIParser, 2, 100, NULL);
@@ -21847,6 +22027,16 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 	case WM_RECORDING_ERROR:
 		RecordingError(hWnd);
 		break;
+	case WM_BLINDSCAN:
+		BlindScan_Done(wParam);
+		break;
+	case WM_CONTROL_TUNE:
+		return CS_Restart((char *)lParam);
+#ifdef PRO
+	case WM_REMOTE:
+		Remote_Request(lParam);
+		break;
+#endif PRO
 	case WM_SAVE_GRAPH_PNG:
 		return Charts_SavePNG((PGRAPHPNG)lParam);
 #endif LITE
@@ -23503,6 +23693,13 @@ static LONG LogException(EXCEPTION_POINTERS * pep)
 void DoNormalTSReaderWindow(char * szCmdLinePtr)
 {
 	BOOL fBombed = FALSE;
+#ifdef PRO
+	BOOL fUnattended = Remote_IsUnattended(NULL);
+
+	Remote_Start();						// before the source: it may ask something
+#else
+	const BOOL fUnattended = FALSE;
+#endif
 
 	if (LoadSource(NULL) == TRUE)
 	{
@@ -23511,20 +23708,20 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 		if (ParseSourceModuleCommandLine(&v->ss, szCmdLinePtr, FALSE) == TRUE)
 #endif LITE
 		{
-			if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_LICENSE), NULL, LicenseDlgProc) == TRUE)
+			if (fUnattended || DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_LICENSE), NULL, LicenseDlgProc) == TRUE)
 			{
 				LoadOtherModules();
 				LoadOutputModules();
 #ifndef LITE
 				if (v->fControlServerEnabled)
 				{
-					if (StartControlServer() == FALSE && !v->fDontShowControlServerWarning)
+					if (StartControlServer() == FALSE && !v->fDontShowControlServerWarning && !fUnattended)
 						DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_CONTROL_SERVER_FAILED), NULL, ControlServerFailedDlgProc);
 				}
 #ifdef PRO
 				if (v->fEITServerEnabled)
 				{
-					if (StartEITServer() == FALSE)
+					if (StartEITServer() == FALSE && !fUnattended)
 						MessageBox(NULL, "The EIT server failed to start", gszAppName, MB_ICONSTOP);
 				}
 #endif PRO
@@ -23537,6 +23734,16 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 
 						ToggleAlwaysOnTop();
 						SetProcessPriority();
+						if (fUnattended)
+						{
+							// The dish stays where it is, and the transponder is the last one. Other modules get theirs from the
+							// command line, or ask for it: the app shows that a window is waiting
+							v->nDiSEqCPosition = -1;
+							v->ss.fQuietMode = v->fTuneFromControlServer = TRUE;
+							if ((v->dwSourceCapabilities & CAPABILITIES_POWER) && v->szSourceParametersPtr[strspn(v->szSourceParametersPtr, " ")] == '\0')
+								Retune_First();
+							SendMessage(v->hWndMainWindow, WM_ACTIVATE, WA_ACTIVE, 0);	// starts the source, also behind other windows
+						}
 #ifndef _DEBUG
  #define CATCH_ERRORS
 #endif _DEBUG
@@ -23562,7 +23769,8 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 										}
 									}
 								}
-								DispatchMessage(&msg);
+								if (!BlindScan_DialogMessage(&msg))
+									DispatchMessage(&msg);
 								// A plugin with a message loop of its own (PowerVuEmu.dll) takes the WM_QUIT when
 								// the window is closed from there. Nothing would end this loop then.
 								if (!IsWindow(v->hWndMainWindow))
@@ -23588,6 +23796,9 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 		}
 		Source_Free();
 	}
+#ifdef PRO
+	Remote_Stop();
+#endif PRO
 	if (fBombed)
 	{
 		OutputDebugString("TSReader: Main GetMessage() loop crashed\n");
@@ -23726,8 +23937,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 	char szVersion[32];
 
 	InstallCrashLogger();
+#ifndef LITE
+	Dark_Start();
+#endif LITE
 
 	// In memory of Rod Hewitt KG6TTD (G6TTD) - waits for the Continue button. Can be turned off in the Settings menu
+#ifdef PRO
+	if (Remote_IsUnattended(szCmdLinePtr))
+		;								// started from the app, nobody could press the button
+	else
+#endif PRO
 	if (!MemorialSplash_IsHidden())
 	{
 		wsprintf(szTemp, "%s %s", gszAppName, GetTSRVersion(szVersion));

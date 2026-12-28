@@ -11,8 +11,8 @@
 #include <_ISource.h>
 
 #define VERSION_MAJOR 2
-#define VERSION_MINOR 8
-#define VERSION_EDIT 59
+#define VERSION_MINOR 9
+#define VERSION_EDIT 0
 #define VERSION_SUB_EDIT '\0'
 //#define BETA
 #ifdef BETA
@@ -1705,6 +1705,10 @@ typedef struct tag_Variables
 	int nTSBitCounterRate;
 	BOOL fTSBitCounterAverages;
 	int nPIDGraphicWindowX, nPIDGraphicWindowY, nPIDGraphicWindowW, nPIDGraphicWindowH;
+	int nBlindScanFrom, nBlindScanTo, nBlindScanPolarity;	// MHz, see blindscan_ce.h
+	int nBlindScanWindowX, nBlindScanWindowY, nBlindScanWindowW, nBlindScanWindowH;
+	BOOL fSkipTuneDialog;				// the next tuning is complete, it doesn't need a dialog
+	BOOL fCloseQuietly;					// the program ends without asking anything
 	char szSaveGraphPNGFolder[MAX_PATH];
 	char szLogCCTEIFolder[MAX_PATH];
 	char szTSBitCounterFolder[MAX_PATH];
@@ -1769,6 +1773,7 @@ typedef struct tag_Variables
 	BOOL fProfilesMaximized;
 	BOOL fProfileLabelEditActive;
 	BOOL fTuneFromControlServer;
+	BOOL fNoLock;							// the source runs without a lock, nothing has been received yet
 	BOOL fMosaicMaximizedFlag, fMosaicMinimizedFlag;
 	BOOL fSchedulerNoDateTime;
 	BOOL fIncludeCAData;

@@ -1228,6 +1228,22 @@
 #define ID_SETTINGS_LIVEVIDEO           50562
 #define ID_SETTINGS_LIVEVIDEOSOUND      50563
 #define ID_SETTINGS_LIVEVIDEOALL        50564
+#define ID_FILE_BLINDSCAN               50570
+#define ID_FILE_REMOTECONTROL           50571
+#define ID_VIEW_DARKMODE                50572
+#define IDD_BLIND_SCAN                  1216
+#define IDC_SCAN_FROM                   1470
+#define IDC_SCAN_TO                     1471
+#define IDC_SCAN_POLARITY               1472
+#define IDC_SCAN_START                  1473
+#define IDC_SCAN_STOP                   1474
+#define IDC_SCAN_PROGRESS               1475
+#define IDC_SCAN_STATUS                 1476
+#define IDC_SCAN_LIST                   1477
+#define IDC_SCAN_DETAILS                1478
+#define IDC_SCAN_TUNE                   1479
+#define IDC_SCAN_EXPORT                 1480
+#define IDC_SCAN_SETUP                  1481
 #define ID_FORWARD_DLL_BASE             50250
 #define ID_PLUGINS                      65530
 

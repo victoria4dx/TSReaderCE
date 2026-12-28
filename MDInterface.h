@@ -9,6 +9,9 @@ void MD__ChannelChange(int nProgramNumber,
 					   char * szChannelName);
 void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength);
 void MD__Shutdown();
+int MD__SetKey(int nProgramNumber, char * szChannelName, char * szKey, BOOL fForce, BOOL fCurrent);	// -1: there's no plugin for it, otherwise see On_Set_Key() in CCW.c
+BOOL MD__CanSetKey();
+BOOL MD__HasKey(char * szChannelName);
 void MD__IPDataToFilters(int nPID, BYTE * pData, PMPEIPPACKET pmpeippacket);
 void MD__SourceRestart();
 void MD__PIDClick(int nPID);			// -1 for all the ones that are highlighted

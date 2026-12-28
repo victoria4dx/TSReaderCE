@@ -6,3 +6,5 @@ EXPORTS
     On_Filter_Receive
     On_Menu_Select
     On_Send_Dll_ID_Name
+    On_Set_Key
+    On_Has_Key

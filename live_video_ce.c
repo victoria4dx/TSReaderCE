@@ -39,26 +39,9 @@ void GetThumbnailLabel(int nPMTIndex, char * szLabel);
 #define CLEAR_PACKETS 100				// one after the other make it clear: scrambled video has a clear packet now and then
 #define MAX_PLAYER_ERRORS 3				// starts that fail before it's left alone until the next selection
 #define MAX_STARTS 2					// players that are started in one check, so that the window doesn't wait for all of them
-#define MAX_ES_DESCRIPTORS 200
 #define PROBE_WAIT 2000					// ms to find out what the sound is before the video starts anyway
 #define PROBE_INTERVAL 1000				// ms between two looks, as a feed can change between Dolby E and PCM
 #define WM_SCROLLTOTHUMBNAIL (WM_APP + 1)
-
-typedef struct tagLIVESTREAM
-{
-	int nPID;							// 0: none
-	int nStreamType;					// as the player needs it
-	int nDescriptorsLength;
-	BYTE bDescriptors[MAX_ES_DESCRIPTORS];
-} LIVESTREAM;
-
-typedef struct tagLIVESOUND
-{
-	int nStreams;						// 0: no sound. More than one: pairs that are put together
-	LIVESTREAM stream[MAX_LIVE_PAIRS];
-	BOOL f302M;
-	char szFilter[128];					// of the player, which channels to take
-} LIVESOUND;
 
 // What the user wants to hear of a program
 typedef struct tagSOUNDCHOICE
@@ -120,18 +103,6 @@ typedef struct tagWANTED
 	BOOL fWait;							// what the sound is isn't known yet
 	BOOL fDone;
 } WANTED;
-
-typedef struct tagSOUNDPROBE
-{
-	int nPID;							// 0: free
-	BOOL fCollect, fInPES;
-	int nLength;
-	BYTE bPES[16384];
-	int nWithoutFrame;
-	int nKind, nChannels, nConfiguration;	// LIVEAUDIO_UNKNOWN: not known yet
-	DWORD dwCreated, dwLast;
-	BOOL fWanted;
-} SOUNDPROBE;
 
 // What is selected
 static int nSelectedPMTIndex = -1;
@@ -365,22 +336,29 @@ static int AddStream(BYTE * pSection, const LIVESTREAM * pStream)
 }
 
 // A PAT and a PMT with only what the player gets. It finds the streams at once then
-static int MakeTables(LIVEPLAYER * p, BYTE * pOutput)
+int LiveVideo_MakeTables(BYTE * pOutput, int nPMTPID, const LIVESTREAM * pVideo, const LIVESTREAM * pSound, int * pnPATContinuity, int * pnPMTContinuity)
 {
-	BYTE bPAT[16] = {0x00, 0, 0, 0x00, 0x01, 0xc1, 0, 0, 0x00, 0x01, 0xe0 | (BYTE)(p->nPMTPID >> 8), (BYTE)p->nPMTPID};
+	BYTE bPAT[16] = {0x00, 0, 0, 0x00, 0x01, 0xc1, 0, 0, 0x00, 0x01, 0xe0 | (BYTE)(nPMTPID >> 8), (BYTE)nPMTPID};
 	BYTE bPMT[1024] = {0x02, 0, 0, 0x00, 0x01, 0xc1, 0, 0, 0, 0, 0xf0, 0};
+	int nPCRPID = pVideo != NULL ? pVideo->nPID : pSound->nPID;
 	int nLength = 12;
 	int nCount;
 
-	bPMT[8] = 0xe0 | (BYTE)(p->video.nPID >> 8);
-	bPMT[9] = (BYTE)p->video.nPID;
-	nLength += AddStream(bPMT + nLength, &p->video);
-	if (p->sound.nStreams > 1)
-		nLength += AddStream(bPMT + nLength, &p->mixed);
-	else if (p->sound.nStreams)
-		nLength += AddStream(bPMT + nLength, &p->sound.stream[0]);
-	nCount = MakePackets(pOutput, 0, bPAT, 12, &p->nPATContinuity);
-	return nCount + MakePackets(pOutput + nCount * 188, p->nPMTPID, bPMT, nLength, &p->nPMTContinuity);
+	bPMT[8] = 0xe0 | (BYTE)(nPCRPID >> 8);
+	bPMT[9] = (BYTE)nPCRPID;
+	if (pVideo != NULL)
+		nLength += AddStream(bPMT + nLength, pVideo);
+	if (pSound != NULL)
+		nLength += AddStream(bPMT + nLength, pSound);
+	nCount = MakePackets(pOutput, 0, bPAT, 12, pnPATContinuity);
+	return nCount + MakePackets(pOutput + nCount * 188, nPMTPID, bPMT, nLength, pnPMTContinuity);
+}
+
+static int MakeTables(LIVEPLAYER * p, BYTE * pOutput)
+{
+	const LIVESTREAM * pSound = p->sound.nStreams > 1 ? &p->mixed : p->sound.nStreams ? &p->sound.stream[0] : NULL;
+
+	return LiveVideo_MakeTables(pOutput, p->nPMTPID, &p->video, pSound, &p->nPATContinuity, &p->nPMTContinuity);
 }
 
 static BOOL WriteOut(LIVEPLAYER * p)
@@ -741,7 +719,8 @@ static void CopyStream(LIVESTREAM * pStream, int nPMTIndex, int nESIndex)
 // Whether this mpv can decode Dolby E, or at least keeps quiet about it. Older ones would play it as loud noise
 static BOOL KnowsDolbyE()
 {
-	static int nKnows = -1;
+	static volatile int nKnows = -1;
+	BOOL fFound = FALSE;
 	char szPath[MAX_PATH];
 	HANDLE hFile, hMapping;
 
@@ -749,10 +728,12 @@ static BOOL KnowsDolbyE()
 		return nKnows;
 	if (!Player_Find(szPath, sizeof(szPath)))
 		return FALSE;
-	nKnows = 0;
 	hFile = CreateFile(szPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
 	if (hFile == INVALID_HANDLE_VALUE)
+	{
+		nKnows = 0;
 		return FALSE;
+	}
 	hMapping = CreateFileMapping(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
 	if (hMapping != NULL)
 	{
@@ -764,7 +745,7 @@ static BOOL KnowsDolbyE()
 		{
 			if (memcmp(p, "non_pcm_mode", 12) == 0)
 			{
-				nKnows = 1;
+				fFound = TRUE;
 				break;
 			}
 			p++;
@@ -774,6 +755,7 @@ static BOOL KnowsDolbyE()
 		CloseHandle(hMapping);
 	}
 	CloseHandle(hFile);
+	nKnows = fFound;					// not before, another thread may ask at the same time
 	return nKnows;
 }
 
@@ -875,11 +857,34 @@ static const char * GetChannelLayout(int nChannels)
 	return nChannels == 1 ? "mono" : nChannels == 2 ? "stereo" : nChannels == 4 ? "4.0" : nChannels == 6 ? "5.1" : "7.1";
 }
 
+// SMPTE 302M: what the player has to do with it. nKind and nConfiguration: what the probe has found, nProgram: of Dolby E
+void LiveVideo_SetSound302M(LIVESOUND * pSound, int nKind, int nConfiguration, int nProgram)
+{
+	int nFirst, nCount, i;
+
+	pSound->f302M = KnowsDolbyE();
+	if (nKind != LIVEAUDIO_DOLBY_E)
+		return;
+	if (!pSound->f302M)
+	{
+		memset(pSound, 0, sizeof(LIVESOUND));
+		return;
+	}
+	if (nProgram >= LiveAudio_DolbyEPrograms(nConfiguration))
+		nProgram = 0;
+	if (LiveAudio_DolbyEPrograms(nConfiguration) > 1 && LiveAudio_DolbyEProgram(nConfiguration, nProgram, &nFirst, &nCount))
+	{
+		wsprintf(pSound->szFilter, "pan=%s", GetChannelLayout(nCount));
+		for (i = 0; i < nCount; i++)
+			wsprintf(pSound->szFilter + lstrlen(pSound->szFilter), "|c%d=c%d", i, nFirst + i);
+	}
+}
+
 // The sound of the selected program. FALSE if it isn't known yet what it is
 static BOOL GetSound(int nPMTIndex, LIVESOUND * pSound)
 {
 	SOUNDCHOICE * pChoice = &choice[nPMTIndex];
-	int nES, nKind, nConfiguration, nProgram, nFirst, nCount, i;
+	int nES, nKind, nConfiguration, i;
 
 	memset(pSound, 0, sizeof(LIVESOUND));
 	if (pChoice->nPairs > 1)
@@ -915,21 +920,7 @@ static BOOL GetSound(int nPMTIndex, LIVESOUND * pSound)
 		return TRUE;
 	if (!GetProbe(pSound->stream[0].nPID, &nKind, &nConfiguration))
 		return FALSE;
-	pSound->f302M = KnowsDolbyE();
-	if (nKind != LIVEAUDIO_DOLBY_E)
-		return TRUE;
-	if (!pSound->f302M)
-	{
-		memset(pSound, 0, sizeof(LIVESOUND));
-		return TRUE;
-	}
-	nProgram = pChoice->nProgram < LiveAudio_DolbyEPrograms(nConfiguration) ? pChoice->nProgram : 0;
-	if (LiveAudio_DolbyEPrograms(nConfiguration) > 1 && LiveAudio_DolbyEProgram(nConfiguration, nProgram, &nFirst, &nCount))
-	{
-		wsprintf(pSound->szFilter, "pan=%s", GetChannelLayout(nCount));
-		for (i = 0; i < nCount; i++)
-			wsprintf(pSound->szFilter + lstrlen(pSound->szFilter), "|c%d=c%d", i, nFirst + i);
-	}
+	LiveVideo_SetSound302M(pSound, nKind, nConfiguration, pChoice->nProgram);
 	return TRUE;
 }
 
@@ -1818,5 +1809,41 @@ int LiveVideo_Menu(HWND hWnd, int nPMTIndex, int x, int y, HMENU hMore)
 	ForgetErrors();
 	Check();
 	return 0;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// For remote_stream_ce.c, which has threads of its own
+
+BOOL LiveVideo_IsVideoType(int nStreamType)
+{
+	return IsVideoType(nStreamType);
+}
+
+BOOL LiveVideo_IsAudio(int nPMTIndex, int nESIndex)
+{
+	return IsAudio(nPMTIndex, nESIndex);
+}
+
+BOOL LiveVideo_Is302M(int nPMTIndex, int nESIndex)
+{
+	return Is302M(&v->pat.pmt[nPMTIndex].es[nESIndex]);
+}
+
+void LiveVideo_CopyStream(LIVESTREAM * pStream, int nPMTIndex, int nESIndex)
+{
+	CopyStream(pStream, nPMTIndex, nESIndex);
+}
+
+void LiveVideo_GetLanguage(char * szLanguage, int nPMTIndex, int nESIndex)
+{
+	char szText[8];
+
+	GetLanguage(szText, nPMTIndex, nESIndex);
+	lstrcpy(szLanguage, szText[0] == ' ' ? szText + 1 : szText);
+}
+
+void LiveVideo_ProbePacket(SOUNDPROBE * pProbe, const BYTE * pPacket)
+{
+	ProbePacket(pProbe, pPacket);
 }
 #endif PRO

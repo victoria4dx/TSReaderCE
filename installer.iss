@@ -2,13 +2,13 @@
 ; AppId keeps the name of the earlier versions, so that this one replaces them
 AppId=TSReaderPro
 AppName=TSReader CE
-AppVersion=2.8.59
+AppVersion=2.9
 AppPublisher=TSReaderCE
 AppPublisherURL=https://github.com/victoria4dx/TSReaderCE
 DefaultDirName={commonpf32}\TSReaderPro
 DefaultGroupName=TSReaderPro
 OutputDir={#SourcePath}\installer_output
-OutputBaseFilename=TSReaderCE_2.8.59_Setup
+OutputBaseFilename=TSReaderCE_2.9_Setup
 Compression=lzma2
 SolidCompression=yes
 SetupIconFile={#SourcePath}\dvb.ico
@@ -24,11 +24,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "remotefirewall"; Description: "Let the Android app reach TSReader Remote through the Windows firewall (private networks)"; GroupDescription: "Remote control:"; Flags: unchecked
 
 [Files]
 ; Main executable
 Source: "{#SourcePath}\build\Release\TSReaderPro.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}\TSReaderPro.exe.manifest"; DestDir: "{app}"; DestName: "TSReaderPro.exe.manifest"; Flags: ignoreversion
+; For the Android app
+Source: "{#SourcePath}\build\Release\TSReaderRemote.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Core DLLs
 Source: "{#SourcePath}\build\Release\libfaad2.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -121,8 +124,14 @@ Source: "{#SourcePath}\Satellites\*.ini"; DestDir: "{app}\Satellites"; Flags: ig
 [Icons]
 Name: "{group}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
 Name: "{group}\TSReader CE (profiles)"; Filename: "{app}\TSReaderPro.exe"; Parameters: "-L"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"
+Name: "{group}\TSReader Remote"; Filename: "{app}\TSReaderRemote.exe"; WorkingDir: "{app}"; Comment: "Lets the Android app control TSReader"
 Name: "{group}\Uninstall TSReader CE"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TSReader CE"; Filename: "{app}\TSReaderPro.exe"; IconFilename: "{app}\dvb.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TSReader Remote"""; Flags: runhidden; Tasks: remotefirewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TSReader Remote"" dir=in action=allow protocol=TCP profile=private,domain program=""{app}\TSReaderRemote.exe"""; Flags: runhidden; Tasks: remotefirewall
 Filename: "{app}\TSReaderPro.exe"; Description: "Launch TSReader CE"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TSReader Remote"""; Flags: runhidden; RunOnceId: "RemoteFirewall"

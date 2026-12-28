@@ -1,6 +1,6 @@
 # TSReader CE - MPEG Transport Stream Analyzer
 
-**Version 2.8.59** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+**Version 2.9** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
 
 > **Just want to use TSReader?** Download `TSReaderCE_..._Setup.exe` from the
 > [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest) and run it.
@@ -64,6 +64,7 @@ After a successful build, the following files will be in `build\Release\`:
 | File | Description |
 |------|-------------|
 | `TSReaderPro.exe` | Main application (~1.3 MB) |
+| `TSReaderRemote.exe` | TSReader Remote, lets the Android app control TSReader |
 | `TSReader_SourceHelper.dll` | Helper library — **built from `TSReader_SourceHelper/` source** alongside the exe |
 | `libfaad2.dll` | AAC audio decoder (pre-built, auto-copied) |
 | `PEGRPCS.DLL` | Charting library (pre-built, auto-copied) |
@@ -94,13 +95,70 @@ TSReader loads these from its working directory:
 
 > **Important:** Without the `Sources\` folder, TSReader cannot open any transport streams. At minimum, `TSReader_File.dll` must be present for file-based input.
 
+## Remote Control
+
+*TSReader Remote* (`TSReaderRemote.exe`, in the folder of TSReader) lets an Android phone, foldable or tablet control the
+TSReader programs of this PC. The app shows the signal, the programs with their PIDs and the guide, and plays the selected
+program live. It starts and changes profiles, tunes, runs a blind scan, records on the PC and moves the dish. Android 8.0 or
+later. Several TSReader programs can run at the same time, the app changes between them.
+
+**On the PC**
+
+1. In TSReader choose *File > Remote Control...*, or start *TSReader Remote* from the Start menu.
+2. Check *Allow remote control with the TSReader app*. Until then nothing can connect. If the Windows firewall asks, allow it for
+   private networks.
+3. *Pair a device...* shows a QR code and a code to type in. Both are good for one device and for five minutes.
+4. *Start with Windows*, if you want to reach the PC without starting it there. It then waits beside the clock. It runs as the
+   user who is logged on, so somebody has to be logged on; the screen may be locked.
+
+**On the phone**
+
+1. Install the app (`app-release.apk`, [android/README.md](android/README.md) tells how to build it). Android asks whether it may
+   install apps from this source.
+2. Scan the QR code, or type in the address and the code that the PC shows.
+3. Choose a profile. If TSReader isn't running with it yet, it's started on the PC.
+
+**From outside of your home**
+
+The app talks to the PC directly, there's no server between them. For the way through your router:
+
+1. Forward the TCP port 14390 of the router to the same port of this PC. *TSReader Remote* shows the address of the PC, and the port can be
+   changed there.
+2. Enter the public address of your connection at *Address on the Internet*, best a name of a dynamic DNS service, as most
+   connections get a new address now and then. The paired devices learn it when they connect the next time at home.
+3. The installer opens the firewall only for private networks. If this PC is in a public one, change the rule *TSReader Remote* in Windows.
+
+At home the app uses the address in your network by itself. With carrier-grade NAT (the router has no public address) forwarding
+isn't possible; a VPN to your home works then.
+
+**What protects it**
+
+- Everything is encrypted with TLS, the live picture too. The app knows the certificate of your PC from the pairing and accepts no other one.
+- Only paired devices get in. *Remove* takes a device out at once. After wrong attempts an address has to wait, longer each time.
+- **A device may move the dish only when you check it in the list of the devices.** A held button moves the motor only as long as the
+  phone confirms it; without the phone it stops after 1.5 seconds. Goto and USALS go all the way, as with the buttons on the PC.
+- A phone can't delete or overwrite files. When you choose a folder for a recording it sees the names of the folders on the drives of the PC, but no files.
+  Without a choice recordings go to the folder of the last recording of the profile, or to *Videos* if there is none.
+- A key (CCW, BISS) that is entered on the phone goes to the PC, which stores it. The phone doesn't keep it.
+
+**Good to know**
+
+- Commands that would end a recording are asked for first.
+- The picture is made for the phone by the player mpv (see *Live video*): H.264 with 1080p to 360p, or only the sound. One picture needs about
+  as much of the processor as the same program does as live video on the PC, up to two devices can watch each TSReader.
+- *Original* sends the picture as it is received, with the whole bit rate: for your home network. It isn't converted, only what the phone can't play is. Dolby E is
+  always decoded by the PC, a 5.1 mix is kept. Interlaced video isn't deinterlaced then.
+- Scrambled programs have no picture until their key is entered (*Enter key*, needs the CCW plugin on the PC).
+- When a window waits for an answer on the PC the app shows its title, but the answer has to be given on the PC. A TSReader
+  that was started by the app doesn't ask questions while it starts and tunes.
+
 ## Building the Installer
 
 ```cmd
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\TSReaderCE_2.8.59_Setup.exe` (~45 MB)
+Output: `installer_output\TSReaderCE_2.9_Setup.exe` (~45 MB)
 
 The installer includes the player mpv for live video and thumbnails. It isn't in this
 repository: put `mpv.exe` in the folder `mpv` first, see [mpv/README.txt](mpv/README.txt)
@@ -119,6 +177,58 @@ tune-dialog changes in place. The CCW plugin saves the keys you type in `BISS.in
 The installer creates them empty and leaves them alone in an update; no keys are included.
 
 ## Recent Changes
+
+Version 2.9:
+
+- **Tuning a signal that is too weak to lock**: there's no "Failed to lock signal" any more with the
+  source modules for TBS cards. The program runs, shows the level in the general information, for example
+  `Signal: Unlocked Quality 0% Signal 63%` and `RF:-52dBm SNR:n/a (no lock)`, and goes on by itself when the lock
+  comes. Some drivers tell the SNR without a lock too, others only the level.
+  Those of the TBS 6903 and 6908 say nothing, so there both come from the receiver chip: the level always, the SNR as
+  soon as there is a carrier, for example `RF:-35dBm SNR:3.7dB (no lock)`. The other source modules close
+  their tuner when it doesn't lock, so with them the message stays.
+- **Blind scan**: *File > Blind Scan...* searches a range of frequencies for transponders, tunes to each one
+  and lists frequency, polarity, symbol rate, type, SNR, margin, level, bit rate and services, with the names and types of all
+  PIDs below. A double click or *Tune* tunes to a transponder. *Export* saves the list as a table (CSV) or as a satellite list
+  for the tuning dialog. It works with the modules for the TBS 6903, 6904SE and 6908. A scan never moves the dish.
+  With the TBS 6903 and 6908 TSReader measures the spectrum and finds the transponders with the receiver chip itself, which is
+  much faster than the scan of the driver: on a TBS 6908 200 MHz of C band with 5 transponders took 5 s, and 500 MHz with 16
+  transponders, some of them weak or disturbed by transmitters on the ground, 15 to 25 s. The TBS 6903 has the same receiver chip and works
+  the same way, but so far it could only be tried with one transponder that was too weak for a lock. Then it reads
+  the names and PIDs of each one, 1 to 10 s per transponder. With the 6904SE, or if this doesn't work, the driver does the search.
+  It tries each transponder only once and misses one now and then, so TSReader lets it search a second time after the first
+  results have been checked. 500 MHz with 9 transponders took 3.5 minutes. Transponders that don't lock stay in the list
+  with their SNR.
+- **Remote control with an Android app** for phones, foldables and tablets: *File > Remote Control...* opens *TSReader Remote*
+  (`TSReaderRemote.exe`) on the PC, the app is in `android/`. Choose a profile, see signal and programs, watch the selected program live, record, tune, run a blind scan
+  and move the dish. See *Remote Control* below.
+- **Positioner: a satellite can be assigned to a stored position.** *File > DiSEqC Positioner* has a list with the satellites. Choose one, enter the number under which the motor
+  has stored it and press *Assign*. From then on choosing `58.0W Intelsat 21  [70]` and *Go To* is enough. Each tuner has its own numbers; *Assign* moves nothing and
+  *Store* still saves the current position in the motor. With the field empty, *Assign* removes the number.
+- **Dark mode**: *View > Dark Mode*, in the main window and in the profile browser. It is one setting for all profiles, off at first,
+  and changes the open windows at once. It covers the dialogs of the source modules and the charts too, except charts with their own colors.
+  It needs Windows 10 version 1903 or later. The file dialogs of Windows look as Windows wants them.
+- **TBS 6528, DVB-S/S2**: new source module `TSReader_BDASource_TBS6528DVBS.dll`, before there were only the ones for cable and terrestrial. It was made
+  from the module of the TBS 6928 and hasn't been tried with a TBS 6528 yet, so please report whether it tunes and switches DiSEqC inputs.
+- **The TBS 6904SE could crash the PC**: its Windows driver (1.0.0.4 and 1.1.0.4) divides by zero when it is asked for the SNR at the wrong
+  moment, for example soon after tuning, and Windows stops with a blue screen. Version 2.8.59 asks it every two seconds, so
+  don't use that version with this card. TSReader doesn't ask this driver any more. It calculates the numbers from the
+  percentages, so they are estimates now: `RF:~-32dBm SNR:~12dB`, whole decibels, the level in steps of up to 5 dB, and no BER.
+  The driver doesn't tell the type of the signal either, it is found by the bit rate a few seconds after the lock.
+  The source modules for TBS cards only show level and SNR in dB when the driver was checked for this error: TBS 6903 and 6908.
+  For other TBS cards they show quality and signal in percent.
+  StreamReader asks the driver in the same way. With a TBS 6904SE the program therefore can't show lock, level, SNR and type
+  through StreamReader (`TBS 6904SE: no signal data through StreamReader`), and the alarm for a lost lock doesn't work there: use
+  the source module for the TBS 6904SE instead. When this driver is installed, the same happens if StreamReader doesn't tell the
+  name of its device, or if `4T2` is on in `StreamReader.ini`. Nothing changes for other cards through StreamReader.
+- **Tuning doesn't stop the window for 5 s any more**: the source modules for TBS cards ask for the signal every 5 s and the program had to
+  wait for the end of this pause whenever the source was closed, so at every tuning and at the end of the program.
+- **Only one restart of the source at a time**: the TUNE command of the Control Server no longer gets in the way of a restart or a
+  blind scan that was just started in the window, and closing the program waits until a restart is finished. Both could crash it.
+  After parameters that the source doesn't understand the next command works again. DISEQC waits until the source is tuned, and
+  answers `557 Source isn't open` when there's nothing it could be sent to.
+- **USALS in the positioner window turned the dish to the wrong side** (2.8.53h did, 2.8.57 didn't): a satellite in the
+  east was sent as one in the west and the other way round. The commands are the same as in 2.8.57 now.
 
 Version 2.8.59:
 
@@ -289,6 +399,10 @@ TSReader/
 │                           #   implementations; 49-63 are __cdecl
 │                           #   stubs covering 2008-2018 additions Rod's
 │                           #   source predates.
+├── TSReader_Remote/        # TSReaderRemote.exe: owns the network port, encryption
+│                           #   and paired devices. PROTOCOL.md describes what
+│                           #   it, the app and TSReader say to each other
+├── android/                # The Android app
 ├── Sources/                # Source plugin DLLs (pre-built)
 ├── Sources_Archive/        # Additional source plugins from Rod's
 │                           #   posthumous archive (merged into

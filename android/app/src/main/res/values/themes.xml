@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_background">#F3F7F7</color>
+    <color name="launcher_background">#0E3A40</color>
+
+    <!-- Only what is seen before the first picture of the app; everything else is in ui/theme/Theme.kt -->
+    <style name="Theme.Remote" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

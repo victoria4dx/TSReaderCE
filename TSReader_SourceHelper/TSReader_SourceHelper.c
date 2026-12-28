@@ -15,6 +15,7 @@
 #include "dvbtbandplans.h"
 #include "isdbbandplans.h"
 #include "helper_257.h"
+#include "satposition_ce.h"
 
 PVARIABLES v;
 PSOURCESTRUCT ss;
@@ -3402,25 +3403,22 @@ double calcSatHourangle( double Azimuth, double Elevation, double Declination, d
 	return returnvalue;
 }
 
-void CalculateUSALSString(HWND hDlg, BYTE * msg)
+// Degrees: latitude positive in the north, both longitudes counted to the east (0 to 360). msg gets 5 bytes. *pdElevation is
+// below 0 when the satellite can't be seen from there. *pdAngle: of the motor, positive to the east
+//
+// 2.8.53h counted them to the west, so the motor turned to the wrong side. 2.8.57 changes the sign of the latitude for that,
+// the commands are the same as the ones from here
+void __cdecl SourceHelper_CalculateUSALS(double SiteLat, double SiteLon, double SatLon, BYTE * msg, double * pdElevation, double * pdAngle, char * szDebug)
 {
 	int RotorCmd;
 	static int gotoXTable[10] = { 0x00, 0x02, 0x03, 0x05, 0x06, 0x08, 0x0A, 0x0B, 0x0D, 0x0E };
-	double SatLon = (double)v->nLastOrbital / 1000.0;///10.00,
-	double SiteLat = v->nLocationLatitude / 1000.0;
-	double SiteLon = v->nLocationLongitude / 1000.0;
 	double azimuth;
 	double elevation;
 	double declination;
 	double satHourAngle;
 
-	if (v->fLocationSouth)
-		SiteLat = -SiteLat;
-	if (!v->fLocationWest)
-		SiteLon = 360 - SiteLon;
-	if (!v->fLastOrbitalWest)
-		SatLon = 360 - SatLon;
-		
+	if (fabs(SiteLat) < 0.001)
+		SiteLat = 0.001;				// there's no azimuth right on the equator, the command would be nonsense
 	azimuth = calcAzimuth(SatLon, SiteLat, SiteLon, 0);
 	elevation = calcElevation(SatLon, SiteLat, SiteLon, 0);
 	declination = calcDeclination( SiteLat, azimuth, elevation );
@@ -3464,14 +3462,34 @@ void CalculateUSALSString(HWND hDlg, BYTE * msg)
 	msg[3]=((RotorCmd & 0xFF00) / 0x100);
 	msg[4]=RotorCmd & 0xFF;
 
+	if (pdElevation != NULL)
+		*pdElevation = elevation;
+	if (pdAngle != NULL)
+		*pdAngle = ((RotorCmd & 0xf000) == 0xe000 ? 1 : -1) * ((RotorCmd & 0xff0) / 16 + round((RotorCmd & 0x0f) / 1.6) / 10.0);
+	if (szDebug != NULL)
 	{
-		char szTemp[256];
-		sprintf(szTemp, "lat=%.3f lon=%.3f sat=%.3f az=%.3f el=%.3f dec=%.3f angle=%.3f CMD=%02x%02x%02x%02x%02x",
+		sprintf(szDebug, "lat=%.3f lon=%.3f sat=%.3f az=%.3f el=%.3f dec=%.3f angle=%.3f CMD=%02x%02x%02x%02x%02x",
 				SiteLat, SiteLon, SatLon, azimuth, elevation, declination, satHourAngle,
 				msg[0], msg[1], msg[2], msg[3], msg[4]);
-		SetDlgItemText(hDlg, IDC_POSITIONER_DEBUG, szTemp);
 	}
 
+}
+
+void CalculateUSALSString(HWND hDlg, BYTE * msg)
+{
+	double SatLon = (double)v->nLastOrbital / 1000.0;///10.00,
+	double SiteLat = v->nLocationLatitude / 1000.0;
+	double SiteLon = v->nLocationLongitude / 1000.0;
+	char szTemp[256];
+
+	if (v->fLocationSouth)
+		SiteLat = -SiteLat;
+	if (v->fLocationWest)
+		SiteLon = 360 - SiteLon;
+	if (v->fLastOrbitalWest)
+		SatLon = 360 - SatLon;
+	SourceHelper_CalculateUSALS(SiteLat, SiteLon, SatLon, msg, NULL, NULL, szTemp);
+	SetDlgItemText(hDlg, IDC_POSITIONER_DEBUG, szTemp);
 }
 
 void GotoUSALSPosition(HWND hDlg)
@@ -3565,6 +3583,121 @@ void GetUSALSParameters(HWND hDlg)
 	v->fLastOrbitalWest = IsDlgButtonChecked(hDlg, IDC_POSITIONER_SAT_WEST);
 }
 
+/////////////////////////////////////////////////////////////////////////////
+// The satellites with their positions in the motor
+
+static SATPOSITION * pPositions;
+static int nPositions;
+
+// The one that is chosen in the list, NULL: none
+static SATPOSITION * GetChosenSatellite(HWND hDlg)
+{
+	int nItem = SendDlgItemMessage(hDlg, IDC_POSITIONER_SATELLITE, CB_GETCURSEL, 0, 0);
+	int nIndex = nItem < 1 ? -1 : (int)SendDlgItemMessage(hDlg, IDC_POSITIONER_SATELLITE, CB_GETITEMDATA, nItem, 0);
+
+	return nIndex < 0 || nIndex >= nPositions ? NULL : &pPositions[nIndex];
+}
+
+// Its position goes to the field that "Go To" uses
+static void ShowSatellitePosition(HWND hDlg)
+{
+	SATPOSITION * p = GetChosenSatellite(hDlg);
+
+	if (p == NULL)
+		return;
+	if (p->nPosition == -1)
+	{
+		SetDlgItemText(hDlg, IDC_SAT_POSITION, "");
+		SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, "Enter its position and press Assign");
+	}
+	else
+	{
+		SetDlgItemInt(hDlg, IDC_SAT_POSITION, p->nPosition, FALSE);
+		SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, "");
+	}
+}
+
+// nOrbital, szName: which one is chosen, -1: none
+static void FillSatellites(HWND hDlg, int nOrbital, char * szName)
+{
+	HWND hWndList = GetDlgItem(hDlg, IDC_POSITIONER_SATELLITE);
+	int i, nItem, nWidth = 0, nChosen = 0;
+	HDC hDC = GetDC(hWndList);
+	HFONT hOldFont = SelectObject(hDC, (HFONT)SendMessage(hWndList, WM_GETFONT, 0, 0));
+
+	free(pPositions);
+	pPositions = SatPosition_List(&nPositions);
+	SendMessage(hWndList, CB_RESETCONTENT, 0, 0);
+	SendMessage(hWndList, CB_ADDSTRING, 0, (LPARAM)"(choose a satellite)");
+	for (i = 0; i < nPositions; i++)
+	{
+		char szText[128];
+		SIZE size;
+
+		SatPosition_Format(szText, pPositions[i].nOrbital);
+		if (pPositions[i].szName[0] != '\0')
+			sprintf(szText + strlen(szText), " %s", pPositions[i].szName);
+		if (pPositions[i].nPosition != -1)
+			sprintf(szText + strlen(szText), "  [%d]", pPositions[i].nPosition);
+		nItem = SendMessage(hWndList, CB_ADDSTRING, 0, (LPARAM)szText);
+		SendMessage(hWndList, CB_SETITEMDATA, nItem, i);
+		if (pPositions[i].nOrbital == nOrbital && (nChosen == 0 || strcmp(pPositions[i].szName, szName) == 0))
+			nChosen = nItem;
+		if (GetTextExtentPoint32(hDC, szText, strlen(szText), &size) && size.cx > nWidth)
+			nWidth = size.cx;
+	}
+	SelectObject(hDC, hOldFont);
+	ReleaseDC(hWndList, hDC);
+	SendMessage(hWndList, CB_SETDROPPEDWIDTH, nWidth + GetSystemMetrics(SM_CXVSCROLL) + 12, 0);
+	SendMessage(hWndList, CB_SETCURSEL, nChosen, 0);
+}
+
+static void AssignPosition(HWND hDlg)
+{
+	SATPOSITION * p = GetChosenSatellite(hDlg), chosen;
+	char szPosition[16], szText[256], szOrbital[16];
+	BOOL fValid;
+	int nPosition;
+
+	if (p == NULL)
+	{
+		MessageBox(hDlg, "Choose the satellite in the list first.", gszAppName, MB_ICONINFORMATION);
+		return;
+	}
+	chosen = *p;
+	SatPosition_Format(szOrbital, chosen.nOrbital);
+	GetDlgItemText(hDlg, IDC_SAT_POSITION, szPosition, sizeof(szPosition));
+	nPosition = GetDlgItemInt(hDlg, IDC_SAT_POSITION, &fValid, FALSE);
+	if (szPosition[0] == '\0')
+	{
+		if (chosen.nPosition == -1)
+		{
+			MessageBox(hDlg, "Enter the position that the motor has stored for this satellite.", gszAppName, MB_ICONINFORMATION);
+			return;
+		}
+		sprintf(szText, "Remove position %d from %s %s?\n\nThe motor keeps the position itself.", chosen.nPosition, szOrbital, chosen.szName);
+		if (MessageBox(hDlg, szText, gszAppName, MB_ICONQUESTION | MB_YESNO) != IDYES)
+			return;
+		nPosition = -1;
+	}
+	else if (!fValid || nPosition > MAX_MOTOR_POSITION)
+	{
+		MessageBox(hDlg, "Invalid satellite position", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	if (!SatPosition_Set(chosen.nOrbital, nPosition))
+	{
+		MessageBox(hDlg, "The position couldn't be saved.", gszAppName, MB_ICONSTOP);
+		return;
+	}
+	FillSatellites(hDlg, chosen.nOrbital, chosen.szName);
+	if (nPosition == -1)
+		sprintf(szText, "%s has no position now", szOrbital);
+	else
+		sprintf(szText, "%s is position %d now", szOrbital, nPosition);
+	SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, szText);
+}
+
 BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	static BOOL fMoving;
@@ -3590,8 +3723,7 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				if (v->fDiSEqCPostionIsUSALS)
 				{
 					v->nLastOrbital = v->nDiSEqCPosition & (~0x40000000);
-					if (v->nDiSEqCPosition & 0x40000000)
-						v->fLastOrbitalWest = TRUE;
+					v->fLastOrbitalWest = (v->nDiSEqCPosition & 0x40000000) != 0;
 					PostMessage(hDlg, WM_COMMAND, IDC_POSITIONER_GOTO_USALS, 0);
 				}
 				else
@@ -3618,6 +3750,16 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				CheckDlgButton(hDlg, IDC_POSITIONER_SAT_EAST, BST_CHECKED);
 			SetDlgItemText(hDlg, IDC_POSITIONER_DEBUG, "");
 			SetDlgItemText(hDlg, IDC_POSITIONER_DISEQC_STRING, "");
+			// The satellite that was chosen for tuning. This only fills in the number, nothing moves
+			if (v->nDiSEqCPosition == -1 && v->nSatellites > 0 && v->nCurrentSelectedSatellite >= 0 && v->nCurrentSelectedSatellite < v->nSatellites)
+			{
+				PSATELLITE pSatellite = &v->sats[v->nCurrentSelectedSatellite];
+
+				FillSatellites(hDlg, pSatellite->fWest ? 3600 - pSatellite->nOrbitalPosition : pSatellite->nOrbitalPosition, pSatellite->szName);
+				ShowSatellitePosition(hDlg);
+			}
+			else
+				FillSatellites(hDlg, -1, "");
 			SetFocus(GetDlgItem(hDlg, IDCANCEL));
 		}
 		break;
@@ -3630,6 +3772,9 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		KillTimer(hDlg, 1);
 		v->nDiSEqCPosition = -1;
 		GetUSALSParameters(hDlg);
+		free(pPositions);
+		pPositions = NULL;
+		nPositions = 0;
 		break;
 	case WM_TIMER:
 		if (v->nDiSEqCPosition != -1)		// only set when we come from the command-line
@@ -3715,8 +3860,21 @@ BOOL CALLBACK PositionerDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				SetDlgItemText(hDlg, IDC_MOVE_WEST, "Stop");
 			}
 			break;
+		case IDC_POSITIONER_SATELLITE:
+			if (HIWORD(wParam) == CBN_SELCHANGE)
+				ShowSatellitePosition(hDlg);
+			break;
+		case IDC_POSITIONER_ASSIGN:
+			AssignPosition(hDlg);
+			break;
 		case IDC_GOTO_POSITION:
 		case IDC_STORE_POSITION:
+			if (GetWindowTextLength(GetDlgItem(hDlg, IDC_SAT_POSITION)) == 0)	// 0 would be the reference position
+			{
+				MessageBox(hDlg, GetChosenSatellite(hDlg) != NULL ? "No position is assigned to this satellite yet. Enter its number, then press Assign to keep it for this satellite."
+					: "Choose a satellite or enter a position.", gszAppName, MB_ICONINFORMATION);
+				break;
+			}
 			if (fMoving == TRUE)
 			{
 				StopMoving(hDlg);

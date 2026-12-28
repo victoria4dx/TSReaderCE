@@ -915,14 +915,15 @@ void GetLanguageFromDescriptor(char * szLanguage, int nPMTIndex, int nESIndex)
 	BYTE * descriptor_pointer = v->pat.pmt[nPMTIndex].es[nESIndex].pDescriptors;
 	if (descriptor_pointer != NULL)
 	{
-		do
+		while (descriptors_length >= 2)
 		{
-			int i;
 			BYTE descriptor_tag = *descriptor_pointer++;
 			BYTE descriptor_length = *descriptor_pointer++; 
-			descriptors_length =- 2;
+			descriptors_length -= 2;
 
-			if (descriptor_tag == 10)
+			if (descriptor_length > descriptors_length)
+				return;
+			if (descriptor_tag == 10 && descriptor_length >= 3)
 			{
 				szLanguage[0] = descriptor_pointer[0];
 				szLanguage[1] = descriptor_pointer[1];
@@ -930,12 +931,9 @@ void GetLanguageFromDescriptor(char * szLanguage, int nPMTIndex, int nESIndex)
 				szLanguage[3] = 0;
 				return;
 			}
-			for (i = 0; i < descriptor_length; i++)
-			{
-				descriptor_pointer++;
-				descriptors_length--;
-			}
-		} while (descriptors_length > 0);
+			descriptor_pointer += descriptor_length;
+			descriptors_length -= descriptor_length;
+		}
 	}
 }
 
@@ -2181,6 +2179,7 @@ void GetSourceInfoLine(int nLine, char * szOutput)
 			char szSignalString[64] = {"n/a"};
 			if (GetSignalString != NULL)
 				GetSignalString(szSignalString);
+			Signal_FormatLock(szSignalString);
 			wsprintf(szOutput, "Signal: %s", szSignalString);
 		}
 		break;
