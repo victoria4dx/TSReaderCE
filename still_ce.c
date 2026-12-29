@@ -62,6 +62,11 @@ typedef struct _tagStillDecode
 	BYTE * pImage;
 	int nImage, nImageSize;
 	int nWidth, nHeight;
+
+	// Without the parser, nES is -1
+	BOOL fNoIntra;
+	int nMaxWidth, nMaxHeight;
+	volatile BOOL * pfAbandon;
 } STILLDECODE;
 
 static HANDLE hPlayers;						// semaphore
@@ -82,6 +87,8 @@ BOOL Still_Busy(int nES)
 // Not for a picture anymore: TSReader stops or the parser has moved on to another PID
 static BOOL IsAbandoned(STILLDECODE * s)
 {
+	if (s->nES == -1)
+		return *s->pfAbandon;
 	return !v->fRunning || v->nESParsePID[s->nES] != s->nPID || v->hMPEGDecoderReadPipe[s->nES] != s->hPipe;
 }
 
@@ -194,7 +201,8 @@ static void AddVideo(STILLDECODE * s, const BYTE * pData, int nLength)
 				if (s->fAnyPicture || IsIntra(s->nFormat, p + 3))
 				{
 					s->fStarted = TRUE;
-					fBusy[s->nES] = TRUE;
+					if (s->nES != -1)
+						fBusy[s->nES] = TRUE;
 				}
 				else
 					s->nHeaderAt = -1;
@@ -226,7 +234,7 @@ static BOOL EmptyPipe(STILLDECODE * s)
 	BOOL fAny = FALSE;
 	int nTurns;
 
-	for (nTurns = 0; nTurns < 64; nTurns++)
+	for (nTurns = 0; nTurns < 64 && s->hPipe != NULL; nTurns++)
 	{
 		DWORD dwAvailable = 0, dwRead = 0;
 		BYTE * p = bBuffer;
@@ -297,6 +305,9 @@ static BOOL StartPlayer(STILLDECODE * s, BOOL fNoIntra, BOOL fHDR)
 		_snwprintf(szFilter + lstrlenW(szFilter), 255 - lstrlenW(szFilter),
 			L"lavfi=[%szscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,zscale=t=bt709],",
 			(v->fSaveThumbnails && v->fSavedThumbnailsFullSize) ? L"" : L"scale=min(iw\\,1920):-2,");
+	if (s->nMaxWidth > 0)					// what a small picture needs, with square pixels
+		_snwprintf(szFilter + lstrlenW(szFilter), 255 - lstrlenW(szFilter), L"lavfi=[scale=trunc(min(%d\\,%d*dar)/2)*2:trunc(min(%d\\,%d/dar)/2)*2],",
+			s->nMaxWidth, s->nMaxHeight, s->nMaxHeight, s->nMaxWidth);
 	_snwprintf(szCommand, 1023,
 		L"\"%S\" --no-config --no-terminal --load-scripts=no --ytdl=no --no-audio --sid=no --hwdec=no --vd-lavc-threads=%d%s"
 		L" --demuxer=lavf --demuxer-lavf-format=%s --demuxer-lavf-probesize=32 --demuxer-lavf-probe-info=no"
@@ -481,6 +492,60 @@ BYTE * Still_Decode(int nES, int nPID, HANDLE hPipe, int nFormat, BOOL fHDR, BOO
 	}
 #endif LIVEVIDEO_TRACE
 	return s.pImage;
+}
+
+STILLDECODE * Still_Open(int nFormat)
+{
+	STILLDECODE * s = LocalAlloc(LPTR, sizeof(STILLDECODE));
+
+	if (s != NULL)
+	{
+		s->nES = s->nHeaderAt = -1;
+		s->nFormat = nFormat;
+	}
+	return s;
+}
+
+void Still_AddVideo(STILLDECODE * s, const BYTE * pData, int nLength)
+{
+	AddVideo(s, pData, nLength);
+}
+
+void Still_TakeAny(STILLDECODE * s)
+{
+	if (!s->fStarted)
+		s->fAnyPicture = s->fNoIntra = TRUE;
+}
+
+BOOL Still_HasEnough(STILLDECODE * s)
+{
+	return s->fFull || (s->fStarted && s->nPictures > (s->fNoIntra ? STILL_PICTURES_NO_I : STILL_PICTURES));
+}
+
+BYTE * Still_DecodeSmall(STILLDECODE * s, int nMaxWidth, int nMaxHeight, volatile BOOL * pfAbandon, int * pnWidth, int * pnHeight)
+{
+	BYTE * pImage;
+
+	s->nMaxWidth = nMaxWidth;
+	s->nMaxHeight = nMaxHeight;
+	s->pfAbandon = pfAbandon;
+	// The second attempt shows a picture with errors too
+	if (!s->fStarted || !(RunPlayer(s, s->fNoIntra, FALSE) || (!s->fNoIntra && RunPlayer(s, TRUE, FALSE))))
+		return NULL;
+	*pnWidth = s->nWidth;
+	*pnHeight = s->nHeight;
+	pImage = s->pImage;
+	s->pImage = NULL;
+	return pImage;
+}
+
+void Still_Free(STILLDECODE * s)
+{
+	if (s == NULL)
+		return;
+	LocalFree(s->pImage);
+	LocalFree(s->pData);
+	LocalFree(s);
 }
 
 void Still_ResetFPU()

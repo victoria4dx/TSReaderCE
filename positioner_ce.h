@@ -29,6 +29,12 @@ int Positioner_Stop(void * pOwner, BOOL fOnlyOwn);	// who was holding has to let
 										// and while the source is being tuned, then it's sent as soon as that's possible.
 										// fOnlyOwn: not what somebody else is holding
 void Positioner_StopAgain();				// for the blind scan, before it gives the tuner away
+// For "Blindscan the Arc" while the tuner belongs to its scan, only by its thread. The others are refused until it has ended
+BOOL Positioner_ScanGoto(int nPosition);
+BOOL Positioner_ScanStep(int nDirection);	// one step
+BOOL Positioner_ScanStop();
+LONG Positioner_GetMoves();					// another number as soon as anybody else could have moved the dish
+void Positioner_WindowOpened();				// its commands don't come through here
 int Positioner_Store(int nPosition, void * pOwner);
 int Positioner_SetLimit(int nLimit, void * pOwner);		// DIRECTION_ or LIMITS_OFF
 void Positioner_OwnerGone(void * pOwner);	// stops what it was holding

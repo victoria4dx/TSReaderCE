@@ -278,6 +278,9 @@ set(TSREADER_SOURCES
     fastscan_ce.c
     psi_ce.c
     blindscan_ce.c
+    arcscan_ce.c
+    arcwindow_ce.c
+    arcpicture_ce.c
     remote_stream_ce.c
     positioner_ce.c
     satposition_ce.c

@@ -12,6 +12,7 @@
 #include "record_ce.h"
 #include "positioner_ce.h"
 #include "blindscan_ce.h"
+#include "arcscan_ce.h"
 
 extern PVARIABLES v;
 extern BOOL (* ParseSourceModuleCommandLine)(PSOURCESTRUCT ss, char * szCommandLine, BOOL fQuiet);
@@ -49,6 +50,12 @@ static volatile BOOL fAbort;
 static BOOL fHolding;					// the source belongs to the scan
 static int nTuneAfter = -1;				// item to tune when the thread has ended
 static struct { SOURCESTRUCT ss; int nPolarity; BOOL fLocked; } before;	// only the tuning is used
+static BOOL fArc;						// ArcScan_Run() does the work
+static BOOL fSignalOnly;				// no services, only what is needed to find the strongest one
+static BOOL fTuneItemAfter;				// itemAfter, if nTuneAfter isn't set
+static SCANITEM itemAfter;
+static int nMotorFrequency;				// MHz, tuned by BlindScan_TuneForMotor() with segmentMotor and nothing else since. 0: no
+static SEGMENT segmentMotor;
 
 static void InitState()
 {
@@ -232,6 +239,12 @@ BOOL Retune_Again()
 	return TRUE;
 }
 
+static void TuneThis(SCANITEM item)
+{
+	Signal_SetKnownType((item.nFrequency + 500) / 1000, item.nPolarity, (item.dwSymbolRate + 500) / 1000, item.nStandard, item.nModulation, item.nCodeRate);
+	Retune((item.nFrequency + 500) / 1000, item.nPolarity, (item.dwSymbolRate + 500) / 1000, item.nSwitchInput, item.nLNBFrequency, item.n22KHz, item.nVoltage, item.nStandard);
+}
+
 static void TuneItem(int nItem)
 {
 	SCANITEM item;
@@ -239,8 +252,7 @@ static void TuneItem(int nItem)
 	BlindScan_Lock();
 	item = state.pItems[nItem];
 	BlindScan_Unlock();
-	Signal_SetKnownType((item.nFrequency + 500) / 1000, item.nPolarity, (item.dwSymbolRate + 500) / 1000, item.nStandard, item.nModulation, item.nCodeRate);
-	Retune((item.nFrequency + 500) / 1000, item.nPolarity, (item.dwSymbolRate + 500) / 1000, item.nSwitchInput, item.nLNBFrequency, item.n22KHz, item.nVoltage, item.nStandard);
+	TuneThis(item);
 }
 
 // ---- The thread ----
@@ -255,13 +267,15 @@ static void SetProgress(int nPhase, int nPercent, char * szMessage)
 	BlindScan_Unlock();
 }
 
-static char PolarityLetter(int nPolarity)
+char BlindScan_PolarityLetter(int nPolarity)
 {
 	return nPolarity == SCAN_VERTICAL ? 'V' : 'H';
 }
 
 // The buffers are filled one after the other in a ring. nBuffer is the next one to read
 static int nBuffer;
+
+static void (* TakePackets)(BYTE * pData, int nLength);
 
 static int TakeBuffer(PSI * pPSI)		// returns its size, 0: there is none
 {
@@ -278,6 +292,8 @@ static int TakeBuffer(PSI * pPSI)		// returns its size, 0: there is none
 	nSize = max(1, min(v->ss.tsb[nBuffer].nSize, TS_BUFFER_SIZE));
 	if (pPSI != NULL)
 		Psi_Packets(pPSI, v->ss.tsb[nBuffer].pData, nSize);
+	if (TakePackets != NULL)
+		TakePackets(v->ss.tsb[nBuffer].pData, nSize);
 	nBuffer = (nBuffer + 1) % MAX_TS_BUFFERS;
 	return nSize;
 }
@@ -300,6 +316,7 @@ static char * TuneTuner(SEGMENT * p, int nFrequency, int nSymbolRate, int nStand
 	static char szError[256];
 	int i;
 
+	nMotorFrequency = 0;
 	Tuner_Close();
 	SetTuning(nFrequency, p->nPolarity, nSymbolRate, p->nInput, p->nLNBFrequency, p->n22KHz, p->nVoltage, nStandard);
 	*pnResult = Source_TuneQuietly(szError, sizeof(szError));
@@ -430,7 +447,7 @@ static void BeginItem(int nItem, SCANITEM * pItem, SEGMENT * p, int nPercent)
 		memset(&pItem->psi, 0, sizeof(pItem->psi));
 		pItem->psi.nTransportStreamID = pItem->psi.nOriginalNetworkID = -1;
 	}
-	sprintf(szMessage, "Checking %d of %d: %.1f MHz %c", nItem + 1, state.nItems, pItem->nFrequency / 1000.0, PolarityLetter(pItem->nPolarity));
+	sprintf(szMessage, "Checking %d of %d: %.1f MHz %c", nItem + 1, state.nItems, pItem->nFrequency / 1000.0, BlindScan_PolarityLetter(pItem->nPolarity));
 	SetProgress(SCAN_CHECK, nPercent, szMessage);
 	BlindScan_Unlock();
 
@@ -458,6 +475,46 @@ static void EndItem(int nItem, SCANITEM * pItem, int nState)
 	state.pItems[nItem].again.fSet = FALSE;
 	state.nVersion++;
 	BlindScan_Unlock();
+	if (fArc && !fSignalOnly && nState == SCAN_ITEM_DONE)
+		ArcScan_ItemDone(nItem, pItem);
+}
+
+// One that the user doesn't want to see isn't tuned
+static BOOL fCheckingFast;				// CheckFast() is at it
+
+static BOOL SkipItem(int nItem)
+{
+	SCANITEM * p = &state.pItems[nItem];
+
+	// To find the strongest one, those that the chip couldn't receive aren't needed. The driver would take 25 s for each of them
+	if (fSignalOnly && nItem < nFastItems)
+	{
+		SCANITEM item;
+
+		return p->nState != SCAN_ITEM_FOUND || (BlindScan_GetStrongest(&item) && item.fLocked && !fCheckingFast);
+	}
+	if (!fArc || fSignalOnly || (p->nState != SCAN_ITEM_FOUND && !p->again.fSet) || (!p->fIgnored && !ArcScan_IsIgnored(p)))
+		return FALSE;
+	BlindScan_Lock();
+	p->nState = SCAN_ITEM_DONE;
+	p->fIgnored = TRUE;
+	p->again.fSet = FALSE;
+	state.nVersion++;
+	BlindScan_Unlock();
+	return TRUE;
+}
+
+#define SIGNAL_SETTLE 250				// ms
+
+static void ReadOnlySignal(SCANITEM * pItem)
+{
+	int i;
+
+	for (i = 0; i < 3 && !fAbort; i++)
+	{
+		Wait(SIGNAL_SETTLE);			// the first one after the lock is too low
+		ReadSignal(pItem, TRUE);
+	}
 }
 
 static double ExactTime()				// ms
@@ -552,8 +609,14 @@ static char * CheckItem(int nItem)
 	}
 	if (item.fLocked && szError == NULL && !fAbort)
 	{
-		Wait(100);						// the packets of the last transponder that are still on their way
-		ReadItem(&item, pPSI, 1, RATE_TIME);
+		if (fSignalOnly)
+			ReadOnlySignal(&item);
+		else
+		{
+			Wait(100);					// the packets of the last transponder that are still on their way
+			if (ReadItem(&item, pPSI, 1, RATE_TIME) && fArc)
+				ArcScan_Grab(&item);
+		}
 	}
 	Psi_Close(pPSI);
 	EndItem(nItem, &item, fAbort || szError != NULL ? SCAN_ITEM_FOUND : SCAN_ITEM_DONE);
@@ -572,6 +635,7 @@ static char * CheckFast(int nSegment)
 	BOOL fPackets = FALSE;
 	int i;
 
+	fCheckingFast = TRUE;
 	for (i = 0; i < nFastItems && !fAbort; i++)
 	{
 		SCANITEM item;
@@ -580,7 +644,7 @@ static char * CheckFast(int nSegment)
 		SOURCECARRIER carrier = {0};
 		BOOL fDone = FALSE;
 
-		if (state.pItems[i].nState != SCAN_ITEM_FOUND || !IsOfSegment(&state.pItems[i], &segment[nSegment]))
+		if (state.pItems[i].nState != SCAN_ITEM_FOUND || !IsOfSegment(&state.pItems[i], &segment[nSegment]) || SkipItem(i))
 			continue;
 		if ((pPSI = Psi_Open()) == NULL)
 			return "There isn't enough memory.";
@@ -592,8 +656,17 @@ static char * CheckFast(int nSegment)
 			while (TakeBuffer(NULL))
 				;
 			item.fLocked = TRUE;		// the driver only says that a moment later
-			if (ReadItem(&item, pPSI, OLD_BYTES, FAST_RATE_TIME))
+			if (fSignalOnly)
+			{
+				ReadOnlySignal(&item);
+				fDone = TRUE;
+			}
+			else if (ReadItem(&item, pPSI, OLD_BYTES, FAST_RATE_TIME))
+			{
 				fPackets = fDone = TRUE;
+				if (fArc)
+					ArcScan_Grab(&item);
+			}
 			else if (Tuner_FastTooWeak())
 			{
 				item.fLocked = FALSE;	// the driver can't do more with it, and it would take 25 s
@@ -614,6 +687,7 @@ static char * CheckFast(int nSegment)
 			BlindScan_Unlock();
 		}
 	}
+	fCheckingFast = FALSE;
 	Tuner_FastClose();
 	return NULL;
 }
@@ -714,23 +788,31 @@ static char * SearchSegment(int nSegment)
 {
 	SEGMENT * p = &segment[nSegment];
 	DWORD dwStart;
-	char szMessage[128], * szError;
+	char szMessage[128], * szError = NULL;
 	BOOL fLocked, fInside;
 	int i, nFirstIF, nLastIF, nResult, nFrequency = before.ss.nFrequency, nSymbolRate = before.ss.nSymbolRate, nStandard = 0;
 
-	sprintf(szMessage, "Searching %d - %d MHz %c%s", p->nFrom, p->nTo, PolarityLetter(p->nPolarity), nPass > 0 ? " again for missed ones" : "");
+	sprintf(szMessage, "Searching %d - %d MHz %c%s", p->nFrom, p->nTo, BlindScan_PolarityLetter(p->nPolarity), nPass > 0 ? " again for missed ones" : "");
 	SetProgress(SCAN_SEARCH, nSegment * CHECK_PERCENT / nSegments, szMessage);
 
 	RestoreTuning();
 	// Switches the LNB and the DiSEqC input. The transponder from before locks at once, also when it's outside of the range. Where
 	// there is nothing it takes some 10 s
-	if (before.nPolarity != p->nPolarity || before.ss.nPolarity != p->nVoltage || before.ss.nLNBFrequency != p->nLNBFrequency || before.ss.n22KHz != p->n22KHz)
+	if (fArc || before.nPolarity != p->nPolarity || before.ss.nPolarity != p->nVoltage || before.ss.nLNBFrequency != p->nLNBFrequency || before.ss.n22KHz != p->n22KHz)
 	{
 		nFrequency = (p->nFrom + p->nTo) / 2;
 		nSymbolRate = 27500;
 		nStandard = SOURCE_STANDARD_DVBS2;
 	}
-	szError = TuneTuner(p, nFrequency, nSymbolRate, nStandard, &nResult);
+	if (nMotorFrequency == nFrequency && segmentMotor.nPolarity == p->nPolarity && segmentMotor.nVoltage == p->nVoltage && segmentMotor.n22KHz == p->n22KHz &&
+		segmentMotor.nLNBFrequency == p->nLNBFrequency)
+	{
+		SetTuning(nFrequency, p->nPolarity, nSymbolRate, p->nInput, p->nLNBFrequency, p->n22KHz, p->nVoltage, nStandard);
+		nResult = TUNE_NOT_LOCKED;		// it has just been tuned there for the motor
+		nMotorFrequency = 0;
+	}
+	else
+		szError = TuneTuner(p, nFrequency, nSymbolRate, nStandard, &nResult);
 	if (szError != NULL || fAbort)
 		return szError;
 	if (!Tuner_CanScan())
@@ -788,18 +870,18 @@ static char * SearchAndCheck()
 			szError = SearchSegment(i);
 	// What the second pass has found so far is checked in any case
 	for (i = 0; i < state.nItems && (szError == NULL || nPass > 0) && szCheckError == NULL && !fAbort; i++)
-		if (state.pItems[i].nState == SCAN_ITEM_FOUND || state.pItems[i].again.fSet)
+		if ((state.pItems[i].nState == SCAN_ITEM_FOUND || state.pItems[i].again.fSet) && !SkipItem(i))
 			szCheckError = CheckItem(i);
 	return szCheckError != NULL ? szCheckError : szError;
 }
 
-static DWORD WINAPI ScanThread(LPVOID lpv)
+// The whole search of what the dish looks at
+static char * SearchAll(char ** pszSecondError)
 {
-	char * szError, * szSecondError = NULL, szMessage[160];
+	char * szError;
 	int i;
 
-	CoInitializeEx(NULL, COINIT_MULTITHREADED);
-	nBuffer = nFastItems = nPass = nFirstPercent = 0;
+	nFastItems = nPass = nFirstPercent = 0;
 	nPercents = 100;
 	memset(fAgain, 0, sizeof(fAgain));
 	szError = SearchAndCheck();
@@ -807,19 +889,187 @@ static DWORD WINAPI ScanThread(LPVOID lpv)
 	// list is complete enough to be used until then, also when there's an error here
 	for (i = 0; i < nSegments && !fAgain[i]; i++)
 		;
-	if (i < nSegments && szError == NULL && !fAbort)
+	if (i < nSegments && szError == NULL && !fAbort && !fSignalOnly)
 	{
 		nPass = 1;
 		nFirstPercent = max(FIRST_PASS_PERCENT, state.nPercent);
 		nPercents = 100 - nFirstPercent;
-		szSecondError = SearchAndCheck();
+		*pszSecondError = SearchAndCheck();
 	}
 	nFirstPercent = 0;
 	nPercents = 100;
+	return szError;
+}
+
+static void MakeSegments(int nFrom, int nTo, int nPolarity);
+
+// ---- For ArcScan_Run() ----
+
+BOOL BlindScan_IsStopping()
+{
+	return fAbort;
+}
+
+void BlindScan_Wait(DWORD dwTime)
+{
+	Wait(dwTime);
+}
+
+void BlindScan_Clear()
+{
+	int i;
+
+	BlindScan_Lock();
+	for (i = 0; i < state.nItems; i++)
+		LocalFree(state.pItems[i].psi.pServices);
+	memset(state.pItems, 0, state.nItems * sizeof(SCANITEM));
+	state.nItems = state.nPercent = 0;
+	state.nVersion++;
+	BlindScan_Unlock();
+}
+
+void BlindScan_SetText(char * szText)
+{
+	BlindScan_Lock();
+	lstrcpyn(state.szMessage, szText, sizeof(state.szMessage));
+	BlindScan_Unlock();
+}
+
+char * BlindScan_TuneForMotor()
+{
+	SEGMENT s;
+	char * szError;
+	int nResult, nFrequency;
+
+	RestoreTuning();					// MakeSegments() looks at it
+	MakeSegments(state.nFrom, state.nTo, SCAN_HORIZONTAL);
+	if (nSegments == 0)
+		MakeSegments(state.nFrom, state.nTo, SCAN_VERTICAL);
+	if (nSegments == 0)
+		return BlindScan_ErrorText(SCAN_BAD_RANGE);
+	s = segment[0];
+	nFrequency = (s.nFrom + s.nTo) / 2;
+	s.nVoltage = 1;
+	szError = TuneTuner(&s, nFrequency, 27500, SOURCE_STANDARD_DVBS2, &nResult);
+	if (szError == NULL)
+	{
+		segmentMotor = s;
+		nMotorFrequency = nFrequency;
+	}
+	return szError;
+}
+
+char * BlindScan_SearchHere(int nPolarity, BOOL fOnlySignal)
+{
+	char * szError, * szSecondError = NULL;
+	int i, j;
+
+	BlindScan_Clear();
+	RestoreTuning();
+	MakeSegments(state.nFrom, state.nTo, nPolarity);
+	// The ones with 18 V first: that's what the tuner has for the motor
+	for (i = 1; i < nSegments; i++)
+	{
+		SEGMENT s = segment[i];
+
+		for (j = i; j > 0 && s.nVoltage > segment[j - 1].nVoltage; j--)
+			segment[j] = segment[j - 1];
+		segment[j] = s;
+	}
+	fSignalOnly = fOnlySignal;
+	szError = SearchAll(&szSecondError);
+	fSignalOnly = FALSE;
+	return szError;
+}
+
+BOOL BlindScan_GetStrongest(SCANITEM * pItem)
+{
+	int i, nBest = -1;
+
+	BlindScan_Lock();
+	for (i = 0; i < state.nItems; i++)
+	{
+		SCANITEM * p = &state.pItems[i], * pBest = &state.pItems[max(0, nBest)];
+
+		if (p->fSNR && p->nState == SCAN_ITEM_DONE && (nBest == -1 || (p->fLocked && !pBest->fLocked) || (p->fLocked == pBest->fLocked && p->dSNR > pBest->dSNR)))
+			nBest = i;
+	}
+	if (nBest != -1)
+	{
+		*pItem = state.pItems[nBest];
+		memset(&pItem->psi, 0, sizeof(pItem->psi));
+	}
+	BlindScan_Unlock();
+	return nBest != -1;
+}
+
+char * BlindScan_TuneTo(const SCANITEM * pItem, BOOL fMotor)
+{
+	SEGMENT s = {0};
+	SCANITEM item = *pItem;
+	DWORD dwStart;
+	char * szError;
+	int nResult;
+
+	s.nPolarity = item.nPolarity;
+	s.nVoltage = fMotor ? 1 : item.nVoltage;
+	s.n22KHz = item.n22KHz;
+	s.nLNBFrequency = item.nLNBFrequency;
+	s.nInput = item.nSwitchInput;
+	szError = TuneTuner(&s, (item.nFrequency + 500) / 1000, (item.dwSymbolRate + 500) / 1000, item.nStandard, &nResult);
+	dwStart = GetTickCount();
+	while (szError == NULL && !fAbort && !(fMotor && item.nVoltage != 1) && GetTickCount() - dwStart < LOCK_TIME * 2)
+	{
+		ReadSignal(&item, nResult == TUNE_LOCKED);
+		if (item.fLocked && item.fSNR)
+			break;
+		Wait(250);
+	}
+	return szError;
+}
+
+BOOL BlindScan_ReadSNR(double * pdSNR, BOOL * pfRough)
+{
+	TUNERSIGNAL signal = {0};
+
+	Tuner_Read(&signal, FALSE, NULL);
+	*pdSNR = signal.s.dSNR;
+	*pfRough = signal.fRough;
+	return Tuner_KnowsSNR(&signal);
+}
+
+int BlindScan_TakePackets(void (* Take)(BYTE * pData, int nLength))
+{
+	int nSize;
+
+	TakePackets = Take;
+	nSize = TakeBuffer(NULL);
+	TakePackets = NULL;
+	return nSize;
+}
+
+void BlindScan_TuneAfter(const SCANITEM * pItem)
+{
+	fTuneItemAfter = pItem != NULL;
+	if (pItem != NULL)
+		itemAfter = *pItem;
+}
+
+static DWORD WINAPI ScanThread(LPVOID lpv)
+{
+	char * szError, * szSecondError = NULL, szMessage[160];
+
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	nBuffer = nMotorFrequency = 0;
+	if (fArc)
+		before.fLocked = FALSE;			// the dish leaves it
+	szError = fArc ? ArcScan_Run() : SearchAll(&szSecondError);
 	Positioner_StopAgain();
 	Tuner_Close();
 	CoUninitialize();
-	if (fAbort)
+	if (fArc)
+		ArcScan_GetResult(szMessage, sizeof(szMessage), szError);
+	else if (fAbort)
 		sprintf(szMessage, "Stopped - %d transponder%s", state.nItems, state.nItems == 1 ? "" : "s");
 	else if (szSecondError != NULL)
 	{
@@ -911,7 +1161,7 @@ static void GetDefaultRange(int * pnFrom, int * pnTo)
 		*pnFrom = nLNB + FIRST_IF, *pnTo = nLNB + 1450;
 }
 
-static void GetLastRange(int * pnFrom, int * pnTo)
+void BlindScan_GetRange(int * pnFrom, int * pnTo)
 {
 	*pnFrom = v->nBlindScanFrom;
 	*pnTo = v->nBlindScanTo;
@@ -929,15 +1179,25 @@ static void CALLBACK StatusTimer(HWND hWnd, UINT uMsg, UINT_PTR nID, DWORD dwTim
 		KillTimer(hWnd, nID);
 		return;
 	}
-	BlindScan_Lock();
-	sprintf(szText, "Blind scan: %s (%d%%)", state.szMessage, state.nPercent);
-	BlindScan_Unlock();
+	if (fArc)
+	{
+		int nPercent;
+
+		strcpy(szText, "Arc scan: ");
+		ArcScan_GetStatus(szText + strlen(szText), sizeof(szText) - 16, &nPercent);
+	}
+	else
+	{
+		BlindScan_Lock();
+		sprintf(szText, "Blind scan: %s (%d%%)", state.szMessage, state.nPercent);
+		BlindScan_Unlock();
+	}
 	UpdateMainStatusText(szText);
 }
 
 #define TIMER_STATUS 0x5343
 
-int BlindScan_Start(int nFrom, int nTo, int nPolarity, BOOL fForce)
+static int StartScan(int nFrom, int nTo, int nPolarity, BOOL fForce, BOOL fForArc)
 {
 	int nResult = BlindScan_IsSupported(), nLastFrom, nLastTo, i;
 	BOOL fOpened, fQuiet = v->ss.fQuietMode;
@@ -949,7 +1209,7 @@ int BlindScan_Start(int nFrom, int nTo, int nPolarity, BOOL fForce)
 		return SCAN_BUSY;
 	if (!IsWindowEnabled(v->hWndMainWindow))
 		return SCAN_WINDOW_OPEN;		// the one of the positioner could move the dish during the scan
-	GetLastRange(&nLastFrom, &nLastTo);
+	BlindScan_GetRange(&nLastFrom, &nLastTo);
 	if (nFrom <= 0)
 		nFrom = nLastFrom;
 	if (nTo <= 0)
@@ -977,9 +1237,17 @@ int BlindScan_Start(int nFrom, int nTo, int nPolarity, BOOL fForce)
 	BlindScan_Unlock();
 	if (state.pItems == NULL)
 		return SCAN_ERROR;
-	v->nBlindScanFrom = state.nFrom = nFrom;
-	v->nBlindScanTo = state.nTo = nTo;
-	v->nBlindScanPolarity = state.nPolarity = nPolarity;
+	state.nFrom = nFrom;
+	state.nTo = nTo;
+	state.nPolarity = nPolarity;
+	if (!fForArc)
+	{
+		v->nBlindScanFrom = nFrom;
+		v->nBlindScanTo = nTo;
+		v->nBlindScanPolarity = nPolarity;
+	}
+	fArc = fForArc;
+	fTuneItemAfter = fSignalOnly = FALSE;
 
 	Record_Stop();
 	SaveTuning();
@@ -1010,6 +1278,16 @@ int BlindScan_Start(int nFrom, int nTo, int nPolarity, BOOL fForce)
 	Source_SetRestarting(FALSE);
 	SetTimer(v->hWndMainWindow, TIMER_STATUS, 500, StatusTimer);
 	return SCAN_OK;
+}
+
+int BlindScan_Start(int nFrom, int nTo, int nPolarity, BOOL fForce)
+{
+	return StartScan(nFrom, nTo, nPolarity, fForce, FALSE);
+}
+
+int BlindScan_StartArc(int nFrom, int nTo, int nPolarity, BOOL fForce)
+{
+	return StartScan(nFrom, nTo, nPolarity, fForce, TRUE);
 }
 
 void BlindScan_Stop()
@@ -1059,8 +1337,12 @@ void BlindScan_Done(WPARAM wParam)
 	nTuneAfter = -1;
 	if (nItem >= 0 && nItem < state.nItems)
 		TuneItem(nItem);
+	else if (fTuneItemAfter)
+		TuneThis(itemAfter);
 	else
 		Retune(before.ss.nFrequency, before.nPolarity, before.ss.nSymbolRate, before.ss.nDiSEqCInput, before.ss.nLNBFrequency, before.ss.n22KHz, before.ss.nPolarity, 0);
+	if (fArc)
+		ArcScan_Ended();
 }
 
 int BlindScan_Tune(int nItem, BOOL fForce)
@@ -1081,6 +1363,20 @@ int BlindScan_Tune(int nItem, BOOL fForce)
 	return SCAN_OK;
 }
 
+int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce)
+{
+	int nResult = BlindScan_IsSupported();
+
+	if (nResult != SCAN_OK)
+		return nResult;
+	if (BlindScan_IsActive() || Source_IsOpening() || Source_IsBusy())
+		return SCAN_BUSY;
+	if (!fForce && Record_IsActive())
+		return SCAN_RECORDING;
+	TuneThis(*pItem);
+	return SCAN_OK;
+}
+
 // ---- The window ----
 
 static HWND hDlgScan;
@@ -1092,7 +1388,7 @@ static struct { char * szTitle; int nWidth, nFormat; } column[COLUMNS] = {{"Freq
 	{"Type", 122, LVCFMT_LEFT}, {"SNR", 58, LVCFMT_RIGHT}, {"Margin", 58, LVCFMT_RIGHT}, {"Level", 62, LVCFMT_RIGHT}, {"Bit Rate", 78, LVCFMT_RIGHT},
 	{"Services", 230, LVCFMT_LEFT}, {"Network", 110, LVCFMT_LEFT}};
 
-static void ServiceName(PSISERVICE * p, char * szOutput, int nOutputSize)
+void BlindScan_ServiceName(PSISERVICE * p, char * szOutput, int nOutputSize)
 {
 	if (p->szName[0] != '\0')
 		Text_Copy(szOutput, nOutputSize, p->szName);
@@ -1122,7 +1418,7 @@ static void FormatColumn(SCANITEM * p, int nColumn, char * szText, int nTextSize
 		sprintf(szText, "%.1f", p->nFrequency / 1000.0);
 		break;
 	case COLUMN_POLARITY:
-		sprintf(szText, "%c", PolarityLetter(p->nPolarity));
+		sprintf(szText, "%c", BlindScan_PolarityLetter(p->nPolarity));
 		break;
 	case COLUMN_SYMBOL_RATE:
 		sprintf(szText, "%u", (p->dwSymbolRate + 500) / 1000);
@@ -1149,6 +1445,11 @@ static void FormatColumn(SCANITEM * p, int nColumn, char * szText, int nTextSize
 			sprintf(szText, "%.2f Mbps", p->dwBitrate / 1e6);
 		break;
 	case COLUMN_SERVICES:
+		if (p->fIgnored)
+		{
+			strcpy(szText, "ignored in the arc scan");
+			break;
+		}
 		if (p->nState == SCAN_ITEM_CHECKING)
 			strcpy(szText, "checking...");
 		else if (p->nState == SCAN_ITEM_DONE && !p->fLocked && p->fSNR)
@@ -1159,7 +1460,7 @@ static void FormatColumn(SCANITEM * p, int nColumn, char * szText, int nTextSize
 		{
 			char szName[128];
 
-			ServiceName(&p->psi.pServices[i], szName, sizeof(szName));
+			BlindScan_ServiceName(&p->psi.pServices[i], szName, sizeof(szName));
 			if (strlen(szText) + strlen(szName) + 16 > (size_t)nTextSize)
 			{
 				strcat(szText, " ...");
@@ -1264,28 +1565,42 @@ static HTREEITEM AddLine(HWND hWndTree, HTREEITEM hParent, char * szText, BOOL f
 	return Mixed_InsertTreeItem(hWndTree, &tvins);
 }
 
-static void ShowDetails(int nItem)
+void BlindScan_FormatItem(SCANITEM * p, char * szOutput, int nOutputSize)
 {
-	HWND hWndTree = GetDlgItem(hDlgScan, IDC_SCAN_DETAILS);
-	HTREEITEM hService, hFirst = NULL;
-	SCANITEM * p = &state.pItems[nItem];
+	static int nColumns[] = {COLUMN_TYPE, COLUMN_SNR, COLUMN_MARGIN, COLUMN_LEVEL, COLUMN_BITRATE};
+	char szText[256], szAll[512];
+	int i;
+
+	sprintf(szAll, "%.1f MHz %c  %u", p->nFrequency / 1000.0, BlindScan_PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000);
+	if (p->nState == SCAN_ITEM_DONE && !p->fLocked)
+		strcat(szAll, "  no lock");
+	for (i = 0; i < sizeof(nColumns) / sizeof(nColumns[0]); i++)
+	{
+		if (nColumns[i] == COLUMN_SNR && !p->fSNR)
+			continue;
+		FormatColumn(p, nColumns[i], szText, sizeof(szText));
+		if (szText[0] != '\0')
+			sprintf(szAll + strlen(szAll), "  %s%s", nColumns[i] == COLUMN_SNR ? "SNR " : nColumns[i] == COLUMN_MARGIN ? "margin " : "", szText);
+	}
+	lstrcpyn(szOutput, szAll, nOutputSize);
+}
+
+void BlindScan_AddServices(HWND hWndTree, HTREEITEM hParent, SCANITEM * p)
+{
+	HTREEITEM hService;
 	char szText[512], szMask[80];
 	int i, j;
 
 	sprintf(szMask, "PMT PID %s, PCR PID %s", v->szOutputPIDFlags, v->szOutputPIDFlags);	// decimal or hexadecimal
-	SendMessage(hWndTree, WM_SETREDRAW, FALSE, 0);
-	TreeView_DeleteAllItems(hWndTree);
-	for (i = 0; nItem >= 0 && i < p->psi.nServices; i++)
+	for (i = 0; i < p->psi.nServices; i++)
 	{
 		PSISERVICE * pService = &p->psi.pServices[i];
 		static char * szKind[] = {"data", "TV", "radio"};
 
-		ServiceName(pService, szText, 128);
+		BlindScan_ServiceName(pService, szText, 128);
 		sprintf(szText + strlen(szText), "  -  program %d, %s%s%s", pService->nProgram, szKind[pService->nKind], pService->fScrambled ? ", scrambled" : "", pService->szProvider[0] != '\0' ? ", " : "");
 		strcat(szText, pService->szProvider);
-		hService = AddLine(hWndTree, TVI_ROOT, szText, TRUE);
-		if (hFirst == NULL)
-			hFirst = hService;
+		hService = AddLine(hWndTree, hParent, szText, TRUE);
 		sprintf(szText, szMask, pService->nPMTPID, pService->nPCRPID);
 		AddLine(hWndTree, hService, pService->fPMT ? szText : "The PIDs haven't been received", FALSE);
 		for (j = 0; j < pService->nPIDs; j++)
@@ -1297,9 +1612,21 @@ static void ShowDetails(int nItem)
 				sprintf(szText + strlen(szText), " (%s)", pService->pid[j].szLanguage);
 			AddLine(hWndTree, hService, szText, FALSE);
 		}
-		if (p->psi.nServices <= 40)
+		if (hParent == TVI_ROOT && p->psi.nServices <= 40)
 			TreeView_Expand(hWndTree, hService, TVE_EXPAND);
 	}
+}
+
+static void ShowDetails(int nItem)
+{
+	HWND hWndTree = GetDlgItem(hDlgScan, IDC_SCAN_DETAILS);
+	HTREEITEM hFirst;
+
+	SendMessage(hWndTree, WM_SETREDRAW, FALSE, 0);
+	TreeView_DeleteAllItems(hWndTree);
+	if (nItem >= 0)
+		BlindScan_AddServices(hWndTree, TVI_ROOT, &state.pItems[nItem]);
+	hFirst = TreeView_GetRoot(hWndTree);
 	if (hFirst != NULL)
 		TreeView_EnsureVisible(hWndTree, hFirst);
 	SendMessage(hWndTree, WM_SETREDRAW, TRUE, 0);
@@ -1406,7 +1733,7 @@ static void WriteCSV(FILE * pFile)
 			double dMargin;
 
 			Tuner_FormatType(p->nStandard, p->nModulation, p->nCodeRate, szType);
-			fprintf(pFile, "%.3f,%c,%u,%s,%s,", p->nFrequency / 1000.0, PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000, szType, p->nState != SCAN_ITEM_DONE ? "" : p->fLocked ? "yes" : "no");
+			fprintf(pFile, "%.3f,%c,%u,%s,%s,", p->nFrequency / 1000.0, BlindScan_PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000, szType, p->nState != SCAN_ITEM_DONE ? "" : p->fLocked ? "yes" : "no");
 			if (p->fSNR)
 				fprintf(pFile, p->fRough ? "%.0f" : "%.1f", p->dSNR);
 			fputc(',', pFile);
@@ -1461,10 +1788,10 @@ static void WriteSatelliteList(FILE * pFile, char * szFileName)
 			if ((p->nState == SCAN_ITEM_DONE && !p->fLocked) || (p->nStandard == SOURCE_STANDARD_DVBS) != (nSection == 0))
 				continue;
 			if (p->psi.nServices > 0)
-				ServiceName(&p->psi.pServices[0], szName, 60);
+				BlindScan_ServiceName(&p->psi.pServices[0], szName, 60);
 			while ((szComma = strchr(szName, ',')) != NULL)
 				*szComma = ' ';			// ends the name there
-			fprintf(pFile, "%d=%d,%c,%u,%s,%s\n", ++nCount, (p->nFrequency + 500) / 1000, PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000,
+			fprintf(pFile, "%d=%d,%c,%u,%s,%s\n", ++nCount, (p->nFrequency + 500) / 1000, BlindScan_PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000,
 					nSection == 0 ? "00" : "11,8", szName);	// the last field is the name, also when it's empty
 		}
 		fprintf(pFile, "0=%d\n", nCount);
@@ -1630,7 +1957,7 @@ static BOOL CALLBACK ScanDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 				nTo = state.nTo;
 			}
 			else
-				GetLastRange(&nFrom, &nTo);
+				BlindScan_GetRange(&nFrom, &nTo);
 			SetDlgItemInt(hDlg, IDC_SCAN_FROM, nFrom, FALSE);
 			SetDlgItemInt(hDlg, IDC_SCAN_TO, nTo, FALSE);
 			SetupText(hDlg);
@@ -1707,7 +2034,8 @@ static BOOL CALLBACK ScanDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 		}
 		return TRUE;
 	case WM_CLOSE:
-		BlindScan_Stop();				// what has been found stays for the next time
+		if (!fArc)						// that one has a window of its own
+			BlindScan_Stop();			// what has been found stays for the next time
 		DestroyWindow(hDlg);
 		return TRUE;
 	case WM_DESTROY:

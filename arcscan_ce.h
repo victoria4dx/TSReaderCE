@@ -1,0 +1,130 @@
+// arcscan_ce.h - "Blindscan the Arc": moves the dish from satellite to satellite, scans each one and takes a picture of what isn't
+// scrambled, to find occasional feeds (TSReader CE)
+//
+// The thread of the blind scan does the work, see BlindScan_StartArc(). arcwindow_ce.c is the window, arcpicture_ce.c takes the pictures
+#ifndef ARCSCAN_CE_H
+#define ARCSCAN_CE_H
+
+#include "blindscan_ce.h"
+
+#define ARC_PICTURE_WIDTH 320			// at most, with the shape of the video
+#define ARC_PICTURE_HEIGHT 180
+#define ARC_MAX_PICTURES 64				// of a transponder
+
+#define ARC_PICTURE_WAITING 0
+#define ARC_PICTURE_THERE 1
+#define ARC_PICTURE_NONE 2				// couldn't be decoded
+
+typedef struct tagARCPICTURE
+{
+	int nPID, nProgram;
+	int nState;							// ARC_PICTURE_
+	int nWidth, nHeight;
+	BYTE * pRGB;						// LocalFree()
+	char szName[128];					// of the service, UTF-8
+	int nImage;							// for the window, -1: none yet
+} ARCPICTURE;
+
+typedef struct tagARCITEM				// a transponder
+{
+	int nSatellite, nScanItem;			// the number in the list of the blind scan
+	SCANITEM item;
+	BOOL fHidden;						// is on the list of the ignored ones since
+	int nGrab;							// another number when it has been received again
+	int nPictures;
+	ARCPICTURE picture[ARC_MAX_PICTURES];
+	int nVersion;
+	HTREEITEM hItem;					// these two for the window
+	int nShown;
+} ARCITEM;
+
+#define ARC_WAITING 0
+#define ARC_RUNNING 1
+#define ARC_DONE 2
+#define ARC_STOPPED 3					// not or only partly
+#define ARC_FAILED 4
+
+typedef struct tagARCSATELLITE
+{
+	int nOrbital, nPosition;			// as in SATPOSITION
+	char szName[128];
+	int nState;							// ARC_
+	int nSkipped;						// ignored ones that weren't tuned
+	char szPeak[96], szError[128];		// empty: nothing to tell
+	int nVersion;
+	HTREEITEM hItem;					// these two for the window
+	int nShown;
+} ARCSATELLITE;
+
+typedef struct tagARCSTATE
+{
+	int nVersion;						// another one when anything below has changed
+	int nRun;							// another one when the lists have been started again
+	int nSatellites, nCurrent;
+	ARCSATELLITE * pSatellites;
+	int nItems;
+	ARCITEM ** ppItems;
+	BOOL fMoving;						// the dish is on its way
+} ARCSTATE;
+
+typedef struct tagARCSETTINGS			// of the profile
+{
+	int nFrom, nTo, nPolarity;			// 0 and -1: not set yet
+	BOOL fPeak;
+	int nSpeed;							// of the dish in tenths of a degree per second
+	BOOL fSatellites;					// szSatellites has been saved
+	char szSatellites[4096];			// the ones that are wanted, as in the names of the satellite lists: 3020,2630
+	int nWindow[4];						// x, y, width, height
+} ARCSETTINGS;
+
+typedef struct tagARCIGNORED
+{
+	int nOrbital, nFrequency, nPolarity;	// kHz
+	int nSymbolRate;					// thousands per second
+	char szName[128];					// what it was, UTF-8
+} ARCIGNORED;
+
+// Thread of the window
+void ArcScan_GetSettings(ARCSETTINGS * p);
+void ArcScan_SaveSettings(const ARCSETTINGS * p);
+ARCSATELLITE * ArcScan_GetSatellites(int * pnCount);	// with a stored position, from east to west. free()
+int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTINGS * pSettings, BOOL fForce);	// SCAN_
+int ArcScan_Tune(int nItem, BOOL fForce);	// moves the dish there first, if it isn't there
+int ArcScan_GetWay(int nItem);				// seconds until the dish is there, 0: it is
+void ArcScan_DishIsThere();					// ends the time it has to get there
+BOOL ArcScan_IsRunning();
+void ArcScan_GetStatus(char * szText, int nSize, int * pnPercent);
+void ArcScan_Ended();						// the source has been given back
+void ArcScan_DishUnknown();					// the tuner has been closed, another program may move it
+
+ARCSTATE * ArcScan_Lock();				// any thread. The state doesn't change until ArcScan_Unlock(), be quick
+void ArcScan_Unlock();
+
+// The transponders that are ignored, for this profile
+ARCIGNORED * ArcScan_GetIgnored(int * pnCount);	// free()
+void ArcScan_Ignore(int nItem);
+void ArcScan_DontIgnore(const ARCIGNORED * p);
+
+// Called by the blind scan, in its thread
+char * ArcScan_Run();						// NULL, or the text of an error
+void ArcScan_GetResult(char * szText, int nSize, char * szError);
+BOOL ArcScan_IsIgnored(const SCANITEM * p);
+void ArcScan_Grab(SCANITEM * p);			// it's locked and its services are known: collects video for the pictures
+void ArcScan_ItemDone(int nItem, SCANITEM * p);
+
+// arcpicture_ce.c
+void ArcPicture_Collect(SCANITEM * p);		// thread of the scan. Only what isn't scrambled
+int ArcPicture_GetCollected(ARCPICTURE * pPictures, int nMaximum);	// describes them, in the same order as they are queued
+void ArcPicture_Queue(int nRun, int nItem, int nGrab);	// decodes them in the background, and forgets them here
+void ArcPicture_Forget();
+int ArcPicture_GetWaiting();				// how many aren't decoded yet
+void ArcPicture_Close();					// the program ends
+// arcscan_ce.c gets the result. pRGB: from LocalAlloc(), or NULL
+void ArcScan_PictureDone(int nRun, int nItem, int nGrab, int nPicture, BYTE * pRGB, int nWidth, int nHeight);
+
+// arcwindow_ce.c
+void ArcScan_Show(HWND hWnd);
+void ArcScan_Close();
+BOOL ArcScan_DialogMessage(MSG * pMsg);
+
+#endif

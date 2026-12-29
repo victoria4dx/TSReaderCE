@@ -39,6 +39,7 @@ typedef struct tagSCANITEM
 	DWORD dwBitrate;					// of the transport stream, 0: there is none
 	int nSwitchInput, nLNBFrequency, n22KHz, nVoltage;	// to tune it again
 	struct { BOOL fSet; int nFrequency, nStandard; DWORD dwSymbolRate; } again;	// there was no lock, but it has been found with other numbers
+	BOOL fIgnored;						// it's there, but the user doesn't want it in "Blindscan the Arc"
 	PSIRESULT psi;
 } SCANITEM;
 
@@ -87,6 +88,30 @@ void Retune_SetQuiet(BOOL fQuiet);		// for all of the following, also by the sca
 BOOL Retune_Again();						// restarts the source as it is. FALSE: it can only be chosen in a dialog
 void Retune_First();						// before the first tuning if the dialog doesn't come up: what the settings don't contain
 void Retune(int nFrequency, int nPolarity, int nSymbolRate, int nInput, int nLNBFrequency, int n22KHz, int nVoltage, int nStandard);
+
+// For "Blindscan the Arc", see arcscan_ce.h. It runs in the thread of the scan with the tuner for itself: ArcScan_Run() is called instead
+// of the search, everything is given back at the end as usual
+int BlindScan_StartArc(int nFrom, int nTo, int nPolarity, BOOL fForce);	// the range isn't stored for the window
+int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce);	// one that isn't in the list any more. The dish has to be there
+// These only in ArcScan_Run() and what it calls. The errors are texts, NULL: none
+BOOL BlindScan_IsStopping();
+void BlindScan_Wait(DWORD dwTime);		// ends early when it's stopping
+void BlindScan_Clear();
+char * BlindScan_TuneForMotor();		// horizontal, so that the motor gets 18 V. The next search goes on from there
+char * BlindScan_SearchHere(int nPolarity, BOOL fSignalOnly);	// fills the list. fSignalOnly: SNR and level, nothing else
+BOOL BlindScan_GetStrongest(SCANITEM * pItem);	// by its SNR. One with a lock, or else one that the receiver can follow at least
+// fMotor: with 18 V, whatever its polarity needs. Then there's no signal of the others
+char * BlindScan_TuneTo(const SCANITEM * pItem, BOOL fMotor);
+BOOL BlindScan_ReadSNR(double * pdSNR, BOOL * pfRough);
+int BlindScan_TakePackets(void (* Take)(BYTE * pData, int nLength));	// returns the number of bytes, 0: there are none
+void BlindScan_TuneAfter(const SCANITEM * pItem);	// when everything has ended, NULL: to the transponder from before
+void BlindScan_SetText(char * szText);	// for the status bar and the remote control
+// Any thread
+void BlindScan_ServiceName(PSISERVICE * p, char * szOutput, int nOutputSize);	// UTF-8
+void BlindScan_FormatItem(SCANITEM * p, char * szOutput, int nOutputSize);		// a line with everything but the services
+void BlindScan_AddServices(HWND hWndTree, HTREEITEM hParent, SCANITEM * p);		// needs BlindScan_Lock() or a copy of its own
+char BlindScan_PolarityLetter(int nPolarity);
+void BlindScan_GetRange(int * pnFrom, int * pnTo);	// as the last time, or what fits the LNB
 
 // The window
 void BlindScan_Show(HWND hWnd);

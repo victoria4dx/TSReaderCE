@@ -131,6 +131,7 @@ BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 #include "source_257.h"
 #include "signal_ce.h"
 #include "blindscan_ce.h"
+#include "arcscan_ce.h"
 #include "remote_stream_ce.h"
 #include "positioner_ce.h"
 #include "record_ce.h"
@@ -15934,6 +15935,7 @@ void EnableDisableSourceMenuItems(HWND hWnd)
 	else
 		EnableMenuItem(hMenu, ID_FILE_DISEQCPOSITIONER, MF_ENABLED | MF_BYCOMMAND);
 	EnableMenuItem(hMenu, ID_FILE_BLINDSCAN, v->dwSourceCapabilities & CAPABILITIES_POWER ? MF_ENABLED | MF_BYCOMMAND : MF_DISABLED | MF_GRAYED | MF_BYCOMMAND);
+	EnableMenuItem(hMenu, ID_FILE_ARCSCAN, (v->dwSourceCapabilities & CAPABILITIES_POWER) && (v->dwSourceCapabilities & CAPABILITIES_DISEQC_POSITIONER) ? MF_ENABLED | MF_BYCOMMAND : MF_DISABLED | MF_GRAYED | MF_BYCOMMAND);
 
 #ifndef LITE
 	if ((v->dwSourceCapabilities & CAPABILITIES_TIMESTAMP) == 0)
@@ -19613,6 +19615,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 #endif LITE
 			Source_SetRestarting(TRUE);	// for good
 			Positioner_Release(TRUE);
+			ArcScan_Close();
 			BlindScan_Close();			// the tuning from before is saved, not the one of the scan
 			if (Record_StartedHere())
 				Record_Stop();			// the settings of the user for recordings are saved, not the ones of the remote control
@@ -21416,6 +21419,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 			break;
 		Signal_StopAlarm();
 		Source_ForgetSignal();
+		ArcScan_DishUnknown();
 		Stop();
 #endif LITE
 		break;
@@ -21426,11 +21430,17 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		if (BlindScan_IsActive())		// its commands would go to the switch and the dish in the middle of the scan
 			MessageBox(hWnd, "A blind scan is running. Stop it before you use the positioner.", gszAppName, MB_ICONINFORMATION);
 		else
+		{
+			Positioner_WindowOpened();
 			SourceHelper_DiSEqCPositionerDialog(hWnd);
+		}
 #endif LITE
 		break;
 	case ID_FILE_BLINDSCAN:
 		BlindScan_Show(hWnd);
+		break;
+	case ID_FILE_ARCSCAN:
+		ArcScan_Show(hWnd);
 		break;
 	case ID_FILE_REMOTECONTROL:
 #ifdef PRO
@@ -21771,7 +21781,10 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 					fOKToChangeQuietMode = TRUE;
 
 				if (v->nDiSEqCPosition != -1)
+				{
+					Positioner_WindowOpened();
 					SourceHelper_DiSEqCPositionerDialog(hWnd);
+				}
 
 				for (nTuneLoop = 0; nTuneLoop < v->nTunerLoops; nTuneLoop++)
 				{
@@ -23769,7 +23782,7 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 										}
 									}
 								}
-								if (!BlindScan_DialogMessage(&msg))
+								if (!BlindScan_DialogMessage(&msg) && !ArcScan_DialogMessage(&msg))
 									DispatchMessage(&msg);
 								// A plugin with a message loop of its own (PowerVuEmu.dll) takes the WM_QUIT when
 								// the window is closed from there. Nothing would end this loop then.

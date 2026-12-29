@@ -179,6 +179,25 @@ The installer creates them empty and leaves them alone in an update; no keys are
 
 ## Recent Changes
 
+After version 2.9:
+
+- **Blindscan the Arc**: *File > Blindscan the Arc...* looks for occasional feeds on all satellites that a motorized dish reaches. It moves the
+  dish to the stored position of each checked satellite, runs a blind scan there with your range and polarity, and takes one picture of
+  each video PID that isn't scrambled. Everything is listed below the position and name of its satellite: transponders with and without a lock, clear and
+  scrambled services with their PIDs, and the pictures. It goes on until the last satellite or until *Stop*, which also stops the motor.
+  - The list has the satellites with a stored position. Assign the positions first in *File > DiSEqC Positioner*. Which ones are
+    checked, the range, polarity and the other settings are kept for each profile.
+  - The motor always gets its commands while the tuner is set to horizontal, with 18 V.
+  - A motor doesn't tell when it has arrived, so TSReader calculates the time from the distance and from *Dish speed*, 0.5 degrees per second at first. Enter the
+    speed of your motor, better a bit less. *Dish is there* ends the wait.
+  - *Peak the dish on each satellite* scans once to find the strongest signal, and moves the dish step by step to the west while its SNR
+    gets better or stays the same, then one step back. If the first step to the west makes it worse, it does the same to the east. There are at least 1.5 seconds between
+    two steps. The stored position isn't changed. If the SNR never drops within 20 steps, or the signal is lost, the dish returns to the stored position.
+  - *Ignore*, also with the right mouse button, hides a transponder, for example one with a permanent channel. The next scans don't tune it
+    any more and only count it. *Ignored List...* brings it back.
+  - *Tune* or a double click tunes to a transponder. If the dish isn't there any more, it moves there after a question.
+  - It was only tested with a simulated tuner and motor.
+
 Version 2.9:
 
 - **Tuning a signal that is too weak to lock**: there's no "Failed to lock signal" any more with the

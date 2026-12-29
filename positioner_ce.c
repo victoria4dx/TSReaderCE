@@ -34,6 +34,7 @@ static DWORD dwStopLater;
 #define STOP_LATER 60000				// then it isn't opened any more
 static HANDLE hWatchdog;
 static int nLast;
+static volatile LONG nMoves;
 static double dLast;
 
 static BOOL CALLBACK InitOnce(PINIT_ONCE p, PVOID lpv, PVOID * ppv)
@@ -119,6 +120,8 @@ static int Prepare(void * pOwner)
 		return POSITIONER_BUSY;
 	if (nResult == POSITIONER_OK && fHolding)
 		SendStop();
+	if (nResult == POSITIONER_OK)
+		InterlockedIncrement(&nMoves);
 	return nResult;
 }
 
@@ -130,8 +133,62 @@ int Positioner_SendCommand(BYTE * pCommand, int nLength)
 	Lock();
 	if (!fClosed && !Source_IsClosed() && !Source_IsBusy() && !BlindScan_IsActive())
 		nResult = Send(pCommand, nLength) ? POSITIONER_OK : POSITIONER_FAILED;
+	InterlockedIncrement(&nMoves);
 	Unlock();
 	return nResult;
+}
+
+static BOOL ScanSend(BYTE bCommand, int nData)
+{
+	return !fClosed && BlindScan_IsActive() && SendMotor(bCommand, nData);
+}
+
+BOOL Positioner_ScanGoto(int nPosition)
+{
+	BOOL fOK;
+
+	Lock();
+	fOK = ScanSend(0x6B, nPosition);
+	if (fOK)
+	{
+		Moves(NULL);
+		nLast = LAST_POSITION;
+		dLast = nPosition;
+	}
+	Unlock();
+	return fOK;
+}
+
+BOOL Positioner_ScanStep(int nDirection)
+{
+	BOOL fOK;
+
+	Lock();
+	fOK = ScanSend(nDirection == DIRECTION_EAST ? 0x68 : 0x69, 0xFF);
+	if (fOK)
+		nLast = LAST_MOVED;
+	Unlock();
+	return fOK;
+}
+
+BOOL Positioner_ScanStop()
+{
+	BOOL fOK;
+
+	Lock();
+	fOK = SendStop();					// also when the program ends, the thread still has the tuner then
+	Unlock();
+	return fOK;
+}
+
+LONG Positioner_GetMoves()
+{
+	return nMoves;
+}
+
+void Positioner_WindowOpened()
+{
+	InterlockedIncrement(&nMoves);
 }
 
 int Positioner_Goto(int nPosition, void * pOwner)
@@ -289,6 +346,7 @@ int Positioner_Hold(int nDirection, void * pOwner)
 			else if (SendMotor(nDirection == DIRECTION_EAST ? 0x68 : 0x69, HOLD_MOTOR_SECONDS))
 			{
 				fHolding = TRUE;
+				InterlockedIncrement(&nMoves);
 				nHoldDirection = nDirection;
 				pHoldOwner = pMover = pOwner;
 				dwHoldStart = dwHoldLast = dwHoldSent = GetTickCount();

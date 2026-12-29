@@ -25,6 +25,16 @@ void Still_Finish(int nES, int nPID, HANDLE hReadPipe, HANDLE hWritePipe);
 BOOL Still_Busy(int nES);
 #endif LITE
 
+// The same without the parser, for the arc scan: the video is collected in one thread and decoded in another one
+typedef struct _tagStillDecode STILLDECODE;
+STILLDECODE * Still_Open(int nFormat);		// NULL: no memory
+void Still_AddVideo(STILLDECODE * s, const BYTE * pData, int nLength);	// elementary stream
+void Still_TakeAny(STILLDECODE * s);		// there's no I picture, start with the next one
+BOOL Still_HasEnough(STILLDECODE * s);
+// RGB with the shape of the video, to be released with LocalFree
+BYTE * Still_DecodeSmall(STILLDECODE * s, int nMaxWidth, int nMaxHeight, volatile BOOL * pfAbandon, int * pnWidth, int * pnHeight);
+void Still_Free(STILLDECODE * s);
+
 // Does the first picture after the sequence header need others? Streams with "intra refresh" have no I pictures at all
 BOOL Still_StartsWithoutIntra(int nFormat, const BYTE * pPacket, int nLength);
 
