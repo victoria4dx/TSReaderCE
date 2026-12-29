@@ -320,6 +320,7 @@ set(TSREADER_SOURCES
     mdfilters_ce.c
     livewall_ce.c
     arcwindow_ce.c
+    arclink_ce.c
     arcpicture_ce.c
     remote_stream_ce.c
     positioner_ce.c

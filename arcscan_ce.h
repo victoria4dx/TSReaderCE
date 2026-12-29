@@ -1,7 +1,9 @@
 // arcscan_ce.h - "Blindscan the Arc": moves the dish from satellite to satellite, scans each one and takes a picture of what isn't
 // scrambled, to find occasional feeds (TSReader CE)
 //
-// The thread of the blind scan does the work, see BlindScan_StartArc(). arcwindow_ce.c is the window, arcpicture_ce.c takes the pictures
+// The thread of the blind scan does the work, see BlindScan_StartArc(). arcwindow_ce.c is the window, arcpicture_ce.c takes the pictures.
+// Several tuners can work together when each polarity or band of the dish has one of its own: one of them moves the dish, all of them scan
+// their part at the same time, and the dish waits for the last one. Tuner 0 is the one of this program, arclink_ce.c starts the others
 #ifndef ARCSCAN_CE_H
 #define ARCSCAN_CE_H
 
@@ -10,6 +12,9 @@
 #define ARC_PICTURE_WIDTH 320			// at most, with the shape of the video
 #define ARC_PICTURE_HEIGHT 180
 #define ARC_MAX_PICTURES 64				// of a transponder
+
+#define ARC_MAX_TUNERS 8				// of a dish, with the one of this program
+#define SCAN_NONE 3						// a polarity: this tuner doesn't scan, it only moves the dish
 
 #define ARC_PICTURE_WAITING 0
 #define ARC_PICTURE_THERE 1
@@ -27,7 +32,7 @@ typedef struct tagARCPICTURE
 
 typedef struct tagARCITEM				// a transponder
 {
-	int nSatellite, nScanItem;			// the number in the list of the blind scan
+	int nSatellite, nTuner, nScanItem;	// the number in the list of the blind scan of that tuner
 	SCANITEM item;
 	BOOL fHidden;						// is on the list of the ignored ones since
 	int nGrab;							// another number when it has been received again
@@ -50,7 +55,7 @@ typedef struct tagARCSATELLITE
 	char szName[128];
 	int nState;							// ARC_
 	int nSkipped;						// ignored ones that weren't tuned
-	char szPeak[96], szError[128];		// empty: nothing to tell
+	char szPeak[96], szError[300];		// empty: nothing to tell. An error doesn't mean ARC_FAILED: another tuner may be fine
 	int nVersion;
 	HTREEITEM hItem;					// these two for the window
 	int nShown;
@@ -67,6 +72,12 @@ typedef struct tagARCSTATE
 	BOOL fMoving;						// the dish is on its way
 } ARCSTATE;
 
+typedef struct tagARCTUNER				// another tuner of the dish
+{
+	char szProfile[MAX_PATH];			// empty: the default one
+	int nPolarity, nFrom, nTo;
+} ARCTUNER;
+
 typedef struct tagARCSETTINGS			// of the profile
 {
 	int nFrom, nTo, nPolarity;			// 0 and -1: not set yet
@@ -75,7 +86,16 @@ typedef struct tagARCSETTINGS			// of the profile
 	BOOL fSatellites;					// szSatellites has been saved
 	char szSatellites[4096];			// the ones that are wanted, as in the names of the satellite lists: 3020,2630
 	int nWindow[4];						// x, y, width, height
+	int nTuners;						// others: tuner[0] has the number 1
+	ARCTUNER tuner[ARC_MAX_TUNERS - 1];
+	int nMotor;							// the number of the tuner that moves the dish
 } ARCSETTINGS;
+
+typedef struct tagARCPROFILE			// what belongs to a profile
+{
+	char szName[MAX_PATH], szModule[MAX_PATH];	// the module without its folder
+	int nIndex, nPolarity, nLNBFrequency;
+} ARCPROFILE;
 
 typedef struct tagARCIGNORED
 {
@@ -87,13 +107,20 @@ typedef struct tagARCIGNORED
 // Thread of the window
 void ArcScan_GetSettings(ARCSETTINGS * p);
 void ArcScan_SaveSettings(const ARCSETTINGS * p);
-ARCSATELLITE * ArcScan_GetSatellites(int * pnCount);	// with a stored position, from east to west. free()
+ARCSATELLITE * ArcScan_GetSatellites(const ARCSETTINGS * p, int * pnCount);	// with a stored position, from east to west. free()
+BOOL ArcScan_GetProfile(const char * szProfile, ARCPROFILE * p);
+ARCPROFILE * ArcScan_ListProfiles(int * pnCount);	// free()
 int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTINGS * pSettings, BOOL fForce);	// SCAN_
-int ArcScan_Tune(int nItem, BOOL fForce);	// moves the dish there first, if it isn't there
+#define ARC_TUNE_OTHER 100				// the dish is there, it's up to ArcLink_Tune()
+int ArcScan_Tune(int nItem, BOOL fForce);	// moves the dish there first, if it isn't there. SCAN_ or ARC_TUNE_OTHER
+int ArcScan_TakeOther();					// -1, or an item for ArcLink_Tune(): the dish has got there now
+const char * ArcScan_GetProfileOf(int nTuner);	// of the last run, from 1
 int ArcScan_GetWay(int nItem);				// seconds until the dish is there, 0: it is
 void ArcScan_DishIsThere();					// ends the time it has to get there
 BOOL ArcScan_IsRunning();
 void ArcScan_GetStatus(char * szText, int nSize, int * pnPercent);
+int ArcScan_GetWaiting();					// pictures that aren't decoded yet
+BOOL ArcScan_IsMoving();
 void ArcScan_Ended();						// the source has been given back
 void ArcScan_DishUnknown();					// the tuner has been closed, another program may move it
 
@@ -111,6 +138,13 @@ void ArcScan_GetResult(char * szText, int nSize, char * szError);
 BOOL ArcScan_IsIgnored(const SCANITEM * p);
 void ArcScan_Grab(SCANITEM * p);			// it's locked and its services are known: collects video for the pictures
 void ArcScan_ItemDone(int nItem, SCANITEM * p);
+
+// Called by arclink_ce.c, any thread: what another tuner has found. pRGB: from LocalAlloc(), or NULL
+void ArcScan_TakeItem(int nRun, int nTuner, const ARCITEM * p, const PSISERVICE * pServices, int nServices);
+void ArcScan_TakePicture(int nRun, int nTuner, int nSatellite, int nScanItem, int nGrab, int nPicture, BYTE * pRGB, int nWidth, int nHeight);
+void ArcScan_TunerIsGone(int nRun, int nTuner);
+struct tagARCSETUP;
+int ArcScan_StartTuner(const struct tagARCSETUP * p);	// this program is one of the others, thread of the window. SCAN_
 
 // arcpicture_ce.c
 void ArcPicture_Collect(SCANITEM * p);		// thread of the scan. Only what isn't scrambled

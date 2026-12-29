@@ -13,18 +13,18 @@ extern PVARIABLES v;
 
 #define MAX_LIST 600
 
-static HKEY OpenTuner(BOOL fWrite)
+static HKEY OpenTunerOf(const char * szSource, int nIndex, BOOL fWrite)
 {
 	char szKey[256], szModule[128], * sz;
 	HKEY hKey = NULL;
 
-	sz = strrchr(v->szSourceName, '\\');
-	lstrcpyn(szModule, sz != NULL ? sz + 1 : v->szSourceName, sizeof(szModule));
+	sz = strrchr(szSource, '\\');
+	lstrcpyn(szModule, sz != NULL ? sz + 1 : szSource, sizeof(szModule));
 	if ((sz = strrchr(szModule, '.')) != NULL)
 		*sz = '\0';
 	if (szModule[0] == '\0')
 		return NULL;
-	_snprintf(szKey, sizeof(szKey), "Software\\TSReaderPro\\MotorPositions\\%s %d", szModule, v->ss.nSourceIndex);
+	_snprintf(szKey, sizeof(szKey), "Software\\TSReaderPro\\MotorPositions\\%s %d", szModule, nIndex);
 	szKey[sizeof(szKey) - 1] = '\0';
 	if (fWrite)
 		RegCreateKeyEx(HKEY_CURRENT_USER, szKey, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &hKey, NULL);
@@ -33,9 +33,13 @@ static HKEY OpenTuner(BOOL fWrite)
 	return hKey;
 }
 
-int SatPosition_Get(int nOrbital)
+static HKEY OpenTuner(BOOL fWrite)
 {
-	HKEY hKey = OpenTuner(FALSE);
+	return OpenTunerOf(v->szSourceName, v->ss.nSourceIndex, fWrite);
+}
+
+static int GetFrom(HKEY hKey, int nOrbital)	// closes it
+{
 	DWORD dwType, dwPosition = 0, dwSize = sizeof(dwPosition);
 	char szValue[16];
 	BOOL fFound;
@@ -70,7 +74,12 @@ BOOL SatPosition_Set(int nOrbital, int nPosition)
 	return lResult == ERROR_SUCCESS;
 }
 
-static void Add(SATPOSITION * pList, int * pnCount, int nOrbital, const char * szName)
+int SatPosition_Get(int nOrbital)
+{
+	return GetFrom(OpenTuner(FALSE), nOrbital);
+}
+
+static void Add(const char * szSource, int nIndex, SATPOSITION * pList, int * pnCount, int nOrbital, const char * szName)
 {
 	SATPOSITION * p = &pList[*pnCount];
 	int i;
@@ -86,7 +95,7 @@ static void Add(SATPOSITION * pList, int * pnCount, int nOrbital, const char * s
 	}
 	p->nOrbital = nOrbital;
 	lstrcpyn(p->szName, szName, sizeof(p->szName));
-	p->nPosition = SatPosition_Get(nOrbital);
+	p->nPosition = GetFrom(OpenTunerOf(szSource, nIndex, FALSE), nOrbital);
 	(*pnCount)++;
 }
 
@@ -103,6 +112,11 @@ static int __cdecl Compare(const void * p1, const void * p2)
 }
 
 SATPOSITION * SatPosition_List(int * pnCount)
+{
+	return SatPosition_ListOf(v->szSourceName, v->ss.nSourceIndex, pnCount);
+}
+
+SATPOSITION * SatPosition_ListOf(const char * szSource, int nIndex, int * pnCount)
 {
 	SATPOSITION * pList = calloc(MAX_LIST, sizeof(SATPOSITION));
 	char szFolder[MAX_PATH], szPath[MAX_PATH * 2], * sz;
@@ -128,19 +142,19 @@ SATPOSITION * SatPosition_List(int * pnCount)
 			sprintf(szPath, "%s\\Satellites\\%s", szFolder, fd.cFileName);
 			GetPrivateProfileString("SATTYPE", "2", "", szName, sizeof(szName), szPath);
 			if (szName[0] != '\0' && strstr(szName, "dvb-c") == NULL)
-				Add(pList, pnCount, (int)GetPrivateProfileInt("SATTYPE", "1", -1, szPath), szName);
+				Add(szSource, nIndex, pList, pnCount, (int)GetPrivateProfileInt("SATTYPE", "1", -1, szPath), szName);
 		} while (FindNextFile(hFind, &fd));
 		FindClose(hFind);
 	}
-	if ((hKey = OpenTuner(FALSE)) != NULL)
+	if ((hKey = OpenTunerOf(szSource, nIndex, FALSE)) != NULL)
 	{
 		char szValue[32];
 		DWORD dwLength;
 
 		for (i = 0; dwLength = sizeof(szValue), RegEnumValue(hKey, i, szValue, &dwLength, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++)
 		{
-			if (SatPosition_Get(atoi(szValue)) != -1)
-				Add(pList, pnCount, atoi(szValue), "");
+			if (GetFrom(OpenTunerOf(szSource, nIndex, FALSE), atoi(szValue)) != -1)
+				Add(szSource, nIndex, pList, pnCount, atoi(szValue), "");
 		}
 		RegCloseKey(hKey);
 	}

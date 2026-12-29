@@ -188,6 +188,12 @@ After version 2.9:
   scrambled services with their PIDs, and the pictures. It goes on until the last satellite or until *Stop*, which also stops the motor.
   - The list has the satellites with a stored position. Assign the positions first in *File > DiSEqC Positioner*. Which ones are
     checked, the range, polarity and the other settings are kept for each profile.
+  - *Tuners...* is for dishes whose polarities or bands are connected to different tuners, for example an orthomode feed with one LNB for each
+    polarity. Open the window with the profile of one tuner, add the profiles of the others, and choose for each what it scans. One of them moves
+    the dish: the stored positions are the ones of that tuner, and only it sends commands to the motor. All tuners scan a satellite at the same time,
+    and the dish moves on when the last one has finished. Tuners of the same card take turns for the search itself, but not for what comes after it.
+  - TSReader runs in the background for each of the other tuners during the scan, so none of them may be in use by another window. *Tune* shows a transponder
+    of another tuner in a window with the profile of that tuner.
   - The motor always gets its commands while the tuner is set to horizontal, with 18 V.
   - A motor doesn't tell when it has arrived, so TSReader calculates the time from the distance and from *Dish speed*, 0.5 degrees per second at first. Enter the
     speed of your motor, better a bit less. *Dish is there* ends the wait.

@@ -13,6 +13,7 @@
 #include "positioner_ce.h"
 #include "blindscan_ce.h"
 #include "arcscan_ce.h"
+#include "arclink_ce.h"
 
 extern PVARIABLES v;
 extern BOOL (* ParseSourceModuleCommandLine)(PSOURCESTRUCT ss, char * szCommandLine, BOOL fQuiet);
@@ -717,6 +718,31 @@ static void FastFound(PSOURCECARRIER pCarrier, double dDone)
 }
 
 // The tuner is tuned to nFrequency. FALSE: not possible with this tuner, or something is wrong
+// The other tuners of the card may be searching for another TSReader, see arclink_ce.c. FALSE: stopped
+static BOOL WaitForCard()
+{
+	char szMessage[sizeof(state.szMessage)];
+	BOOL fWaited = FALSE;
+
+	while (!Tuner_BeginSearch(0))
+	{
+		if (!fWaited)
+		{
+			BlindScan_Lock();
+			strcpy(szMessage, state.szMessage);
+			BlindScan_Unlock();
+			BlindScan_SetText("Waiting for the search of another tuner of this card");
+		}
+		fWaited = TRUE;
+		if (fAbort)
+			return FALSE;
+		Wait(50);
+	}
+	if (fWaited)
+		BlindScan_SetText(szMessage);
+	return TRUE;
+}
+
 static BOOL SearchFast(int nSegment, int nFrequency, int nSymbolRate, int nFirstIF, int nLastIF, BOOL fLocked)
 {
 	int nFound;
@@ -724,7 +750,10 @@ static BOOL SearchFast(int nSegment, int nFrequency, int nSymbolRate, int nFirst
 	if (!Tuner_FastOpen(abs(nFrequency - segment[nSegment].nLNBFrequency) * 1000, nSymbolRate * 1000, &fAbort))
 		return FALSE;
 	nSearching = nSegment;
+	if (!WaitForCard())
+		return TRUE;
 	nFound = Tuner_FastSearch(nFirstIF * 1000, nLastIF * 1000, FastFound);
+	Tuner_EndSearch();
 	if (fAbort || nFound > 0 || (nFound == 0 && !fLocked))
 		return TRUE;
 	Tuner_FastClose();					// there is one at least, it has just been received
@@ -847,7 +876,13 @@ static char * SearchSegment(int nSegment)
 	}
 	dwStart = GetTickCount();
 	for (i = nFirstIF; i < nLastIF && szError == NULL && !fAbort; i += SEARCH_PIECE)
-		szError = SearchPiece(nSegment, i, min(nLastIF, i + SEARCH_PIECE), nFirstIF, nLastIF, dwStart);
+	{
+		if (WaitForCard())
+		{
+			szError = SearchPiece(nSegment, i, min(nLastIF, i + SEARCH_PIECE), nFirstIF, nLastIF, dwStart);
+			Tuner_EndSearch();
+		}
+	}
 	if (fLocked && fInside && nStandard == 0 && szError == NULL && !fAbort)
 	{
 		SOURCECARRIER carrier = {0};		// it has just been received, so it's there, also when the search has missed it
@@ -1147,10 +1182,8 @@ static void MakeSegments(int nFrom, int nTo, int nPolarity)
 }
 
 // The usual band for the LNB in use
-static void GetDefaultRange(int * pnFrom, int * pnTo)
+void BlindScan_GetRangeOfLNB(int nLNB, int * pnFrom, int * pnTo)
 {
-	int nLNB = v->ss.nLNBFrequency;
-
 	if (nLNB == 10750)
 		*pnFrom = 11700, *pnTo = 12200;
 	else if (nLNB == 9750 || nLNB == 10600)
@@ -1167,7 +1200,7 @@ void BlindScan_GetRange(int * pnFrom, int * pnTo)
 	*pnTo = v->nBlindScanTo;
 	MakeSegments(*pnFrom, *pnTo, SCAN_BOTH);
 	if (*pnFrom <= 0 || *pnTo <= *pnFrom || nSegments == 0)		// none yet, or for another LNB
-		GetDefaultRange(pnFrom, pnTo);
+		BlindScan_GetRangeOfLNB(v->ss.nLNBFrequency, pnFrom, pnTo);
 }
 
 static void CALLBACK StatusTimer(HWND hWnd, UINT uMsg, UINT_PTR nID, DWORD dwTime)
@@ -1334,6 +1367,11 @@ void BlindScan_Done(WPARAM wParam)
 
 	if (hScanThread == NULL || (LONG)wParam != nScanID)
 		return;							// the source has been taken for something else meanwhile
+	if (ArcLink_IsTuner())
+	{
+		ArcScan_Ended();				// the program ends soon, there's nothing to tune
+		return;
+	}
 	nTuneAfter = -1;
 	if (nItem >= 0 && nItem < state.nItems)
 		TuneItem(nItem);
@@ -1363,7 +1401,7 @@ int BlindScan_Tune(int nItem, BOOL fForce)
 	return SCAN_OK;
 }
 
-int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce)
+int BlindScan_CanTune(BOOL fForce)
 {
 	int nResult = BlindScan_IsSupported();
 
@@ -1371,10 +1409,24 @@ int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce)
 		return nResult;
 	if (BlindScan_IsActive() || Source_IsOpening() || Source_IsBusy())
 		return SCAN_BUSY;
-	if (!fForce && Record_IsActive())
-		return SCAN_RECORDING;
-	TuneThis(*pItem);
-	return SCAN_OK;
+	return !fForce && Record_IsActive() ? SCAN_RECORDING : SCAN_OK;
+}
+
+int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce)
+{
+	int nResult = BlindScan_CanTune(fForce);
+
+	if (nResult == SCAN_OK)
+		TuneThis(*pItem);
+	return nResult;
+}
+
+void BlindScan_TuneFirst(const SCANITEM * p)
+{
+	Signal_SetKnownType((p->nFrequency + 500) / 1000, p->nPolarity, (p->dwSymbolRate + 500) / 1000, p->nStandard, p->nModulation, p->nCodeRate);
+	SetTuning((p->nFrequency + 500) / 1000, p->nPolarity, (p->dwSymbolRate + 500) / 1000, p->nSwitchInput, p->nLNBFrequency, p->n22KHz, p->nVoltage, p->nStandard);
+	v->nDiSEqCPosition = -1;			// the dish stays where it is
+	v->fSkipTuneDialog = TRUE;
 }
 
 // ---- The window ----

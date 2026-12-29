@@ -45,6 +45,9 @@ void Tuner_ScanStop();							// has to be called at the end too
 // The same much faster, without the search of the driver: with the receiver chip itself, see fastscan_ce.h. Only for the cards
 // where that is known to work. In between nothing else may tune, and afterwards the source has to be tuned again for that.
 // *pfStop: ends everything early
+// Only one search at a time on a card with several tuners, also of another TSReader. FALSE: it's still another one's turn
+BOOL Tuner_BeginSearch(DWORD dwWait);
+void Tuner_EndSearch();					// same thread
 BOOL Tuner_FastOpen(DWORD dwFrequency, DWORD dwSymbolRate, volatile BOOL * pfStop);	// what it's tuned to: kHz after the LNB, symbols/s. FALSE: not here
 int Tuner_FastSearch(DWORD dwStart, DWORD dwStop, void (* Found)(PSOURCECARRIER pCarrier, double dDone));	// the number, -1: error. pCarrier NULL: only the part that is done
 BOOL Tuner_FastLock(PSOURCECARRIER pCarrier, DWORD dwTime);		// tunes to one of them, and the transport stream comes as usual

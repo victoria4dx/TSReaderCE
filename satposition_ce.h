@@ -18,6 +18,7 @@ int SatPosition_Get(int nOrbital);		// -1: none
 BOOL SatPosition_Set(int nOrbital, int nPosition);	// -1 removes it
 // The satellites in the lists and all with a position: first the eastern ones, then the western ones, in ascending order. Free it with free()
 SATPOSITION * SatPosition_List(int * pnCount);
+SATPOSITION * SatPosition_ListOf(const char * szModule, int nIndex, int * pnCount);	// of another tuner
 void SatPosition_Format(char * szText, int nOrbital);	// 58.0W
 
 #endif

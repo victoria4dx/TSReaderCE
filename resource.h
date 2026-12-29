@@ -1275,6 +1275,13 @@
 #define IDC_ARC_IGNORED                 1506
 #define IDC_ARC_IGNORED_LIST            1507
 #define IDC_ARC_REMOVE                  1508
+#define IDD_ARC_TUNERS                  1219
+#define IDC_ARC_TUNERS                  1509
+#define IDC_ARC_TUNERS_TEXT             1510
+#define IDC_ARC_TUNERS_LIST             1511
+#define IDC_ARC_PROFILE                 1512
+#define IDC_ARC_ADD                     1513
+#define IDC_ARC_MOTOR                   1514
 #define ID_FORWARD_DLL_BASE             50250
 #define ID_PLUGINS                      65530
 

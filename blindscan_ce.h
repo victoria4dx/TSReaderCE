@@ -112,6 +112,10 @@ void BlindScan_FormatItem(SCANITEM * p, char * szOutput, int nOutputSize);		// a
 void BlindScan_AddServices(HWND hWndTree, HTREEITEM hParent, SCANITEM * p);		// needs BlindScan_Lock() or a copy of its own
 char BlindScan_PolarityLetter(int nPolarity);
 void BlindScan_GetRange(int * pnFrom, int * pnTo);	// as the last time, or what fits the LNB
+void BlindScan_GetRangeOfLNB(int nLNBFrequency, int * pnFrom, int * pnTo);
+// Thread of the window, for arclink_ce.c
+int BlindScan_CanTune(BOOL fForce);		// SCAN_
+void BlindScan_TuneFirst(const SCANITEM * pItem);	// before the first tuning, instead of the dialog
 
 // The window
 void BlindScan_Show(HWND hWnd);

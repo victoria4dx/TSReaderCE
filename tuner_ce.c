@@ -740,6 +740,56 @@ typedef struct tagTBSI2C
 
 static FASTCHIP chip;
 static BOOL fFast;
+static HANDLE hSearchTurn, hChipTurn;	// for all programs of this user
+static char szTurnOf[MAX_PATH + 40];
+
+// Tuners that share a pair of chips have the same name: TBS6908A and B, C and D. For the drivers that search themselves it's the whole
+// card, as nobody knows what two searches at the same time do there
+static void OpenTurns()
+{
+	char szName[MAX_PATH + 40], szFull[MAX_PATH + 80], * sz = strstr(szModule, "_TBS69");
+	int i, nPair = 0;
+
+	if (sz != NULL)
+	{
+		for (i = 0; i < sizeof(fast) / sizeof(fast[0]); i++)
+			if (strstr(szModule, fast[i].szModule) != NULL)
+				nPair = i / 2 + 1;
+		sprintf(szName, "%.8s %d %d", sz + 1, nPair, nPair > 0 ? v->ss.nSourceIndex : 0);
+		szName[7] = ' ';				// not the letter of the tuner
+	}
+	else
+		sprintf(szName, "%s %d", szModule, v->ss.nSourceIndex);
+	if (hSearchTurn != NULL && strcmp(szName, szTurnOf) == 0)
+		return;
+	if (hSearchTurn != NULL)
+		CloseHandle(hSearchTurn);
+	if (hChipTurn != NULL)
+		CloseHandle(hChipTurn);
+	strcpy(szTurnOf, szName);
+	sprintf(szFull, "TSReaderCE search %s", szName);
+	hSearchTurn = CreateMutex(NULL, FALSE, szFull);
+	sprintf(szFull, "TSReaderCE chip %s", szName);
+	hChipTurn = CreateMutex(NULL, FALSE, szFull);
+}
+
+static BOOL WaitForTurn(HANDLE hMutex, DWORD dwWait)
+{
+	return hMutex == NULL || WaitForSingleObject(hMutex, dwWait) != WAIT_TIMEOUT;	// also when a program has ended without giving it back
+}
+
+BOOL Tuner_BeginSearch(DWORD dwWait)
+{
+	OpenTurns();
+	return WaitForTurn(hSearchTurn, dwWait);
+}
+
+void Tuner_EndSearch()
+{
+	if (hSearchTurn != NULL)
+		ReleaseMutex(hSearchTurn);
+}
+
 static void (* FastFound)(PSOURCECARRIER pCarrier, double dDone);
 
 static BOOL FastTransfer(void * pContext, BYTE bChip, const BYTE * pWrite, int nWrite, BYTE * pRead, int nRead)
@@ -787,11 +837,17 @@ static BOOL PrepareChip(FASTCHIP * p, IKsPropertySet * pProperties)
 
 BOOL Tuner_FastOpen(DWORD dwFrequency, DWORD dwSymbolRate, volatile BOOL * pfStop)
 {
+	BOOL fTurn;
+
 	Tuner_FastClose();
 	if (!PrepareChip(&chip, pTuner))
 		return FALSE;
 	chip.pfStop = pfStop;
+	OpenTurns();
+	fTurn = WaitForTurn(hChipTurn, 2000);	// it changes one bit of a register that also has one for the other tuner
 	fFast = Fast_Open(&chip, dwFrequency / 1000.0, dwSymbolRate / 1000000.0);
+	if (fTurn && hChipTurn != NULL)
+		ReleaseMutex(hChipTurn);
 	return fFast;
 }
 

@@ -13,6 +13,7 @@
 #include "still_ce.h"
 #include "satposition_ce.h"
 #include "arcscan_ce.h"
+#include "arclink_ce.h"
 
 extern PVARIABLES v;
 extern char gszAppName[];
@@ -34,6 +35,7 @@ static int nShownVersion, nShownRun, nShownRunning;
 static ARCSATELLITE * pSatellites;		// the ones in the list with the check boxes
 static int nSatellites;
 static ARCSETTINGS settings;
+static int nOther = -1;				// an item for ArcLink_Tune(), its tuner isn't free yet
 static char szSettingsProfile[MAX_PATH];
 static BOOL fFilling, fSelecting;
 
@@ -84,6 +86,21 @@ static void Save(HWND hDlg)
 	ArcScan_SaveSettings(&settings);
 }
 
+static void ShowTuners(HWND hDlg)
+{
+	char szText[MAX_PATH + 64], szMotor[MAX_PATH];
+
+	if (settings.nMotor == 0)
+		lstrcpyn(szMotor, v->szProfileName[0] != '\0' ? v->szProfileName : "Default", sizeof(szMotor));
+	else
+		lstrcpyn(szMotor, settings.tuner[settings.nMotor - 1].szProfile[0] != '\0' ? settings.tuner[settings.nMotor - 1].szProfile : "Default", sizeof(szMotor));
+	if (settings.nTuners == 0)
+		strcpy(szText, "Only this one");
+	else
+		sprintf(szText, "%d tuners, the dish is moved by %s", settings.nTuners + 1, szMotor);
+	SetDlgItemText(hDlg, IDC_ARC_TUNERS_TEXT, szText);
+}
+
 static void ShowOptions(HWND hDlg)
 {
 	char szText[32];
@@ -94,10 +111,11 @@ static void ShowOptions(HWND hDlg)
 	BlindScan_GetRange(&nFrom, &nTo);
 	SetDlgItemInt(hDlg, IDC_ARC_FROM, settings.nFrom > 0 ? settings.nFrom : nFrom, FALSE);
 	SetDlgItemInt(hDlg, IDC_ARC_TO, settings.nTo > 0 ? settings.nTo : nTo, FALSE);
-	SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_SETCURSEL, settings.nPolarity >= SCAN_VERTICAL && settings.nPolarity <= SCAN_BOTH ? settings.nPolarity : SCAN_BOTH, 0);
+	SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_SETCURSEL, settings.nPolarity >= SCAN_VERTICAL && settings.nPolarity <= SCAN_NONE ? settings.nPolarity : SCAN_BOTH, 0);
 	CheckDlgButton(hDlg, IDC_ARC_PEAK, settings.fPeak ? BST_CHECKED : BST_UNCHECKED);
 	sprintf(szText, "%d.%d", settings.nSpeed / 10, settings.nSpeed % 10);
 	SetDlgItemText(hDlg, IDC_ARC_SPEED, szText);
+	ShowTuners(hDlg);
 }
 
 static void SetRowText(HWND hWndList, int nRow, int nColumn, char * szText)
@@ -135,7 +153,7 @@ static void ShowSatellites(HWND hDlg)
 	int i;
 
 	free(pSatellites);
-	pSatellites = ArcScan_GetSatellites(&nSatellites);
+	pSatellites = ArcScan_GetSatellites(&settings, &nSatellites);
 	fFilling = TRUE;
 	SendMessage(hWndList, WM_SETREDRAW, FALSE, 0);
 	ListView_DeleteAllItems(hWndList);
@@ -378,7 +396,7 @@ static void SatelliteText(ARCSTATE * p, int nSatellite, char * szText)
 			strcat(szText, "  -  scanning...");
 		else if (pSatellite->nState == ARC_STOPPED)
 			strcat(szText, "  -  stopped");
-		else if (pSatellite->nState == ARC_FAILED)
+		else if (pSatellite->szError[0] != '\0')	// also when only one of the tuners had it
 			sprintf(szText + strlen(szText), "  -  %s", pSatellite->szError);
 	}
 }
@@ -615,11 +633,10 @@ static void EnableButtons(HWND hDlg)
 
 static void Update(HWND hDlg)
 {
-	static int nControls[] = {IDC_ARC_SATELLITES, IDC_ARC_ALL, IDC_ARC_NONE, IDC_ARC_FROM, IDC_ARC_TO, IDC_ARC_POLARITY, IDC_ARC_PEAK, IDC_ARC_SPEED, IDC_ARC_START};
+	static int nControls[] = {IDC_ARC_SATELLITES, IDC_ARC_ALL, IDC_ARC_NONE, IDC_ARC_FROM, IDC_ARC_TO, IDC_ARC_POLARITY, IDC_ARC_PEAK, IDC_ARC_SPEED, IDC_ARC_START, IDC_ARC_TUNERS};
 	ARCSTATE * p = ArcScan_Lock();
 	char szText[400], szOld[400];
-	int i, nPercent, nWaiting = ArcPicture_GetWaiting(), nRunning = ArcScan_IsRunning();
-	BOOL fMoving = p->fMoving;
+	int i, nPercent, nWaiting = ArcScan_GetWaiting(), nRunning = ArcScan_IsRunning();
 
 	if (p->nVersion != nShownVersion)
 	{
@@ -644,7 +661,7 @@ static void Update(HWND hDlg)
 			EnableWindow(GetDlgItem(hDlg, nControls[i]), !nRunning);
 	}
 	EnableWindow(GetDlgItem(hDlg, IDC_ARC_STOP), nRunning);
-	EnableWindow(GetDlgItem(hDlg, IDC_ARC_THERE), nRunning && fMoving);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARC_THERE), nRunning && ArcScan_IsMoving());
 	EnableButtons(hDlg);
 }
 
@@ -673,6 +690,16 @@ static void StartButton(HWND hDlg)
 			"Check the satellites that you want to scan first.", gszAppName, MB_ICONINFORMATION);
 	else
 	{
+		BOOL fScans = settings.nPolarity != SCAN_NONE;
+
+		for (i = 0; i < settings.nTuners; i++)
+			fScans |= settings.tuner[i].nPolarity != SCAN_NONE;
+		if (!fScans)
+		{
+			MessageBox(hDlg, "None of the tuners scans. Choose a polarity for at least one of them.", gszAppName, MB_ICONINFORMATION);
+			free(p);
+			return;
+		}
 		if (settings.nFrom <= 0 || settings.nTo <= 0)
 			nResult = SCAN_BAD_RANGE;
 		else
@@ -684,6 +711,42 @@ static void StartButton(HWND hDlg)
 	}
 	free(p);
 	Update(hDlg);
+}
+
+// The transponder of another tuner is shown by a TSReader with its profile
+static void TuneOther(HWND hDlg)
+{
+	char szProfile[MAX_PATH], szText[MAX_PATH + 300];
+	int nTuner, nResult;
+	SCANITEM item;
+	ARCSTATE * p;
+
+	if (nOther == -1)
+		nOther = ArcScan_TakeOther();
+	if (nOther == -1)
+		return;
+	p = ArcScan_Lock();
+	nTuner = nOther < p->nItems ? p->ppItems[nOther]->nTuner : 0;
+	if (nTuner > 0)
+	{
+		item = p->ppItems[nOther]->item;
+		memset(&item.psi, 0, sizeof(item.psi));
+		lstrcpyn(szProfile, ArcScan_GetProfileOf(nTuner), sizeof(szProfile));
+	}
+	ArcScan_Unlock();
+	if (nTuner > 0 && ArcLink_HasTuner(szProfile))
+		return;							// later, see WM_TIMER
+	nOther = -1;
+	if (nTuner == 0)
+		return;
+	nResult = ArcLink_Tune(szProfile, &item, FALSE);
+	if (nResult == SCAN_RECORDING)
+		nResult = Confirm(hDlg, "A recording is running in the window of this tuner and would be stopped. Do you want to go on?") ? ArcLink_Tune(szProfile, &item, TRUE) : SCAN_OK;
+	if (nResult != SCAN_OK)
+	{
+		sprintf(szText, "The TSReader window with the profile %s couldn't tune it. %s", szProfile[0] != '\0' ? szProfile : "Default", BlindScan_ErrorText(nResult));
+		MessageBox(hDlg, szText, gszAppName, MB_ICONINFORMATION);
+	}
 }
 
 static void TuneButton(HWND hDlg)
@@ -707,7 +770,12 @@ static void TuneButton(HWND hDlg)
 	nResult = ArcScan_Tune(nItem, FALSE);
 	if (nResult == SCAN_RECORDING)
 		nResult = Confirm(hDlg, "A recording is running and would be stopped. Do you want to go on?") ? ArcScan_Tune(nItem, TRUE) : SCAN_OK;
-	if (nResult != SCAN_OK)
+	if (nResult == ARC_TUNE_OTHER)
+	{
+		nOther = nItem;
+		TuneOther(hDlg);
+	}
+	else if (nResult != SCAN_OK)
 		ShowError(hDlg, nResult);
 	Update(hDlg);
 }
@@ -792,6 +860,293 @@ static BOOL CALLBACK IgnoredDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 	return FALSE;
 }
 
+// ---- The tuners ----
+
+static ARCSETTINGS edited;
+static int nOwnLNB;						// MHz, of this program
+static ARCPROFILE * pProfiles;
+static int nProfiles;
+static BOOL fShowingTuner;
+static char * szPolarity[4] = {"V / R", "H / L", "Both", "Nothing"};
+
+static ARCPROFILE * ProfileOf(int nTuner)	// NULL: doesn't exist any more
+{
+	const char * szName = nTuner == 0 ? v->szProfileName : edited.tuner[nTuner - 1].szProfile;
+	int i;
+
+	for (i = 0; i < nProfiles; i++)
+		if (_stricmp(pProfiles[i].szName, szName) == 0)
+			return &pProfiles[i];
+	return NULL;
+}
+
+// "3.7m C-V #1 [2]  (TBS6908B, device 0)"
+static void TunerText(const ARCPROFILE * p, char * szText)
+{
+	char szModule[MAX_PATH], * sz;
+
+	lstrcpyn(szModule, strstr(p->szModule, "BDASource_") != NULL ? strstr(p->szModule, "BDASource_") + 10 : p->szModule, sizeof(szModule));
+	if ((sz = strrchr(szModule, '.')) != NULL)
+		*sz = '\0';
+	sprintf(szText, "%s  (%s, device %d)", p->szName[0] != '\0' ? p->szName : "Default", szModule, p->nIndex);
+}
+
+static int SelectedTuner(HWND hDlg)
+{
+	return ListView_GetNextItem(GetDlgItem(hDlg, IDC_ARC_TUNERS_LIST), -1, LVNI_SELECTED);
+}
+
+static void ShowTuner(HWND hDlg, int nTuner)	// its row
+{
+	HWND hWndList = GetDlgItem(hDlg, IDC_ARC_TUNERS_LIST);
+	const ARCTUNER * p = nTuner > 0 ? &edited.tuner[nTuner - 1] : NULL;
+	int nPolarity = p != NULL ? p->nPolarity : edited.nPolarity;
+	ARCPROFILE * pProfile = ProfileOf(nTuner);
+	char szText[MAX_PATH * 2 + 32];
+
+	if (pProfile != NULL)
+		TunerText(pProfile, szText);
+	else
+		sprintf(szText, "%s  (missing)", p != NULL && p->szProfile[0] != '\0' ? p->szProfile : "Default");
+	SetRowText(hWndList, nTuner, 0, szText);
+	SetRowText(hWndList, nTuner, 1, szPolarity[nPolarity & 3]);
+	sprintf(szText, "%d - %d", p != NULL ? p->nFrom : edited.nFrom, p != NULL ? p->nTo : edited.nTo);
+	SetRowText(hWndList, nTuner, 2, nPolarity == SCAN_NONE ? "" : szText);
+	SetRowText(hWndList, nTuner, 3, nTuner == edited.nMotor ? "yes" : "");
+}
+
+static void ShowSelected(HWND hDlg)
+{
+	static int nControls[] = {IDC_ARC_POLARITY, IDC_ARC_FROM, IDC_ARC_TO, IDC_ARC_MOTOR};
+	int i, nTuner = SelectedTuner(hDlg);
+
+	for (i = 0; i < sizeof(nControls) / sizeof(nControls[0]); i++)
+		EnableWindow(GetDlgItem(hDlg, nControls[i]), nTuner != -1);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARC_REMOVE), nTuner > 0);
+	if (nTuner == -1)
+		return;
+	fShowingTuner = TRUE;
+	SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_SETCURSEL, nTuner > 0 ? edited.tuner[nTuner - 1].nPolarity : edited.nPolarity, 0);
+	SetDlgItemInt(hDlg, IDC_ARC_FROM, nTuner > 0 ? edited.tuner[nTuner - 1].nFrom : edited.nFrom, FALSE);
+	SetDlgItemInt(hDlg, IDC_ARC_TO, nTuner > 0 ? edited.tuner[nTuner - 1].nTo : edited.nTo, FALSE);
+	CheckDlgButton(hDlg, IDC_ARC_MOTOR, nTuner == edited.nMotor ? BST_CHECKED : BST_UNCHECKED);
+	fShowingTuner = FALSE;
+}
+
+static void ChangeSelected(HWND hDlg)
+{
+	int nTuner = SelectedTuner(hDlg);
+	int nPolarity = (int)SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_GETCURSEL, 0, 0);
+	int nFrom = GetDlgItemInt(hDlg, IDC_ARC_FROM, NULL, FALSE), nTo = GetDlgItemInt(hDlg, IDC_ARC_TO, NULL, FALSE);
+
+	if (fShowingTuner || nTuner == -1)
+		return;
+	if (nTuner > 0)
+	{
+		edited.tuner[nTuner - 1].nPolarity = nPolarity;
+		edited.tuner[nTuner - 1].nFrom = nFrom;
+		edited.tuner[nTuner - 1].nTo = nTo;
+	}
+	else
+	{
+		edited.nPolarity = nPolarity;
+		edited.nFrom = nFrom;
+		edited.nTo = nTo;
+	}
+	ShowTuner(hDlg, nTuner);
+}
+
+static void ShowAllTuners(HWND hDlg, int nSelect)
+{
+	HWND hWndList = GetDlgItem(hDlg, IDC_ARC_TUNERS_LIST), hWndCombo = GetDlgItem(hDlg, IDC_ARC_PROFILE);
+	char szText[MAX_PATH * 2 + 32];
+	int i, j;
+
+	ListView_DeleteAllItems(hWndList);
+	for (i = 0; i <= edited.nTuners; i++)
+	{
+		LVITEM lvi = {0};
+
+		lvi.iItem = i;
+		ListView_InsertItem(hWndList, &lvi);
+		ShowTuner(hDlg, i);
+	}
+	ListView_SetItemState(hWndList, nSelect, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+	// The ones that can be added. Two profiles may be for the same tuner
+	SendMessage(hWndCombo, CB_RESETCONTENT, 0, 0);
+	for (i = 0; i < nProfiles; i++)
+	{
+		for (j = 0; j <= edited.nTuners; j++)
+		{
+			ARCPROFILE * p = ProfileOf(j);
+
+			if (p != NULL && p->nIndex == pProfiles[i].nIndex && _stricmp(p->szModule, pProfiles[i].szModule) == 0)
+				break;
+		}
+		if (j <= edited.nTuners || strstr(pProfiles[i].szModule, "BDASource") == NULL)
+			continue;
+		TunerText(&pProfiles[i], szText);
+		SendMessage(hWndCombo, CB_SETITEMDATA, SendMessage(hWndCombo, CB_ADDSTRING, 0, (LPARAM)szText), i);
+	}
+	SendMessage(hWndCombo, CB_SETCURSEL, 0, 0);
+	EnableWindow(GetDlgItem(hDlg, IDC_ARC_ADD), SendMessage(hWndCombo, CB_GETCOUNT, 0, 0) > 0 && edited.nTuners < ARC_MAX_TUNERS - 1);
+	ShowSelected(hDlg);
+}
+
+static void AddTuner(HWND hDlg)
+{
+	HWND hWndCombo = GetDlgItem(hDlg, IDC_ARC_PROFILE);
+	int nRow = (int)SendMessage(hWndCombo, CB_GETCURSEL, 0, 0);
+	ARCTUNER * p = &edited.tuner[edited.nTuners];
+	ARCPROFILE * pProfile;
+
+	if (nRow == CB_ERR || edited.nTuners == ARC_MAX_TUNERS - 1)
+		return;
+	pProfile = &pProfiles[SendMessage(hWndCombo, CB_GETITEMDATA, nRow, 0)];
+	lstrcpyn(p->szProfile, pProfile->szName, sizeof(p->szProfile));
+	p->nPolarity = pProfile->nPolarity;	// of its last transponder: an LNB with one connector for each has always the same
+	if (pProfile->nLNBFrequency == nOwnLNB && edited.nFrom > 0)
+	{
+		p->nFrom = edited.nFrom;
+		p->nTo = edited.nTo;
+		if (edited.nTuners == 0 && edited.nPolarity == SCAN_BOTH)
+			edited.nPolarity = p->nPolarity == SCAN_VERTICAL ? SCAN_HORIZONTAL : SCAN_VERTICAL;
+	}
+	else
+		BlindScan_GetRangeOfLNB(pProfile->nLNBFrequency, &p->nFrom, &p->nTo);
+	ShowAllTuners(hDlg, ++edited.nTuners);
+}
+
+static void RemoveTuner(HWND hDlg)
+{
+	int nTuner = SelectedTuner(hDlg);
+
+	if (nTuner <= 0)
+		return;
+	memmove(&edited.tuner[nTuner - 1], &edited.tuner[nTuner], (edited.nTuners - nTuner) * sizeof(ARCTUNER));
+	edited.nTuners--;
+	if (edited.nMotor == nTuner)
+		edited.nMotor = 0;
+	else if (edited.nMotor > nTuner)
+		edited.nMotor--;
+	ShowAllTuners(hDlg, nTuner - 1);
+}
+
+static BOOL CheckTuners(HWND hDlg)
+{
+	char szText[MAX_PATH + 100];
+	int i;
+
+	for (i = 0; i <= edited.nTuners; i++)
+	{
+		int nFrom = i > 0 ? edited.tuner[i - 1].nFrom : edited.nFrom, nTo = i > 0 ? edited.tuner[i - 1].nTo : edited.nTo;
+		int nPolarity = i > 0 ? edited.tuner[i - 1].nPolarity : edited.nPolarity;
+		const char * szName = i > 0 ? edited.tuner[i - 1].szProfile : v->szProfileName;
+
+		if (nPolarity == SCAN_NONE || (nFrom > 0 && nFrom < nTo))
+			continue;
+		sprintf(szText, "The range of %s isn't valid.", szName[0] != '\0' ? szName : "Default");
+		ListView_SetItemState(GetDlgItem(hDlg, IDC_ARC_TUNERS_LIST), i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		MessageBox(hDlg, szText, gszAppName, MB_ICONINFORMATION);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL CALLBACK TunersDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	static struct { char * szTitle; int nWidth; } column[4] = {{"Tuner", 162}, {"Scans", 34}, {"MHz", 56}, {"Motor", 32}};
+	HWND hWndList = GetDlgItem(hDlg, IDC_ARC_TUNERS_LIST);
+	int i;
+
+	switch (uMsg)
+	{
+	case WM_INITDIALOG:
+		ListView_SetExtendedListViewStyle(hWndList, LVS_EX_FULLROWSELECT);
+		for (i = 0; i < 4; i++)
+		{
+			LV_COLUMN lvc = {0};
+			RECT rc = {0, 0, column[i].nWidth, 1};
+
+			MapDialogRect(hDlg, &rc);
+			lvc.mask = LVCF_TEXT | LVCF_WIDTH;
+			lvc.cx = rc.right;
+			lvc.pszText = column[i].szTitle;
+			ListView_InsertColumn(hWndList, i, &lvc);
+			SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_ADDSTRING, 0, (LPARAM)szPolarity[i]);
+		}
+		nOwnLNB = v->ss.nLNBFrequency;
+		pProfiles = ArcScan_ListProfiles(&nProfiles);
+		// What is saved may be older than the source that is open now
+		if (ProfileOf(0) != NULL)
+		{
+			ARCPROFILE * p = ProfileOf(0);
+
+			lstrcpyn(p->szModule, strrchr(v->szSourceName, '\\') != NULL ? strrchr(v->szSourceName, '\\') + 1 : v->szSourceName, sizeof(p->szModule));
+			p->nIndex = v->ss.nSourceIndex;
+		}
+		ShowAllTuners(hDlg, 0);
+		return TRUE;
+	case WM_NOTIFY:
+		if (((NMHDR *)lParam)->idFrom == IDC_ARC_TUNERS_LIST && ((NMHDR *)lParam)->code == LVN_ITEMCHANGED && (((NMLISTVIEW *)lParam)->uChanged & LVIF_STATE))
+			ShowSelected(hDlg);
+		return TRUE;
+	case WM_COMMAND:
+		switch (LOWORD(wParam))
+		{
+		case IDC_ARC_POLARITY:
+			if (HIWORD(wParam) == CBN_SELCHANGE)
+				ChangeSelected(hDlg);
+			break;
+		case IDC_ARC_FROM:
+		case IDC_ARC_TO:
+			if (HIWORD(wParam) == EN_CHANGE)
+				ChangeSelected(hDlg);
+			break;
+		case IDC_ARC_MOTOR:
+			if (SelectedTuner(hDlg) != -1)	// always exactly one
+			{
+				edited.nMotor = IsDlgButtonChecked(hDlg, IDC_ARC_MOTOR) == BST_CHECKED ? SelectedTuner(hDlg) : 0;
+				for (i = 0; i <= edited.nTuners; i++)
+					ShowTuner(hDlg, i);
+				ShowSelected(hDlg);
+			}
+			break;
+		case IDC_ARC_ADD:
+			AddTuner(hDlg);
+			break;
+		case IDC_ARC_REMOVE:
+			RemoveTuner(hDlg);
+			break;
+		case IDOK:
+			if (!CheckTuners(hDlg))
+				break;
+			// Fall through
+		case IDCANCEL:
+			EndDialog(hDlg, LOWORD(wParam) == IDOK);
+			break;
+		}
+		return TRUE;
+	case WM_DESTROY:
+		free(pProfiles);
+		pProfiles = NULL;
+		nProfiles = 0;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static void TunersButton(HWND hDlg)
+{
+	Save(hDlg);							// ShowOptions() reads them again
+	edited = settings;
+	if (DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_ARC_TUNERS), hDlg, TunersDlgProc) != TRUE)
+		return;
+	ArcScan_SaveSettings(&edited);
+	ShowOptions(hDlg);
+	ShowSatellites(hDlg);				// they belong to the tuner that moves the dish
+}
+
 static void ContextMenu(HWND hDlg, HWND hWnd, int x, int y)
 {
 	HWND hWndTree = GetDlgItem(hDlg, IDC_ARC_TREE), hWndList = GetDlgItem(hDlg, IDC_ARC_PICTURES);
@@ -833,7 +1188,7 @@ static void Place(HWND hDlg, int nID, int x, int y, int nW, int nH)
 static void LayOut(HWND hDlg)
 {
 	static struct { int nID, x, y, nW, nH; } control[] = {
-		{IDC_ARC_ALL, 5, 124, 38, 14}, {IDC_ARC_NONE, 47, 124, 38, 14}, {IDC_ARC_COUNT, 90, 121, 76, 8},
+		{IDC_ARC_ALL, 5, 144, 38, 14}, {IDC_ARC_NONE, 47, 144, 38, 14}, {IDC_ARC_COUNT, 90, 141, 76, 8}, {IDC_ARC_TUNERS, 5, 125, 38, 14}, {IDC_ARC_TUNERS_TEXT, 47, 126, 119, 17},
 		{IDC_ARC_LABEL_RANGE, 5, 103, 34, 8}, {IDC_ARC_FROM, 42, 105, 32, 12}, {IDC_ARC_LABEL_TO, 78, 103, 10, 8}, {IDC_ARC_TO, 90, 105, 32, 12}, {IDC_ARC_LABEL_MHZ, 126, 103, 18, 8},
 		{IDC_ARC_LABEL_POLARITY, 5, 87, 34, 8}, {IDC_ARC_POLARITY, 42, 89, 48, 60}, {IDC_ARC_LABEL_SPEED, 5, 70, 40, 8}, {IDC_ARC_SPEED, 48, 72, 24, 12},
 		{IDC_ARC_LABEL_DEGREES, 76, 70, 90, 8}, {IDC_ARC_PEAK, 5, 57, 160, 10}, {IDC_ARC_START, 5, 39, 50, 14}, {IDC_ARC_STOP, 59, 39, 50, 14}, {IDC_ARC_THERE, 113, 39, 53, 14}};
@@ -846,7 +1201,7 @@ static void LayOut(HWND hDlg)
 #define Y(n) MulDiv(n, rcUnit.bottom, 1000)
 	if (rc.right < X(200) || rc.bottom < Y(180))
 		return;
-	Place(hDlg, IDC_ARC_SATELLITES, X(5), Y(5), X(161), rc.bottom - Y(124 + 5 + 4));
+	Place(hDlg, IDC_ARC_SATELLITES, X(5), Y(5), X(161), rc.bottom - Y(144 + 5 + 4));
 	for (i = 0; i < sizeof(control) / sizeof(control[0]); i++)	// y: from the bottom
 		Place(hDlg, control[i].nID, X(control[i].x), rc.bottom - Y(control[i].y), X(control[i].nW), Y(control[i].nH));
 	nLeft = X(173);
@@ -878,7 +1233,7 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			HDC hDC = GetDC(hDlg);
 			LV_COLUMN lvc = {0};
 			RECT rc = {0, 0, 126, 1};
-			int nDPI = GetDeviceCaps(hDC, LOGPIXELSX);
+			int i, nDPI = GetDeviceCaps(hDC, LOGPIXELSX);
 
 			ReleaseDC(hDlg, hDC);
 			hDlgArc = hDlg;
@@ -901,9 +1256,8 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			ListView_SetIconSpacing(hWndPictures, nImageWidth + MulDiv(12, nDPI, 96), nImageHeight + MulDiv(40, nDPI, 96));
 			ListView_EnableGroupView(hWndPictures, TRUE);
 			Text_SetTreeFont(GetDlgItem(hDlg, IDC_ARC_TREE));
-			SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_ADDSTRING, 0, (LPARAM)"V / R");
-			SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_ADDSTRING, 0, (LPARAM)"H / L");
-			SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_ADDSTRING, 0, (LPARAM)"Both");
+			for (i = 0; i < 4; i++)
+				SendDlgItemMessage(hDlg, IDC_ARC_POLARITY, CB_ADDSTRING, 0, (LPARAM)szPolarity[i]);
 			LayOut(hDlg);
 			ShowOptions(hDlg);
 			ShowSatellites(hDlg);
@@ -914,6 +1268,7 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		return TRUE;
 	case WM_TIMER:
 		Update(hDlg);
+		TuneOther(hDlg);
 		return TRUE;
 	case WM_ACTIVATE:
 		if (LOWORD(wParam) != WA_INACTIVE && hDlgArc != NULL)
@@ -925,7 +1280,7 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		return TRUE;
 	case WM_GETMINMAXINFO:
 		{
-			RECT rc = {0, 0, 450, 230};
+			RECT rc = {0, 0, 450, 250};
 
 			MapDialogRect(hDlg, &rc);
 			((MINMAXINFO *)lParam)->ptMinTrackSize.x = rc.right;
@@ -1003,6 +1358,9 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		case IDC_ARC_IGNORE:
 			IgnoreButton(hDlg);
 			break;
+		case IDC_ARC_TUNERS:
+			TunersButton(hDlg);
+			break;
 		case IDC_ARC_IGNORED:
 			DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_ARC_IGNORED), hDlg, IgnoredDlgProc);
 			Update(hDlg);
@@ -1035,6 +1393,7 @@ static BOOL CALLBACK ArcDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 		Save(hDlg);
 		hDlgArc = NULL;
+		nOther = -1;
 		ListView_SetImageList(GetDlgItem(hDlg, IDC_ARC_PICTURES), NULL, LVSIL_NORMAL);
 		ImageList_Destroy(hImages);
 		hImages = NULL;
@@ -1075,6 +1434,7 @@ void ArcScan_Close()
 {
 	if (hDlgArc != NULL)
 		DestroyWindow(hDlgArc);
+	ArcLink_Close();
 	ArcPicture_Close();
 }
 

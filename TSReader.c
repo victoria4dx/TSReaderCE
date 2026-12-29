@@ -133,6 +133,7 @@ BOOL CALLBACK SaveEPGDataDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
 #include "signal_ce.h"
 #include "blindscan_ce.h"
 #include "arcscan_ce.h"
+#include "arclink_ce.h"
 #include "remote_stream_ce.h"
 #include "positioner_ce.h"
 #include "record_ce.h"
@@ -349,6 +350,11 @@ static void SourceDidntInitialize(HWND hDlg)
 	char * szModule = strrchr(v->szSourceName, '\\');
 	BOOL fAsk = TRUE;
 
+	if (ArcLink_IsTuner())
+	{
+		ArcLink_Fail("The tuner couldn't be opened. It may be in use by another program.");
+		return;
+	}
 #ifdef PRO
 	fAsk = !Remote_IsUnattended(NULL);
 #endif PRO
@@ -373,6 +379,8 @@ void SaveSettings()
 	DWORD dwDisposition;
 	char szKeyName[MAX_PATH];
 
+	if (ArcLink_IsTuner())
+		return;							// they belong to the user, this is only a helper of another window
 	lstrcpy(szKeyName, gszKeyName);
 	if (lstrlen(v->szProfileName))
 	{
@@ -21932,7 +21940,8 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 						v->nPMTTimeoutCounter = PMT_TIMEOUT;
 				}
 #endif LITE
-				LoadPlugins(hWnd);
+				if (!ArcLink_IsTuner())
+					LoadPlugins(hWnd);
 				if (!IsWindow(hWnd))
 					return FALSE;				// closed while a plugin showed a message
 				StartIncomingTSDataThread();
@@ -22114,6 +22123,8 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 	case WM_RECORDING_ERROR:
 		RecordingError(hWnd);
 		break;
+	case WM_COPYDATA:
+		return ArcLink_CopyData((COPYDATASTRUCT *)lParam);
 	case WM_BLINDSCAN:
 		BlindScan_Done(wParam);
 		break;
@@ -23783,7 +23794,9 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 #ifdef PRO
 	BOOL fUnattended = Remote_IsUnattended(NULL);
 
-	Remote_Start();						// before the source: it may ask something
+	ArcLink_StartThreads();
+	if (!ArcLink_IsTuner())				// the app doesn't have to know it
+		Remote_Start();					// before the source: it may ask something
 #else
 	const BOOL fUnattended = FALSE;
 #endif
@@ -23795,7 +23808,7 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 		if (ParseSourceModuleCommandLine(&v->ss, szCmdLinePtr, FALSE) == TRUE)
 #endif LITE
 		{
-			if (fUnattended || DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_LICENSE), NULL, LicenseDlgProc) == TRUE)
+			if (fUnattended || ArcLink_IsWindow() || DialogBox(v->hInstance, MAKEINTRESOURCE(IDD_LICENSE), NULL, LicenseDlgProc) == TRUE)
 			{
 				LoadOtherModules();
 				LoadOutputModules();
@@ -23831,6 +23844,7 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 								Retune_First();
 							SendMessage(v->hWndMainWindow, WM_ACTIVATE, WA_ACTIVE, 0);	// starts the source, also behind other windows
 						}
+						ArcLink_SourceIsLoaded();
 #ifndef _DEBUG
  #define CATCH_ERRORS
 #endif _DEBUG
@@ -24029,8 +24043,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 
 	// In memory of Rod Hewitt KG6TTD (G6TTD) - waits for the Continue button. Can be turned off in the Settings menu
 #ifdef PRO
-	if (Remote_IsUnattended(szCmdLinePtr))
-		;								// started from the app, nobody could press the button
+	ArcLink_Check(szCmdLinePtr);
+	if (Remote_IsUnattended(szCmdLinePtr) || ArcLink_IsWindow())
+		;								// started from the app, nobody could press the button, or from another window
 	else
 #endif PRO
 	if (!MemorialSplash_IsHidden())
@@ -24152,12 +24167,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLi
 #endif LITE
 	if (fOK == TRUE)
 	{
+		ArcLink_PrepareSettings();
 #ifdef PRO
 		if (lstrlen(v->szProfileName))
 		{
 			lstrcat(gszMainClass, ".");
 			lstrcat(gszMainClass, v->szProfileName);
 		}
+		if (ArcLink_IsTuner())
+			lstrcat(gszMainClass, "|tuner");	// it isn't a window of this profile for the others
 
 		if (CheckHASP() == FALSE)
 			goto PreDeInitVariables;

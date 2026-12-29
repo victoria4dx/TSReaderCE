@@ -1,6 +1,7 @@
 // arcscan_ce.c - "Blindscan the Arc", see arcscan_ce.h
 //
-// The settings are in the key ArcScan of the profile. In its key Ignored each transponder is a value: "3020 4160000 H 29994" with its name
+// The settings are in the key ArcScan of the profile. In its key Ignored each transponder is a value: "3020 4160000 H 29994" with its name.
+// The other tuners are the values Tuner1, Tuner2 ...: "V 3700 4200 3.7m C-V #1"
 #include <windows.h>
 #include <commctrl.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #include "satposition_ce.h"
 #include "blindscan_ce.h"
 #include "arcscan_ce.h"
+#include "arclink_ce.h"
 
 extern PVARIABLES v;
 extern char gszKeyName[];
@@ -30,7 +32,11 @@ static ARCSETTINGS settings;			// of the run
 static int nTuneItem = -1;				// the run is only for this one, no scan
 static BOOL fRunning;
 static volatile BOOL fDishIsThere;
-static int nPart, nPercentFirst, nPercentPart;	// of the satellite: the search for peaking is a part of it too
+static int nPercentFirst, nPercentPart;	// of the satellite: the search for peaking is a part of it too
+static BOOL fSearching;					// the tuners scan, otherwise the dish moves or is being peaked
+static BOOL fOwnWork;					// this tuner has something to do
+static int nOtherItem = -1;				// see ArcScan_TakeOther()
+static char szOwner[MAX_PATH];			// this program is one of the others: the profile of the window
 
 // Where the dish has been sent by ArcScan_Run(), -1: not known. It counts as long as nobody else has moved it
 static int nDishOrbital = -1;
@@ -62,17 +68,23 @@ BOOL ArcScan_IsRunning()
 
 // ---- Settings ----
 
-static HKEY OpenKey(char * szSubKey)
+static char * KeyOfProfile(const char * szProfile, char * szKey)	// MAX_PATH * 2 + 32
 {
-	char szKey[MAX_PATH * 2];
-	HKEY hKey;
-
 	lstrcpy(szKey, gszKeyName);
-	if (v->szProfileName[0] != '\0')
+	if (szProfile[0] != '\0')
 	{
 		lstrcat(szKey, "-");
-		lstrcat(szKey, v->szProfileName);
+		lstrcat(szKey, szProfile);
 	}
+	return szKey;
+}
+
+static HKEY OpenKey(char * szSubKey)
+{
+	char szKey[MAX_PATH * 2 + 32];
+	HKEY hKey;
+
+	KeyOfProfile(ArcLink_IsTuner() ? szOwner : v->szProfileName, szKey);
 	lstrcat(szKey, szSubKey);
 	return RegCreateKeyEx(v->hRegistryRoot, szKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL) == ERROR_SUCCESS ? hKey : NULL;
 }
@@ -89,13 +101,69 @@ static void WriteNumber(HKEY hKey, char * szName, int n)
 	RegSetValueEx(hKey, szName, 0, REG_DWORD, (BYTE *)&n, sizeof(n));
 }
 
+BOOL ArcScan_GetProfile(const char * szProfile, ARCPROFILE * p)
+{
+	char szKey[MAX_PATH * 2 + 32], szSource[MAX_PATH] = {0}, * sz;
+	DWORD dwType, dwSize = sizeof(szSource) - 1;
+	HKEY hKey;
+
+	memset(p, 0, sizeof(ARCPROFILE));
+	lstrcpyn(p->szName, szProfile, sizeof(p->szName));
+	if (RegOpenKeyEx(v->hRegistryRoot, KeyOfProfile(p->szName, szKey), 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+		return FALSE;
+	RegQueryValueEx(hKey, "SourceName", NULL, &dwType, (BYTE *)szSource, &dwSize);
+	sz = strrchr(szSource, '\\');
+	strcpy(p->szModule, sz != NULL ? sz + 1 : szSource);
+	p->nIndex = ReadNumber(hKey, "SourceIndex", 0);
+	p->nPolarity = ReadNumber(hKey, "LastPolarity", 0) == SCAN_HORIZONTAL ? SCAN_HORIZONTAL : SCAN_VERTICAL;
+	p->nLNBFrequency = ReadNumber(hKey, "LastLNBFrequency", 0);
+	RegCloseKey(hKey);
+	return TRUE;
+}
+
+static int __cdecl CompareProfiles(const void * p1, const void * p2)
+{
+	return _stricmp(((const ARCPROFILE *)p1)->szName, ((const ARCPROFILE *)p2)->szName);
+}
+
+ARCPROFILE * ArcScan_ListProfiles(int * pnCount)
+{
+	char szParent[MAX_PATH], szName[MAX_PATH], * szOwn;
+	ARCPROFILE * pList = NULL;
+	DWORD i, dwKeys = 0;
+	HKEY hKey;
+
+	*pnCount = 0;
+	lstrcpyn(szParent, gszKeyName, sizeof(szParent));
+	if ((szOwn = strrchr(szParent, '\\')) == NULL)
+		return NULL;
+	*szOwn++ = '\0';
+	if (RegOpenKeyEx(v->hRegistryRoot, szParent, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+		return NULL;
+	RegQueryInfoKey(hKey, NULL, NULL, NULL, &dwKeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	pList = calloc(dwKeys + 1, sizeof(ARCPROFILE));
+	for (i = 0; pList != NULL && i < dwKeys && RegEnumKey(hKey, i, szName, sizeof(szName)) == ERROR_SUCCESS; i++)
+	{
+		int nLength = (int)strlen(szOwn);
+
+		if (strncmp(szName, szOwn, nLength) == 0 && (szName[nLength] == '\0' || szName[nLength] == '-') &&
+			ArcScan_GetProfile(szName[nLength] == '-' ? szName + nLength + 1 : "", &pList[*pnCount]))
+			(*pnCount)++;
+	}
+	RegCloseKey(hKey);
+	if (pList != NULL)
+		qsort(pList, *pnCount, sizeof(ARCPROFILE), CompareProfiles);
+	return pList;
+}
+
 static char * szWindowValue[4] = {"WindowX", "WindowY", "WindowW", "WindowH"};
+static char cPolarities[] = "VHBN";		// SCAN_VERTICAL, SCAN_HORIZONTAL, SCAN_BOTH, SCAN_NONE
 
 void ArcScan_GetSettings(ARCSETTINGS * p)
 {
 	HKEY hKey = OpenKey("\\ArcScan");
 	DWORD dwType, dwSize = sizeof(p->szSatellites) - 1;
-	int i;
+	int i, nTuners;
 
 	memset(p, 0, sizeof(ARCSETTINGS));
 	p->nPolarity = -1;
@@ -114,6 +182,25 @@ void ArcScan_GetSettings(ARCSETTINGS * p)
 		p->szSatellites[0] = '\0';
 	for (i = 0; i < 4; i++)
 		p->nWindow[i] = ReadNumber(hKey, szWindowValue[i], 0);
+	nTuners = ReadNumber(hKey, "Tuners", 0);
+	p->nMotor = ReadNumber(hKey, "MotorTuner", 0);
+	for (i = 1; i <= nTuners && i < ARC_MAX_TUNERS; i++)
+	{
+		ARCTUNER * q = &p->tuner[p->nTuners];
+		char szName[16], szValue[MAX_PATH + 32] = {0}, cPolarity;
+		int nLength = 0;
+
+		sprintf(szName, "Tuner%d", i);
+		dwSize = sizeof(szValue) - 1;
+		if (RegQueryValueEx(hKey, szName, NULL, &dwType, (BYTE *)szValue, &dwSize) != ERROR_SUCCESS || dwType != REG_SZ ||
+			sscanf(szValue, "%c %d %d%n", &cPolarity, &q->nFrom, &q->nTo, &nLength) != 3 || szValue[nLength] != ' ' || strchr(cPolarities, cPolarity) == NULL)
+			break;						// the numbers of the ones after it wouldn't be right
+		q->nPolarity = (int)(strchr(cPolarities, cPolarity) - cPolarities);
+		lstrcpyn(q->szProfile, szValue + nLength + 1, sizeof(q->szProfile));
+		p->nTuners++;
+	}
+	if (p->nMotor < 0 || p->nMotor > p->nTuners)
+		p->nMotor = 0;
 	RegCloseKey(hKey);
 }
 
@@ -132,6 +219,20 @@ void ArcScan_SaveSettings(const ARCSETTINGS * p)
 	RegSetValueEx(hKey, "Satellites", 0, REG_SZ, (BYTE *)p->szSatellites, (DWORD)strlen(p->szSatellites) + 1);
 	for (i = 0; i < 4; i++)
 		WriteNumber(hKey, szWindowValue[i], p->nWindow[i]);
+	WriteNumber(hKey, "Tuners", p->nTuners);
+	WriteNumber(hKey, "MotorTuner", p->nMotor);
+	for (i = 1; i < ARC_MAX_TUNERS; i++)
+	{
+		const ARCTUNER * q = &p->tuner[i - 1];
+		char szName[16], szValue[MAX_PATH + 32];
+
+		sprintf(szName, "Tuner%d", i);
+		sprintf(szValue, "%c %d %d %s", cPolarities[q->nPolarity & 3], q->nFrom, q->nTo, q->szProfile);
+		if (i <= p->nTuners)
+			RegSetValueEx(hKey, szName, 0, REG_SZ, (BYTE *)szValue, (DWORD)strlen(szValue) + 1);
+		else
+			RegDeleteValue(hKey, szName);
+	}
 	RegCloseKey(hKey);
 }
 
@@ -149,14 +250,25 @@ static int __cdecl CompareSatellites(const void * p1, const void * p2)
 	return ArcOrder(((const ARCSATELLITE *)p2)->nOrbital) - ArcOrder(((const ARCSATELLITE *)p1)->nOrbital);
 }
 
-ARCSATELLITE * ArcScan_GetSatellites(int * pnCount)
+// The positions belong to the tuner with the motor
+static SATPOSITION * ListPositions(const ARCSETTINGS * pSettings, int * pnCount)
+{
+	ARCPROFILE profile;
+
+	if (pSettings->nMotor == 0)
+		return SatPosition_List(pnCount);
+	ArcScan_GetProfile(pSettings->tuner[pSettings->nMotor - 1].szProfile, &profile);
+	return SatPosition_ListOf(profile.szModule, profile.nIndex, pnCount);
+}
+
+ARCSATELLITE * ArcScan_GetSatellites(const ARCSETTINGS * pSettings, int * pnCount)
 {
 	SATPOSITION * pList;
 	ARCSATELLITE * p;
 	int i, j, nList;
 
 	*pnCount = 0;
-	pList = SatPosition_List(&nList);
+	pList = ListPositions(pSettings, &nList);
 	p = calloc(max(1, nList), sizeof(ARCSATELLITE));
 	for (i = 0; p != NULL && pList != NULL && i < nList; i++)
 	{
@@ -390,7 +502,7 @@ static DWORD GetWayTime(int nOrbital, int nSpeed)
 		nWay = abs(ArcOrder(nDishOrbital) - nHere);
 	else
 	{
-		SATPOSITION * pList = SatPosition_List(&nCount);
+		SATPOSITION * pList = ListPositions(&settings, &nCount);
 
 		for (i = 0; pList != NULL && i < nCount; i++)
 			if (pList[i].nPosition != -1)
@@ -401,10 +513,10 @@ static DWORD GetWayTime(int nOrbital, int nSpeed)
 	return DISH_START_TIME + (DWORD)(nWay * 1200.0 / nSpeed);
 }
 
-static char * MoveTo(int nSatellite)
+static char * MoveTo(int nSatellite, DWORD dwTime)
 {
 	ARCSATELLITE * p = &state.pSatellites[nSatellite];
-	DWORD dwStart, dwTime = GetWayTime(p->nOrbital, settings.nSpeed);
+	DWORD dwStart;
 	char szText[200], * szError;
 
 	BlindScan_SetText("Preparing the motor, 18 V");
@@ -414,7 +526,6 @@ static char * MoveTo(int nSatellite)
 	BlindScan_Wait(500);
 	if (BlindScan_IsStopping())
 		return NULL;
-	nDishOrbital = -1;
 	fDishIsThere = FALSE;
 	if (!Positioner_ScanGoto(p->nPosition))
 		return "The command for the motor couldn't be sent.";
@@ -432,9 +543,6 @@ static char * MoveTo(int nSatellite)
 		Positioner_ScanStop();
 		return NULL;
 	}
-	nDishOrbital = p->nOrbital;
-	GetTuner(szDishTuner);
-	nDishMoves = Positioner_GetMoves();
 	return NULL;
 }
 
@@ -502,20 +610,19 @@ static void SetPeak(ARCSATELLITE * p, char * szText)
 
 // One step after the other to the west while the SNR gets better or stays the same, then one step back. When the first one made it worse,
 // the same to the east
-static char * Peak(int nSatellite)
+static char * Peak(int nSatellite, int nPolarity)
 {
 	ARCSATELLITE * pSatellite = &state.pSatellites[nSatellite];
 	PEAK peak = {0};
 	double dStart, dBest, dNow = 0;
-	char szText[200], * szError;
+	char szText[200], * szError = NULL;
 	int nTurn;
 	BOOL fBad = FALSE;
 
 	BlindScan_SetText("Looking for the strongest signal");
-	nPercentFirst = 0;
-	nPercentPart = 25;
-	szError = BlindScan_SearchHere(SCAN_HORIZONTAL, TRUE);
-	if (szError == NULL && !BlindScan_IsStopping() && !BlindScan_GetStrongest(&peak.item))
+	if (nPolarity != SCAN_VERTICAL)
+		szError = BlindScan_SearchHere(SCAN_HORIZONTAL, TRUE);
+	if (nPolarity != SCAN_HORIZONTAL && szError == NULL && !BlindScan_IsStopping() && (nPolarity == SCAN_VERTICAL || !BlindScan_GetStrongest(&peak.item)))
 		szError = BlindScan_SearchHere(SCAN_VERTICAL, TRUE);
 	if (szError != NULL || BlindScan_IsStopping())
 		return szError;
@@ -573,7 +680,7 @@ static char * Peak(int nSatellite)
 	if (fBad)
 	{
 		SetPeak(pSatellite, "not peaked, back at the stored position");
-		return MoveTo(nSatellite);
+		return MoveTo(nSatellite, DISH_START_TIME);
 	}
 	if (peak.nSteps == 0)
 		sprintf(szText, "peaked: %s%.1f dB, was best already", peak.fRough ? "~" : "", dNow);
@@ -592,52 +699,426 @@ static void SetState(ARCSATELLITE * p, int nState, char * szError)
 	Changed(p);
 }
 
-char * ArcScan_Run()
+// ---- One tuner ----
+
+static char * DoJob(const ARCJOB * p)
+{
+	char * szError = NULL;
+
+	switch (p->nKind)
+	{
+	case ARC_JOB_MOVE:
+		szError = MoveTo(p->nSatellite, p->dwTime);
+		break;
+	case ARC_JOB_PEAK:
+		szError = Peak(p->nSatellite, p->nPolarity);
+		break;
+	case ARC_JOB_SEARCH:
+		szError = BlindScan_SearchHere(p->nPolarity, FALSE);
+		break;
+	}
+	return szError;
+}
+
+// This program is one of the other tuners: does what it's told until it's stopped
+static char * RunTuner()
+{
+	ArcLink_Ready();
+	while (!BlindScan_IsStopping())
+	{
+		ARCJOB job;
+		ARCDONE done = {0};
+		ARCSATELLITE * p;
+		char * szError;
+
+		if (!ArcLink_GetJob(&job))
+		{
+			BlindScan_Wait(30);
+			continue;
+		}
+		if (job.nSatellite < 0 || job.nSatellite >= state.nSatellites)
+			return "Wrong satellite";
+		p = &state.pSatellites[job.nSatellite];
+		ArcScan_Lock();
+		state.nCurrent = job.nSatellite;
+		p->nOrbital = job.nOrbital;
+		p->nPosition = job.nPosition;
+		p->nSkipped = 0;
+		p->szPeak[0] = '\0';
+		szIgnoredProfile[0] = '\1';		// read them again, the user may have changed them meanwhile
+		szIgnoredProfile[1] = '\0';
+		ArcScan_Unlock();
+		szError = DoJob(&job);
+		if (szError != NULL)
+			lstrcpyn(done.szError, szError, sizeof(done.szError));
+		strcpy(done.szPeak, p->szPeak);
+		done.nSkipped = p->nSkipped;
+		ArcLink_JobDone(&done);
+	}
+	return NULL;
+}
+
+// ---- All tuners. 0 is the one of this program ----
+
+typedef struct tagTUNER
+{
+	BOOL fUsed;							// in this run
+	BOOL fWorking;						// has got a job
+	BOOL fDropped;						// failed too often, the others go on
+	int nFailures;						// one after the other
+	char szError[200];					// of the last job
+} TUNER;
+
+static TUNER tuner[ARC_MAX_TUNERS];
+static char szRunError[400];
+
+#define MAX_FAILURES 2					// then the scan goes on without this tuner
+#define START_TIME 90000				// ms
+
+static int PolarityOf(int nTuner)
+{
+	return nTuner == 0 ? settings.nPolarity : settings.tuner[nTuner - 1].nPolarity;
+}
+
+const char * ArcScan_GetProfileOf(int nTuner)
+{
+	return settings.tuner[nTuner - 1].szProfile;
+}
+
+static void GetTunerName(int nTuner, char * szName, int nSize)
+{
+	const char * sz = nTuner == 0 ? v->szProfileName : settings.tuner[nTuner - 1].szProfile;
+
+	lstrcpyn(szName, sz[0] != '\0' ? sz : "Default", nSize);
+}
+
+static char * TunerError(int nTuner, const char * szError)
+{
+	char szName[128];
+
+	GetTunerName(nTuner, szName, sizeof(szName));
+	_snprintf(szRunError, sizeof(szRunError) - 1, nTuner == 0 ? "%s%s" : "%s: %s", nTuner == 0 ? "" : szName, szError);
+	return szRunError;
+}
+
+static BOOL StartTuner(int nTuner, char * szError, int nSize)
+{
+	ARCSETUP setup = {0};
+	const ARCTUNER * p = &settings.tuner[nTuner - 1];
+
+	lstrcpyn(setup.szOwner, v->szProfileName, sizeof(setup.szOwner));
+	setup.nFrom = p->nPolarity == SCAN_NONE ? 0 : p->nFrom;
+	setup.nTo = p->nPolarity == SCAN_NONE ? 0 : p->nTo;
+	setup.fMotor = nTuner == settings.nMotor;
+	setup.nSatellites = state.nSatellites;
+	return ArcLink_Start(nTuner, state.nRun, p->szProfile, &setup, szError, nSize);
+}
+
+// All at the same time, before the dish moves. An error here ends the scan: the user is still there to do something about it
+static char * StartTuners()
+{
+	DWORD dwStart = GetTickCount();
+	char szText[200], szError[200];
+	int i, nMissing;
+
+	for (i = 1; i <= settings.nTuners; i++)
+	{
+		if (!tuner[i].fUsed)
+			continue;
+		BlindScan_SetText("Starting the other tuners");
+		if (!StartTuner(i, szError, sizeof(szError)))
+			return BlindScan_IsStopping() ? NULL : TunerError(i, szError);
+	}
+	do
+	{
+		nMissing = 0;
+		for (i = 1; i <= settings.nTuners; i++)
+		{
+			ARCDONE done;
+			int nState = tuner[i].fUsed ? ArcLink_GetState(i, &done) : ARC_LINK_READY;
+
+			if (nState == ARC_LINK_FAILED || nState == ARC_LINK_NONE)
+				return TunerError(i, done.szError);
+			if (nState != ARC_LINK_READY)
+			{
+				if (GetTickCount() - dwStart > START_TIME)
+					return TunerError(i, "The TSReader for this tuner doesn't answer.");
+				nMissing++;
+			}
+		}
+		if (nMissing > 0)
+		{
+			sprintf(szText, "Waiting for %d other tuner%s to get ready", nMissing, nMissing == 1 ? "" : "s");
+			BlindScan_SetText(szText);
+			BlindScan_Wait(100);
+		}
+	} while (nMissing > 0 && !BlindScan_IsStopping());
+	return NULL;
+}
+
+// The program of a tuner has disappeared: a new one, once for each satellite
+static BOOL IsTunerReady(int nTuner)
+{
+	DWORD dwStart = GetTickCount();
+	ARCDONE done = {0};
+	int nState = nTuner == 0 ? ARC_LINK_READY : ArcLink_GetState(nTuner, &done);
+
+	tuner[nTuner].szError[0] = '\0';
+	if (nState == ARC_LINK_FAILED || nState == ARC_LINK_NONE)
+	{
+		ArcLink_End(nTuner);
+		BlindScan_SetText("Starting a tuner again");
+		if (!StartTuner(nTuner, done.szError, sizeof(done.szError)))
+			nState = ARC_LINK_FAILED;
+		else
+			while ((nState = ArcLink_GetState(nTuner, &done)) == ARC_LINK_STARTING && GetTickCount() - dwStart < START_TIME && !BlindScan_IsStopping())
+				BlindScan_Wait(100);
+	}
+	if (nState == ARC_LINK_READY)
+		return TRUE;
+	lstrcpyn(tuner[nTuner].szError, done.szError[0] != '\0' ? done.szError : "The TSReader for this tuner doesn't answer.", sizeof(tuner[nTuner].szError));
+	return FALSE;
+}
+
+static void Begin(int nTuner, ARCJOB * p)	// this one doesn't do it here, see Finish()
+{
+	p->nPolarity = PolarityOf(nTuner) == SCAN_NONE ? SCAN_BOTH : PolarityOf(nTuner);
+	tuner[nTuner].fWorking = IsTunerReady(nTuner);
+	if (tuner[nTuner].fWorking && nTuner > 0)
+		ArcLink_Do(nTuner, p);
+}
+
+// Does the own part and waits for the others
+static void Finish(ARCJOB * p)
+{
+	ARCSATELLITE * pSatellite = &state.pSatellites[p->nSatellite];
+	ARCDONE done;
+	int i, nWorking;
+
+	if (tuner[0].fWorking)
+	{
+		char * szError;
+
+		fOwnWork = TRUE;
+		p->nPolarity = PolarityOf(0) == SCAN_NONE ? SCAN_BOTH : PolarityOf(0);
+		szError = DoJob(p);
+		fOwnWork = tuner[0].fWorking = FALSE;
+		if (szError != NULL)
+			lstrcpyn(tuner[0].szError, szError, sizeof(tuner[0].szError));
+	}
+	do
+	{
+		nWorking = 0;
+		for (i = 1; i <= settings.nTuners; i++)
+		{
+			if (!tuner[i].fWorking)
+				continue;
+			if (ArcLink_GetState(i, &done) == ARC_LINK_WORKING)
+			{
+				nWorking++;
+				continue;
+			}
+			tuner[i].fWorking = FALSE;
+			strcpy(tuner[i].szError, done.szError);
+			if (done.szPeak[0] != '\0')
+				SetPeak(pSatellite, done.szPeak);
+			if (done.nSkipped > 0)
+			{
+				ArcScan_Lock();
+				pSatellite->nSkipped += done.nSkipped;
+				ArcScan_Unlock();
+				Changed(pSatellite);
+			}
+		}
+		if (nWorking > 0)
+			BlindScan_Wait(100);
+	} while (nWorking > 0 && !BlindScan_IsStopping());
+}
+
+static BOOL DoAlone(int nTuner, ARCJOB * p)	// only this tuner, the others wait. FALSE: an error
+{
+	Begin(nTuner, p);
+	Finish(p);
+	return tuner[nTuner].szError[0] == '\0';
+}
+
+static char * MoveDish(int nSatellite, BOOL fPeak)
+{
+	ARCSATELLITE * p = &state.pSatellites[nSatellite];
+	ARCJOB job = {ARC_JOB_MOVE, nSatellite, p->nOrbital, p->nPosition};
+	BOOL fOK;
+
+	job.dwTime = GetWayTime(p->nOrbital, settings.nSpeed);
+	nDishOrbital = -1;
+	fOK = DoAlone(settings.nMotor, &job);
+	if (fOK && !BlindScan_IsStopping())
+	{
+		nDishOrbital = p->nOrbital;
+		GetTuner(szDishTuner);
+		nDishMoves = Positioner_GetMoves();
+		if (fPeak)
+		{
+			job.nKind = ARC_JOB_PEAK;
+			fOK = DoAlone(settings.nMotor, &job);
+		}
+	}
+	return fOK ? NULL : TunerError(settings.nMotor, tuner[settings.nMotor].szError);
+}
+
+static void Search(int nSatellite, char * szErrors, int nSize)
+{
+	ARCSATELLITE * p = &state.pSatellites[nSatellite];
+	ARCJOB job = {ARC_JOB_SEARCH, nSatellite, p->nOrbital, p->nPosition};
+	int i;
+
+	szErrors[0] = '\0';
+	for (i = 1; i <= settings.nTuners; i++)
+		if (tuner[i].fUsed && PolarityOf(i) != SCAN_NONE)
+			Begin(i, &job);
+	if (PolarityOf(0) != SCAN_NONE)
+		Begin(0, &job);
+	fSearching = TRUE;
+	Finish(&job);
+	fSearching = FALSE;
+	for (i = 0; i <= settings.nTuners; i++)
+	{
+		if (tuner[i].fDropped)
+			strcpy(tuner[i].szError, "not scanned, this tuner has failed before");	// it's missing in the results of each satellite
+		else if (!tuner[i].fUsed || PolarityOf(i) == SCAN_NONE)
+			continue;
+		tuner[i].nFailures = tuner[i].szError[0] != '\0' ? tuner[i].nFailures + 1 : 0;
+		if (tuner[i].nFailures > 0 && (int)strlen(szErrors) < nSize - 20)
+			_snprintf(szErrors + strlen(szErrors), nSize - strlen(szErrors) - 1, "%s%s", szErrors[0] != '\0' ? ", " : "", TunerError(i, tuner[i].szError));
+	}
+}
+
+static int CountTuners()				// that scan and work
+{
+	int i, n = 0;
+
+	for (i = 0; i <= settings.nTuners; i++)
+		n += tuner[i].fUsed && PolarityOf(i) != SCAN_NONE && tuner[i].nFailures == 0;
+	return n;
+}
+
+static BOOL GetStrongestOf(int nSatellite, SCANITEM * pItem)	// that this tuner has received
+{
+	int i, nBest = -1;
+
+	ArcScan_Lock();
+	for (i = 0; i < state.nItems; i++)
+	{
+		ARCITEM * p = state.ppItems[i];
+
+		if (p->nSatellite == nSatellite && p->nTuner == 0 && p->item.fLocked && (nBest == -1 || p->item.dSNR > state.ppItems[nBest]->item.dSNR))
+			nBest = i;
+	}
+	if (nBest != -1)
+	{
+		*pItem = state.ppItems[nBest]->item;
+		memset(&pItem->psi, 0, sizeof(pItem->psi));
+	}
+	ArcScan_Unlock();
+	return nBest != -1;
+}
+
+static char * RunForTuning()
+{
+	SCANITEM item;
+	char * szError;
+	int nTuner, nSatellite;
+
+	ArcScan_Lock();
+	nSatellite = state.nCurrent = state.ppItems[nTuneItem]->nSatellite;
+	nTuner = state.ppItems[nTuneItem]->nTuner;
+	item = state.ppItems[nTuneItem]->item;
+	ArcScan_Unlock();
+	memset(tuner, 0, sizeof(tuner));
+	tuner[0].fUsed = tuner[settings.nMotor].fUsed = TRUE;
+	szError = StartTuners();
+	if (szError == NULL && !BlindScan_IsStopping())
+		szError = MoveDish(nSatellite, FALSE);
+	if (szError == NULL && !BlindScan_IsStopping())
+	{
+		if (nTuner > 0)
+			nOtherItem = nTuneItem;		// another program tunes it, and this one gets something that is there too
+		if (nTuner == 0 || GetStrongestOf(nSatellite, &item))
+			BlindScan_TuneAfter(&item);
+	}
+	return szError;
+}
+
+static char * RunScan()
 {
 	SCANITEM strongest;
-	char * szError = NULL;
+	char * szError, szErrors[300];
 	int i, nErrors = 0;
 
-	if (nTuneItem != -1)
-	{
-		ArcScan_Lock();
-		state.nCurrent = state.ppItems[nTuneItem]->nSatellite;
-		strongest = state.ppItems[nTuneItem]->item;
-		ArcScan_Unlock();
-		szError = MoveTo(state.nCurrent);
-		if (szError == NULL && !BlindScan_IsStopping())
-			BlindScan_TuneAfter(&strongest);
+	memset(tuner, 0, sizeof(tuner));
+	for (i = 0; i <= settings.nTuners; i++)
+		tuner[i].fUsed = i == 0 || i == settings.nMotor || PolarityOf(i) != SCAN_NONE;
+	szError = StartTuners();
+	if (szError != NULL)
 		return szError;
-	}
 	for (i = 0; i < state.nSatellites && !BlindScan_IsStopping(); i++)
 	{
 		ARCSATELLITE * p = &state.pSatellites[i];
+		int j;
 
 		ArcScan_Lock();
 		state.nCurrent = i;
-		nPercentFirst = nPercentPart = 0;
+		nPercentFirst = 0;
+		nPercentPart = settings.fPeak ? 25 : 0;
 		ArcScan_Unlock();
 		SetState(p, ARC_RUNNING, NULL);
 		BlindScan_Clear();				// the dish leaves them
-		szError = MoveTo(i);
-		if (szError == NULL && !BlindScan_IsStopping() && settings.fPeak)
-			szError = Peak(i);
+		szErrors[0] = '\0';
+		szError = MoveDish(i, settings.fPeak);
 		if (szError == NULL && !BlindScan_IsStopping())
 		{
 			nPercentFirst += nPercentPart;
 			nPercentPart = 100 - nPercentFirst;
-			szError = BlindScan_SearchHere(settings.nPolarity, FALSE);
+			Search(i, szErrors, sizeof(szErrors));
+			if (CountTuners() == 0)
+				szError = szErrors;
 		}
-		SetState(p, BlindScan_IsStopping() ? ARC_STOPPED : szError != NULL ? ARC_FAILED : ARC_DONE, szError);
+		SetState(p, BlindScan_IsStopping() ? ARC_STOPPED : szError != NULL ? ARC_FAILED : ARC_DONE, BlindScan_IsStopping() ? NULL : szError != NULL ? szError : szErrors);
 		// One satellite may be behind a tree, but when it goes on like this the tuner is the problem
 		nErrors = szError != NULL ? nErrors + 1 : 0;
-		if (nErrors == 2)
+		if (nErrors == MAX_FAILURES)
 			break;
+		for (j = 1; j <= settings.nTuners; j++)
+			if (tuner[j].fUsed && j != settings.nMotor && tuner[j].nFailures >= MAX_FAILURES)
+			{
+				tuner[j].fUsed = FALSE;	// the results of the others are still worth something
+				tuner[j].fDropped = TRUE;
+				ArcLink_End(j);
+			}
 	}
 	// The dish stays at the last satellite, so the transponder from before isn't there
-	if (BlindScan_GetStrongest(&strongest) && strongest.fLocked)
+	if (state.nSatellites > 0 && GetStrongestOf(state.nCurrent, &strongest))
 		BlindScan_TuneAfter(&strongest);
-	return nErrors > 0 && (nErrors == 2 || state.nSatellites == 1) ? szError : NULL;
+	if (szError == NULL || (nErrors < MAX_FAILURES && state.nSatellites > 1))
+		return NULL;
+	if (szError != szRunError)
+		lstrcpyn(szRunError, szError, sizeof(szRunError));	// szErrors ends here
+	return szRunError;
+}
+
+char * ArcScan_Run()
+{
+	char * szError;
+	int i;
+
+	if (ArcLink_IsTuner())
+		return RunTuner();
+	fSearching = fOwnWork = FALSE;
+	szError = nTuneItem != -1 ? RunForTuning() : RunScan();
+	for (i = 1; i <= settings.nTuners; i++)
+		ArcLink_End(i);
+	if (settings.nMotor != 0)
+		nDishOrbital = -1;				// nobody has its tuner any more, so another program can move the dish
+	return szError;
 }
 
 void ArcScan_GetResult(char * szText, int nSize, char * szError)
@@ -699,6 +1180,25 @@ static void FreePictures(ARCITEM * p)
 	p->nPictures = 0;
 }
 
+// Within ArcScan_Lock(). -1: there's none
+static int FindItem(int nSatellite, int nTuner, int nScanItem, BOOL fAdd)
+{
+	ARCITEM * p;
+	int i;
+
+	for (i = state.nItems - 1; i >= 0; i--)
+		if (state.ppItems[i]->nSatellite == nSatellite && state.ppItems[i]->nTuner == nTuner && state.ppItems[i]->nScanItem == nScanItem)
+			return i;
+	if (!fAdd || state.nItems == MAX_ITEMS || (p = calloc(1, sizeof(ARCITEM))) == NULL)
+		return -1;
+	p->nSatellite = nSatellite;
+	p->nTuner = nTuner;
+	p->nScanItem = nScanItem;
+	p->nShown = -1;
+	state.ppItems[state.nItems] = p;
+	return state.nItems++;
+}
+
 void ArcScan_ItemDone(int nScanItem, SCANITEM * pNew)
 {
 	ARCITEM * p;
@@ -706,17 +1206,7 @@ void ArcScan_ItemDone(int nScanItem, SCANITEM * pNew)
 
 	ArcScan_Lock();
 	// The second search of a driver may have found it with other numbers
-	for (i = state.nItems - 1; i >= 0 && !(state.ppItems[i]->nSatellite == state.nCurrent && state.ppItems[i]->nScanItem == nScanItem); i--)
-		;
-	if (i < 0 && state.nItems < MAX_ITEMS && (p = calloc(1, sizeof(ARCITEM))) != NULL)
-	{
-		i = state.nItems;
-		state.ppItems[i] = p;
-		p->nSatellite = state.nCurrent;
-		p->nScanItem = nScanItem;
-		p->nShown = -1;
-		state.nItems++;
-	}
+	i = FindItem(state.nCurrent, 0, nScanItem, TRUE);
 	if (i >= 0)
 	{
 		p = state.ppItems[i];
@@ -729,6 +1219,8 @@ void ArcScan_ItemDone(int nScanItem, SCANITEM * pNew)
 		p->nVersion++;
 		state.pSatellites[state.nCurrent].nVersion++;
 		state.nVersion++;
+		if (ArcLink_IsTuner())
+			ArcLink_SendItem(p);
 		ArcPicture_Queue(state.nRun, i, p->nGrab);
 	}
 	else
@@ -743,6 +1235,13 @@ void ArcScan_PictureDone(int nRun, int nItem, int nGrab, int nPicture, BYTE * pR
 	{
 		ARCPICTURE * p = &state.ppItems[nItem]->picture[nPicture];
 
+		if (ArcLink_IsTuner())
+		{
+			ArcLink_SendPicture(state.ppItems[nItem], nPicture, pRGB, nWidth, nHeight);
+			ArcScan_Unlock();
+			LocalFree(pRGB);
+			return;
+		}
 		p->pRGB = pRGB;
 		p->nWidth = nWidth;
 		p->nHeight = nHeight;
@@ -754,20 +1253,121 @@ void ArcScan_PictureDone(int nRun, int nItem, int nGrab, int nPicture, BYTE * pR
 	LocalFree(pRGB);
 }
 
-// ---- Start ----
+// ---- From the other tuners ----
 
-static int Check()
+void ArcScan_TakeItem(int nRun, int nTuner, const ARCITEM * pNew, const PSISERVICE * pServices, int nServices)
+{
+	ARCITEM * p;
+	SCANITEM item = pNew->item;
+	int i;
+
+	item.psi.pServices = (PSISERVICE *)pServices;
+	item.psi.nServices = nServices;
+	ArcScan_Lock();
+	if (nRun == state.nRun && pNew->nSatellite >= 0 && pNew->nSatellite < state.nSatellites && (i = FindItem(pNew->nSatellite, nTuner, pNew->nScanItem, TRUE)) >= 0)
+	{
+		p = state.ppItems[i];
+		LocalFree(p->item.psi.pServices);
+		CopyItem(&p->item, &item);
+		FreePictures(p);
+		p->nPictures = max(0, min(ARC_MAX_PICTURES, pNew->nPictures));
+		memcpy(p->picture, pNew->picture, p->nPictures * sizeof(ARCPICTURE));
+		for (i = 0; i < p->nPictures; i++)
+		{
+			p->picture[i].pRGB = NULL;
+			p->picture[i].nImage = -1;
+		}
+		p->nGrab = pNew->nGrab;
+		p->fHidden = IsIgnored(state.pSatellites[p->nSatellite].nOrbital, &p->item);
+		p->nVersion++;
+		state.pSatellites[p->nSatellite].nVersion++;
+		state.nVersion++;
+	}
+	ArcScan_Unlock();
+}
+
+void ArcScan_TakePicture(int nRun, int nTuner, int nSatellite, int nScanItem, int nGrab, int nPicture, BYTE * pRGB, int nWidth, int nHeight)
+{
+	int i = -1;
+
+	ArcScan_Lock();
+	if (nRun == state.nRun)
+		i = FindItem(nSatellite, nTuner, nScanItem, FALSE);
+	if (i >= 0 && nPicture >= 0)
+		ArcScan_PictureDone(nRun, i, nGrab, nPicture, pRGB, nWidth, nHeight);
+	else
+		LocalFree(pRGB);
+	ArcScan_Unlock();
+}
+
+void ArcScan_TunerIsGone(int nRun, int nTuner)
+{
+	int i, j;
+
+	ArcScan_Lock();
+	for (i = 0; i < state.nItems && nRun == state.nRun; i++)
+		for (j = 0; state.ppItems[i]->nTuner == nTuner && j < state.ppItems[i]->nPictures; j++)
+			if (state.ppItems[i]->picture[j].nState == ARC_PICTURE_WAITING)
+			{
+				state.ppItems[i]->picture[j].nState = ARC_PICTURE_NONE;
+				state.nVersion++;
+			}
+	ArcScan_Unlock();
+}
+
+int ArcScan_GetWaiting()
+{
+	int i, j, nCount = ArcPicture_GetWaiting();
+
+	ArcScan_Lock();
+	for (i = 0; i < state.nItems; i++)
+		for (j = 0; state.ppItems[i]->nTuner > 0 && j < state.ppItems[i]->nPictures; j++)
+			nCount += state.ppItems[i]->picture[j].nState == ARC_PICTURE_WAITING;
+	ArcScan_Unlock();
+	return nCount;
+}
+
+// This program is one of them
+int ArcScan_StartTuner(const ARCSETUP * p)
 {
 	int nResult = BlindScan_IsSupported();
 
-	return nResult == SCAN_OK && !Positioner_IsSupported() ? SCAN_NOT_SUPPORTED : nResult;
+	if (nResult == SCAN_OK && p->fMotor && !Positioner_IsSupported())
+		nResult = SCAN_NOT_SUPPORTED;
+	if (nResult != SCAN_OK)
+		return nResult;
+	if (state.pSatellites == NULL)
+	{
+		state.pSatellites = calloc(p->nSatellites + 1, sizeof(ARCSATELLITE));
+		state.ppItems = calloc(MAX_ITEMS, sizeof(ARCITEM *));
+		if (state.pSatellites == NULL || state.ppItems == NULL)
+			return SCAN_ERROR;
+		state.nSatellites = p->nSatellites;
+		state.nRun = 1;
+	}
+	lstrcpyn(szOwner, p->szOwner, sizeof(szOwner));
+	Retune_SetQuiet(TRUE);
+	fRunning = TRUE;
+	nResult = BlindScan_StartArc(p->nFrom, p->nTo, SCAN_BOTH, TRUE);
+	if (nResult != SCAN_OK)
+		fRunning = FALSE;
+	return nResult;
+}
+
+// ---- Start ----
+
+static int Check(int nMotor)
+{
+	int nResult = BlindScan_IsSupported();
+
+	return nResult == SCAN_OK && nMotor == 0 && !Positioner_IsSupported() ? SCAN_NOT_SUPPORTED : nResult;
 }
 
 int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTINGS * pSettings, BOOL fForce)
 {
 	ARCSATELLITE * pOldSatellites, * pNew;
 	ARCITEM ** ppOldItems, ** ppNew;
-	int nOld, i, nResult = Check();
+	int nOld, i, nResult = Check(pSettings->nMotor);
 
 	if (nResult != SCAN_OK)
 		return nResult;
@@ -789,7 +1389,7 @@ int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTING
 	ppOldItems = state.ppItems;
 	nOld = state.nItems;
 	settings = *pSettings;
-	nTuneItem = -1;
+	nTuneItem = nOtherItem = -1;
 	Retune_SetQuiet(TRUE);				// it runs for hours, no window must wait for an answer
 	state.pSatellites = pNew;
 	state.nSatellites = nCount;
@@ -799,7 +1399,7 @@ int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTING
 	nPercentFirst = nPercentPart = 0;
 	fRunning = TRUE;
 	// The lock keeps the thread of the scan waiting, so the old results can still come back
-	nResult = BlindScan_StartArc(pSettings->nFrom, pSettings->nTo, pSettings->nPolarity, fForce);
+	nResult = BlindScan_StartArc(pSettings->nFrom, pSettings->nTo, pSettings->nPolarity == SCAN_NONE ? SCAN_BOTH : pSettings->nPolarity, fForce);
 	if (nResult != SCAN_OK)
 	{
 		fRunning = FALSE;
@@ -843,8 +1443,9 @@ int ArcScan_GetWay(int nItem)
 
 int ArcScan_Tune(int nItem, BOOL fForce)
 {
+	ARCSETTINGS now;
 	SCANITEM item;
-	int nResult, nWay = ArcScan_GetWay(nItem);
+	int nResult, nTuner, nWay = ArcScan_GetWay(nItem);
 
 	ArcScan_Lock();
 	if (nItem < 0 || nItem >= state.nItems)
@@ -853,16 +1454,19 @@ int ArcScan_Tune(int nItem, BOOL fForce)
 		return SCAN_BAD_ITEM;
 	}
 	item = state.ppItems[nItem]->item;
+	nTuner = state.ppItems[nItem]->nTuner;
 	ArcScan_Unlock();
 	if (nWay == 0)
-		return BlindScan_TuneFound(&item, fForce);
-	nResult = Check();
+		return nTuner > 0 ? ARC_TUNE_OTHER : BlindScan_TuneFound(&item, fForce);
+	nResult = Check(settings.nMotor);
 	if (nResult != SCAN_OK)
 		return nResult;
 	if (BlindScan_IsActive())
 		return SCAN_BUSY;
-	ArcScan_GetSettings(&settings);
+	ArcScan_GetSettings(&now);			// the tuners are the ones of the scan
+	settings.nSpeed = now.nSpeed;
 	nTuneItem = nItem;
+	nOtherItem = -1;
 	Retune_SetQuiet(TRUE);
 	nPercentFirst = nPercentPart = 0;
 	fRunning = TRUE;
@@ -872,9 +1476,30 @@ int ArcScan_Tune(int nItem, BOOL fForce)
 	return nResult;
 }
 
+int ArcScan_TakeOther()
+{
+	int nItem = nOtherItem;
+
+	if (fRunning)
+		return -1;						// the dish is still on its way
+	nOtherItem = -1;
+	return nItem;
+}
+
 void ArcScan_DishIsThere()
 {
 	fDishIsThere = TRUE;
+	if (!ArcLink_IsTuner() && settings.nMotor > 0)
+		ArcLink_DishIsThere(settings.nMotor);
+}
+
+BOOL ArcScan_IsMoving()
+{
+	ARCSTATUS status;
+
+	if (settings.nMotor > 0)
+		return ArcLink_GetStatus(settings.nMotor, &status) && status.fMoving;
+	return state.fMoving;
 }
 
 void ArcScan_Ended()
@@ -882,9 +1507,50 @@ void ArcScan_Ended()
 	fRunning = FALSE;
 }
 
+// What all tuners are doing. The text of this one is in the state of the blind scan
+static void AllTuners(SCANSTATE * p, char * szText, int nSize, int * pnPercent)
+{
+	int i, nSum = 0, nCount = 0;
+
+	szText[0] = '\0';
+	if (fOwnWork || !(fSearching || settings.nMotor > 0))
+		lstrcpyn(szText, p->szMessage, nSize);
+	if (fSearching && PolarityOf(0) != SCAN_NONE)
+	{
+		nSum += fOwnWork ? p->nPercent : 100;
+		nCount++;
+	}
+	else if (!fSearching && settings.nMotor == 0)
+	{
+		nSum += p->nPercent;			// peaking
+		nCount++;
+	}
+	for (i = 1; i <= settings.nTuners; i++)
+	{
+		ARCSTATUS status;
+		BOOL fWorking = ArcLink_GetStatus(i, &status);
+
+		if (fWorking && status.szText[0] != '\0' && (int)strlen(szText) < nSize - 20)
+		{
+			_snprintf(szText + strlen(szText), nSize - strlen(szText), "%s%s", szText[0] != '\0' ? "  |  " : "", status.szText);
+			szText[nSize - 1] = '\0';
+		}
+		if (fSearching ? tuner[i].fUsed && PolarityOf(i) != SCAN_NONE : i == settings.nMotor)
+		{
+			nSum += fWorking ? status.nPercent : 100;
+			nCount++;
+		}
+	}
+	if (szText[0] == '\0')
+		lstrcpyn(szText, p->szMessage, nSize);	// for example while the others start
+	*pnPercent = nCount > 0 ? nSum / nCount : 0;
+}
+
 void ArcScan_GetStatus(char * szText, int nSize, int * pnPercent)
 {
 	SCANSTATE * p;
+	char szAll[400];
+	int nPercent;
 
 	ArcScan_Lock();
 	if (state.nRun == 0 && !fRunning)
@@ -895,16 +1561,17 @@ void ArcScan_GetStatus(char * szText, int nSize, int * pnPercent)
 	else
 	{
 		p = BlindScan_Lock();
-		*pnPercent = !fRunning ? 100 : state.nSatellites == 0 || nTuneItem != -1 ? 0 : (state.nCurrent * 100 + nPercentFirst + nPercentPart * p->nPercent / 100) / state.nSatellites;
+		AllTuners(p, szAll, sizeof(szAll), &nPercent);
+		*pnPercent = !fRunning ? 100 : state.nSatellites == 0 || nTuneItem != -1 ? 0 : (state.nCurrent * 100 + nPercentFirst + nPercentPart * nPercent / 100) / state.nSatellites;
 		if (fRunning && state.nSatellites > 0)
 		{
 			char szOrbital[16];
 
 			SatPosition_Format(szOrbital, state.pSatellites[state.nCurrent].nOrbital);
 			if (nTuneItem == -1 && state.nSatellites > 1)
-				_snprintf(szText, nSize, "Satellite %d of %d, %s: %s", state.nCurrent + 1, state.nSatellites, szOrbital, p->szMessage);
+				_snprintf(szText, nSize, "Satellite %d of %d, %s: %s", state.nCurrent + 1, state.nSatellites, szOrbital, szAll);
 			else
-				_snprintf(szText, nSize, "%s: %s", szOrbital, p->szMessage);
+				_snprintf(szText, nSize, "%s: %s", szOrbital, szAll);
 		}
 		else
 			_snprintf(szText, nSize, "%s", p->szMessage);

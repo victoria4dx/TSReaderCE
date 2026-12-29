@@ -852,6 +852,8 @@ BEGIN
     PUSHBUTTON      "All",IDC_ARC_ALL,5,210,38,14
     PUSHBUTTON      "None",IDC_ARC_NONE,47,210,38,14
     LTEXT           "",IDC_ARC_COUNT,90,213,76,8
+    PUSHBUTTON      "Tuners...",IDC_ARC_TUNERS,5,226,38,14
+    LTEXT           "",IDC_ARC_TUNERS_TEXT,47,225,119,17,SS_NOPREFIX
     LTEXT           "From",IDC_ARC_LABEL_RANGE,5,230,34,8
     EDITTEXT        IDC_ARC_FROM,42,228,32,12,ES_AUTOHSCROLL | ES_NUMBER
     LTEXT           "to",IDC_ARC_LABEL_TO,78,230,10,8
@@ -895,6 +897,39 @@ BEGIN
                     WS_TABSTOP,5,17,230,148
     PUSHBUTTON      "Remove",IDC_ARC_REMOVE,5,171,50,14
     DEFPUSHBUTTON   "Close",IDOK,185,171,50,14
+END
+
+IDD_ARC_TUNERS DIALOG DISCARDABLE  0, 0, 300, 224
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Tuners of this Dish"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Tuners at the same dish can scan each satellite at the same time. One of them moves the dish, and it stays there until all of them have finished.",
+                    IDC_STATIC,5,5,290,18
+    CONTROL         "",IDC_ARC_TUNERS_LIST,"SysListView32",LVS_REPORT | 
+                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | 
+                    WS_BORDER | WS_TABSTOP,5,28,290,82
+    GROUPBOX        "Selected tuner",IDC_STATIC,5,115,290,46
+    LTEXT           "Scans",IDC_ARC_LABEL_POLARITY,12,129,24,8
+    COMBOBOX        IDC_ARC_POLARITY,38,127,58,60,CBS_DROPDOWNLIST | 
+                    WS_TABSTOP
+    LTEXT           "from",IDC_ARC_LABEL_RANGE,104,129,18,8
+    EDITTEXT        IDC_ARC_FROM,124,127,32,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "to",IDC_ARC_LABEL_TO,161,129,10,8
+    EDITTEXT        IDC_ARC_TO,172,127,32,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "MHz",IDC_ARC_LABEL_MHZ,208,129,18,8
+    CONTROL         "Its input is connected to the motor: this tuner moves the dish",
+                    IDC_ARC_MOTOR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,12,
+                    146,214,10
+    PUSHBUTTON      "Remove",IDC_ARC_REMOVE,239,126,50,14
+    LTEXT           "Another tuner:",IDC_STATIC,5,171,50,8
+    COMBOBOX        IDC_ARC_PROFILE,58,169,177,160,CBS_DROPDOWNLIST | 
+                    WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Add",IDC_ARC_ADD,239,168,50,14
+    LTEXT           "They are the profiles of this program. While the scan runs no other window may use them.",
+                    IDC_STATIC,5,187,290,8
+    DEFPUSHBUTTON   "OK",IDOK,191,204,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,245,204,50,14
 END
 
 IDD_T2MI_SELECT DIALOG DISCARDABLE  0, 0, 186, 90
