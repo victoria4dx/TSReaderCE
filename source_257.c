@@ -7,6 +7,7 @@
 #include "resource.h"
 #include "source_257.h"
 #include "signal_ce.h"
+#include "devicepick_ce.h"
 
 extern PVARIABLES v;
 extern BOOL (* Tune) ();
@@ -312,7 +313,19 @@ static int WINAPI Module_MessageBox(HWND hWnd, LPCSTR szText, LPCSTR szCaption, 
 	static int nReported = SINGLE_STREAM;
 	int nStream = v->ss.nUDPMulticastPort;
 	char szMessage[512];
+	static char szWhy[640];
 
+	if (szText != NULL && strncmp(szText, "Cannot connect to requested ", 28) == 0)
+	{
+		char szExplanation[400];
+
+		DevicePick_Explain(szExplanation, sizeof(szExplanation));
+		if (szExplanation[0])
+		{
+			sprintf(szWhy, "%.200s\n\n%s", szText, szExplanation);
+			szText = szWhy;
+		}
+	}
 	if (szText == NULL || (strncmp(szText, "PLP interface not supported", 27) != 0 && strncmp(szText, "PLS interface not supported", 27) != 0))
 	{
 		if (!fKeepErrors || szText == NULL || (uType & MB_TYPEMASK) != MB_OK)
@@ -488,6 +501,25 @@ static BOOL CloseModule()
 	fResult = Module_DeInit();
 	ResetEvent(hWakeUp);
 	return fResult;
+}
+
+static BOOL (* Module_Init)(PSOURCESTRUCT pss);
+
+static BOOL OpenModule(PSOURCESTRUCT pss)
+{
+	BOOL fResult;
+
+	DevicePick_Begin(v->hSource, &pss->nSourceIndex, CoCreateInstance);
+	fResult = Module_Init(pss);
+	DevicePick_End();
+	return fResult;
+}
+
+// The module's Init(), or NULL if it doesn't have it
+FARPROC Source_GetInit()
+{
+	Module_Init = (BOOL (*)(PSOURCESTRUCT))GetProcAddress(v->hSource, "TSReader_Init");
+	return Module_Init != NULL ? (FARPROC)OpenModule : NULL;
 }
 
 // The module's DeInit(), or NULL if it doesn't have it

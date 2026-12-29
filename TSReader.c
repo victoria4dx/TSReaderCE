@@ -15960,7 +15960,7 @@ BOOL LoadSource(HWND hWnd)
 				continue;
 			}
 			Source_Loaded();
-			Init = (td_Init)GetProcAddress(v->hSource, "TSReader_Init");
+			Init = (td_Init)Source_GetInit();
 			DeInit = (td_DeInit)Source_GetDeInit();
 			Start = (td_Start)GetProcAddress(v->hSource, "TSReader_Start");
 			Stop = (td_Stop)GetProcAddress(v->hSource, "TSReader_Stop");

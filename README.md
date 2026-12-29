@@ -220,6 +220,7 @@ After version 2.9:
   buffers any more. Tab and Esc work in up to 128 plug-in windows.
 - **Up to 4 GB of memory** on 64-bit Windows instead of 2 GB.
 - **Choosing a source module**: no more error windows of Windows and of the old FutureTel and Teleview modules while the list is being made. *OK* can only be clicked once a module is selected.
+- **Three or more TBS cards of the same model**: the device number is now the place of the card in the list of Windows. The modules didn't count tuners that they couldn't open, so with the first two cards in use there was no device 2 ("Cannot connect to requested DVB-S tuner"), and device 1 could be the third card. The message also says how many of these tuners Windows lists.
 - **A source module that doesn't initialize**: the message has the name of the module and the device number, and can make TSReader ask for another module at the next start.
   The tuning dialog doesn't open behind an error message of a module any more.
 

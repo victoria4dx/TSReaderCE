@@ -15,6 +15,7 @@
 #include "source_257.h"
 #include "tuner_ce.h"
 #include "fastscan_ce.h"
+#include "devicepick_ce.h"
 
 extern PVARIABLES v;
 extern BOOL (* GetDescription)(char * szDescription, char * szCommandLineParameters, BOOL * fCanBeStopped, int * nMaxPIDs, DWORD * dwCapabilities);
@@ -99,6 +100,8 @@ HRESULT WINAPI Tuner_CoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWOR
 		if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)*ppv, &guidIFilterGraph, (void **)&pGraph)))
 			IFilterGraph_Release(pGraph);
 	}
+	if (SUCCEEDED(hr))
+		DevicePick_Created(rclsid, ppv);
 	return hr;
 }
 

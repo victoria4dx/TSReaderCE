@@ -321,6 +321,7 @@ set(TSREADER_SOURCES
     livewall_ce.c
     arcwindow_ce.c
     arclink_ce.c
+    devicepick_ce.c
     arcpicture_ce.c
     remote_stream_ce.c
     positioner_ce.c

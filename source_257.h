@@ -5,6 +5,7 @@
 void Source_CheckObsolete(HWND hWnd);			// clears the source name if it has been replaced
 int Source_CantBeLoaded(HWND hWnd);				// IDOK or IDCANCEL
 void Source_Loaded();
+FARPROC Source_GetInit();						// picks the right one of several cards, see devicepick_ce.c
 FARPROC Source_GetDeInit();						// doesn't wait until the threads of the module wake up
 void Source_Free();
 void Source_ProtectFunctions();
