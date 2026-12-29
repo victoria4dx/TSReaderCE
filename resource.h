@@ -1232,6 +1232,7 @@
 #define ID_FILE_ARCSCAN                 50573
 #define ID_FILE_REMOTECONTROL           50571
 #define ID_VIEW_DARKMODE                50572
+#define ID_VIEW_LIVEWALL                50574
 #define IDD_BLIND_SCAN                  1216
 #define IDC_SCAN_FROM                   1470
 #define IDC_SCAN_TO                     1471

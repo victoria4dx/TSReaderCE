@@ -649,12 +649,14 @@ void Source_DisplayMultipleDevices(HWND hDlg, char * szModule)
 	BOOL (* ModuleInit)(PSOURCESTRUCT pss) = NULL;
 	BOOL (* ModuleDeInit)() = NULL;
 	BOOL (* DisplayMultipleDevices)(HWND hDlg, int nDeviceNumber) = NULL;
+	td_GetDescription Description = NULL;
 
 	if (hModule != NULL)
 	{
 		ModuleInit = (BOOL (*)(PSOURCESTRUCT))GetProcAddress(hModule, "TSReader_Init");
 		ModuleDeInit = (BOOL (*)())GetProcAddress(hModule, "TSReader_DeInit");
 		DisplayMultipleDevices = (BOOL (*)(HWND, int))GetProcAddress(hModule, "TSReader_DisplayMultipleDevices");
+		Description = (td_GetDescription)GetProcAddress(hModule, "TSReader_GetDescription");
 	}
 	if (ModuleInit == NULL || ModuleDeInit == NULL || DisplayMultipleDevices == NULL)
 		MessageBox(hDlg, DEVICES_NOT_SUPPORTED, gszAppName, MB_ICONINFORMATION);
@@ -663,12 +665,17 @@ void Source_DisplayMultipleDevices(HWND hDlg, char * szModule)
 	else
 	{
 		BOOL fOwn = hModule == v->hSource;
+		DWORD dwCapabilities = 0;
 
 		if (fOwn)
 			Source_SetRestarting(TRUE);	// a TUNE command has to wait until the list is closed
-		ModuleInit(&v->ss);
+		if (Description != NULL)
+			Description(NULL, NULL, NULL, NULL, &dwCapabilities);
+		if ((dwCapabilities & CAPABILITIES_LIST_WITHOUT_INIT) == 0)
+			ModuleInit(&v->ss);
 		DisplayMultipleDevices(hDlg, GetDlgItemInt(hDlg, IDC_SOURCE_DEVICE_NUMBER, NULL, FALSE));
-		ModuleDeInit();
+		if ((dwCapabilities & CAPABILITIES_LIST_WITHOUT_INIT) == 0)
+			ModuleDeInit();
 		if (fOwn)
 			Source_SetRestarting(FALSE);
 	}

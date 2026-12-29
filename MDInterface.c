@@ -5,6 +5,7 @@
 #include "softcsa.h"
 #include "MDInterface.h"
 #include "resource.h"
+#include "mdfilters_ce.h"
 
 #include "Md\MultiDec\Globals.h"
 
@@ -13,18 +14,34 @@ extern PVARIABLES v;
 void IPDVBModeOn(HWND hDlg);
 void IPDVBModeOff(HWND hDlg);
 
-Extern_IPData ipdata[5];
-Extern_Descriptor_Decode DescriptorDecode[5];
-static Extern_PID_Click PIDClick[5];
-static Extern_Source_Restart SourceRestart[5];
+Extern_IPData ipdata[MAX_MD_PLUGINS];
+Extern_Descriptor_Decode DescriptorDecode[MAX_MD_PLUGINS];
+static Extern_PID_Click PIDClick[MAX_MD_PLUGINS];
+static Extern_Source_Restart SourceRestart[MAX_MD_PLUGINS];
+
+// The menu commands of the plugins. A plugin may look for the items of its menu by their numbers, so an item only gets another number when
+// its own one belongs to TSReader or to another plugin, or is outside of the range that plugins use
+#define MAX_MENU_COMMANDS 4096
+#define PLUGIN_COMMAND_FIRST 40000		// up to 49999, as ever
+#define PLUGIN_COMMAND_LAST 49999
+#define OTHER_COMMAND_FIRST 52000		// not used by anything else in resource.h
+typedef struct tagMENUCOMMAND
+{
+	int nPlugin;
+	UINT nCommand, nOriginal;			// in the menu, and what the plugin calls it
+} MENUCOMMAND;
+static MENUCOMMAND menucommand[MAX_MENU_COMMANDS];
+static int nMenuCommands;
+
+#define MAX_PLUGIN_DIALOGS 128
+static HWND hWndPluginDialog[MAX_PLUGIN_DIALOGS];
+static BOOL fDecryptReady;
 
 CRITICAL_SECTION csDecrypt;
 BYTE * pKeys;
 static BYTE bZeroKeys[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 BYTE bCurrentKeys[16];
 csakey csaCurrent;
-
-#define MAX_START_FILTERS 128
 
  struct TProgrammNummer {
 	 int RealNummer;
@@ -70,13 +87,6 @@ csakey csaCurrent;
 	 unsigned short Cmd_Buffer[32];
  };
 
-typedef struct tagFilterTSPackets
-{
-	BYTE * pBuffer;
-	int nFillPtr;
-
-} FILTERTSPACKETS, *PFILTERTSPACKETS;
- 
 struct TProgrammNummer TPNr;
 struct TTransponder TPtp;
 struct TProgramm TPtg;
@@ -84,43 +94,34 @@ struct TTPCatio TPc;
 struct TOSD_DRAW osd_draw;
 struct TOSD_SETFONT osd_font;
 struct TOSD_SETEXT osd_text;
-struct TSTART_FILTER start_filter[MAX_START_FILTERS];
 struct TDVB_COMMAND dvb_com;	 	 
 
-FILTERTSPACKETS filtertspackets[MAX_START_FILTERS];
+// The plugins have the same structure
+typedef char CheckFilterSize[sizeof(struct TSTART_FILTER) == 48 ? 1 : -1];
 
 void Write_Log(char * szMessage)
 {
 	char szNewMessage[1024];
-	lstrcpy(szNewMessage, "TSReader: ");
-	lstrcat(szNewMessage, szMessage);
-	lstrcat(szNewMessage, "\n");
+	_snprintf(szNewMessage, sizeof(szNewMessage) - 1, "TSReader: %s\n", szMessage);
+	szNewMessage[sizeof(szNewMessage) - 1] = '\0';
 	OutputDebugString(szNewMessage);
 }
 
 void MD__Shutdown()
 {
-	// Do any left over cleanup
-	int i;
-
-	for (i = 0; i < MAX_START_FILTERS; i++)
-	{
-		if (filtertspackets[i].pBuffer != NULL)
-		{
-			LocalFree(filtertspackets[i].pBuffer);
-			filtertspackets[i].pBuffer = NULL;
-		}
-	}
-
-	DeleteCriticalSection(&csDecrypt);
+	if (fDecryptReady)
+		DeleteCriticalSection(&csDecrypt);
+	fDecryptReady = FALSE;
 }
 
 void MD__Unload_External_Dll(int Nummer)
 {
-	char szTemp[512];
+	char szTemp[1024];
 	
 	if ( Ext_Dll[Nummer].Externe_DLL != NULL )
 	{
+		int i;
+
 		if ( Ext_Dll[Nummer].Extern_Filter_Close != NULL )
 			Ext_Dll[Nummer].Extern_Filter_Close(Nummer);
 
@@ -128,6 +129,12 @@ void MD__Unload_External_Dll(int Nummer)
 		{
 			(Ext_Dll[Nummer].Extern_Exit)();
 			Sleep(100);
+			MDFilters_StopPlugin(Nummer);
+			for (i = 0; i < nMenuCommands; i++)
+			{
+				if (menucommand[i].nPlugin == Nummer)
+					menucommand[i].nPlugin = -1;
+			}
 
 			DestroyMenu(Ext_Dll[Nummer].Extern_Menu);
 			// Not unloaded: a thread of the plugin may still run, and it would crash. TSReader is about to exit, or the plugin was only tried
@@ -164,26 +171,136 @@ void MD__Unload_External_Dll(int Nummer)
 	}
 }
 
-void MD__Send_External_DLL_Menu_Cmd(unsigned int MessageId)
+// Main window. Returns FALSE if the command doesn't belong to a plugin
+BOOL MD__Send_External_DLL_Menu_Cmd(unsigned int MessageId)
 {
 	int i;
-	
-	for ( i=0; i < 5; i++ )
+
+	for (i = 0; i < nMenuCommands; i++)
 	{
-		if ( Ext_Dll[i].Extern_Menu_Cmd != NULL )
+		if (menucommand[i].nCommand == MessageId)
+		{
+			int nPlugin = menucommand[i].nPlugin;
+
+			if (nPlugin >= 0 && Ext_Dll[nPlugin].Extern_Menu_Cmd != NULL)
+				(Ext_Dll[nPlugin].Extern_Menu_Cmd)(menucommand[i].nOriginal);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+// An item that a plugin has added later. Nobody knows which one it was
+void MD__SendUnknownMenuCmd(unsigned int MessageId)
+{
+	int i;
+
+	for (i = 0; i < External_Dll_Count; i++)
+	{
+		if (Ext_Dll[i].Extern_Menu_Cmd != NULL)
 			(Ext_Dll[i].Extern_Menu_Cmd)(MessageId);
 	}
-}     
+}
+
+static BOOL IsCommandTaken(HWND hWnd, UINT nCommand)
+{
+	int i;
+
+	for (i = 0; i < nMenuCommands; i++)
+	{
+		if (menucommand[i].nCommand == nCommand)
+			return TRUE;
+	}
+	return GetMenuState(GetMenu(hWnd), nCommand, MF_BYCOMMAND) != (UINT)-1;
+}
+
+// Before the menu is appended to the one of the window
+static void AddMenuCommands(HWND hWnd, HMENU hMenu, int nPlugin)
+{
+	int i;
+
+	for (i = 0; i < GetMenuItemCount(hMenu) && nMenuCommands < MAX_MENU_COMMANDS; i++)
+	{
+		MENUITEMINFO mii = {sizeof(mii), MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU};
+		UINT nCommand;
+		int n;
+
+		if (!GetMenuItemInfo(hMenu, i, TRUE, &mii) || (mii.fType & MFT_SEPARATOR))
+			continue;
+		if (mii.hSubMenu != NULL)
+		{
+			AddMenuCommands(hWnd, mii.hSubMenu, nPlugin);
+			continue;
+		}
+		for (n = 0; n < nMenuCommands && (menucommand[n].nPlugin != nPlugin || menucommand[n].nOriginal != mii.wID); n++)
+			;
+		if (n < nMenuCommands)
+			nCommand = menucommand[n].nCommand;		// the same command twice in one menu
+		else
+		{
+			nCommand = mii.wID;
+			if (nCommand < PLUGIN_COMMAND_FIRST || nCommand > PLUGIN_COMMAND_LAST || IsCommandTaken(hWnd, nCommand))
+				nCommand = OTHER_COMMAND_FIRST + nMenuCommands;
+			menucommand[nMenuCommands].nPlugin = nPlugin;
+			menucommand[nMenuCommands].nCommand = nCommand;
+			menucommand[nMenuCommands++].nOriginal = mii.wID;
+		}
+		if (nCommand != mii.wID)
+		{
+			mii.fMask = MIIM_ID;
+			mii.wID = nCommand;
+			SetMenuItemInfo(hMenu, i, TRUE, &mii);
+		}
+	}
+}
+
+static int __cdecl CompareNames(const void * p1, const void * p2)
+{
+	return lstrcmpi(p1, p2);
+}
+
+// The names of the DLLs in the folder, sorted: plugins that change the stream do it in this order. The caller frees them
+static char (* FindPlugins(char * szFolder, int * pnCount))[MAX_PATH]
+{
+	char (* pNames)[MAX_PATH] = NULL;
+	char szPattern[MAX_PATH + 32];
+	WIN32_FIND_DATA fd;
+	HANDLE hFind;
+	int nCount = 0;
+
+	wsprintf(szPattern, "%s\\MDPlugins\\*.dll", szFolder);
+	hFind = FindFirstFile(szPattern, &fd);
+	*pnCount = 0;
+	if (hFind == INVALID_HANDLE_VALUE)
+		return NULL;
+	do
+	{
+		void * pNew;
+
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		pNew = realloc(pNames, (nCount + 1) * sizeof(pNames[0]));
+		if (pNew == NULL)
+			break;
+		pNames = pNew;
+		lstrcpyn(pNames[nCount++], fd.cFileName, MAX_PATH);
+	} while (FindNextFile(hFind, &fd));
+	FindClose(hFind);
+	if (nCount > 1)
+		qsort(pNames, nCount, sizeof(pNames[0]), CompareNames);
+	*pnCount = nCount;
+	return pNames;
+}
 
 int MD__Load_External_Dll(HINSTANCE hInstance)
 {
 	int i;
-    HANDLE hFind;
-	WIN32_FIND_DATA fd;
-	char szTemp[512];
+	int nFile, nFiles;
+	char (* pNames)[MAX_PATH];
+	char szTemp[1024];
     char CurrentDir[MAX_PATH];
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < MAX_MD_PLUGINS; i++)
 		ipdata[i] = NULL;
 
 	GetModuleFileName(hInstance, CurrentDir, sizeof(CurrentDir));
@@ -196,15 +313,11 @@ int MD__Load_External_Dll(HINSTANCE hInstance)
 		}
 	}
 
-	wsprintf(szTemp, "%s\\MDPlugins\\*.dll",CurrentDir);
-    hFind = FindFirstFile(szTemp, &fd);
-    if (hFind == INVALID_HANDLE_VALUE)
-		return 0;
-
+	pNames = FindPlugins(CurrentDir, &nFiles);
 	External_Dll_Count = 0;
-	while ( External_Dll_Count < 5 )
+	for (nFile = 0; nFile < nFiles && External_Dll_Count < MAX_MD_PLUGINS; nFile++)
 	{
-		wsprintf(Ext_Dll[External_Dll_Count].Name,"%s\\MDPlugins\\%s", CurrentDir, fd.cFileName);
+		wsprintf(Ext_Dll[External_Dll_Count].Name,"%s\\MDPlugins\\%s", CurrentDir, pNames[nFile]);
 		
 		wsprintf(szTemp,"MDAPI Scanne DLL %s",Ext_Dll[External_Dll_Count].Name);
 		Write_Log(szTemp);
@@ -274,12 +387,8 @@ int MD__Load_External_Dll(HINSTANCE hInstance)
 				Ext_Dll[External_Dll_Count].Externe_DLL=NULL;
 			}*/
 		}
-		if (FindNextFile(hFind, &fd) == FALSE)
-		{
-			FindClose(hFind);
-			return External_Dll_Count;
-		}
 	}
+	free(pNames);
 
 	return External_Dll_Count;
 }
@@ -298,16 +407,16 @@ void MD__StartPluginsRunning(HINSTANCE hInst, HWND hWnd)
 
 	hPlugInsMenu = GetSubMenu(hTopMenu, nMenuIndex);
 
-	for (i = 0; i < MAX_START_FILTERS; i++)
-	{
-		memset(&start_filter[i], 0, sizeof(start_filter[i]));
-		memset(&filtertspackets[i], 0, sizeof(filtertspackets[i]));
-	}
+	// A plugin may start filters and send a key while it's being started
+	if (!fDecryptReady)
+		InitializeCriticalSection(&csDecrypt);
+	fDecryptReady = TRUE;
+	v->fMDPluginsLoaded = TRUE;
 
     memset(MD_API_Version, 0x00, 32);
 	lstrcpy(MD_API_Version,"MD-API Version 01.02 - 1.06 TSR");
 
-	for ( i=0; i < 5; i++ )
+	for ( i=0; i < External_Dll_Count; i++ )
 	{
 		if ( Ext_Dll[i].Extern_Init != NULL )
 		{
@@ -318,7 +427,7 @@ void MD__StartPluginsRunning(HINSTANCE hInst, HWND hWnd)
 			KeepRunning = 0;
 			if ( KeepRunning == 1 )
 			{
-				char szTemp[512];
+				char szTemp[1024];
 
 				// Externe DLL Sagt : Ich kann / Will nicht laufen 
 				wsprintf(szTemp,"MDAPI DLL %s wants to be unloaded again",Ext_Dll[i].Name);
@@ -329,13 +438,15 @@ void MD__StartPluginsRunning(HINSTANCE hInst, HWND hWnd)
 			{
 				if ( Ext_Dll[i].Extern_Menu  != NULL )
 				{			
-					char szName[128];
+					char szName[1024];
 
 					memset(szName, 0, sizeof(szName));
 					if ( Ext_Dll[i].Extern_Send_Dll_ID_Name != NULL )
 						(Ext_Dll[i].Extern_Send_Dll_ID_Name)(szName);
 					else
 						wsprintf(szName, "DLL %d Menu", i);
+					szName[127] = '\0';
+					AddMenuCommands(hWnd, Ext_Dll[i].Extern_Menu, i);
 					AppendMenu(hPlugInsMenu, MF_BYPOSITION | MF_POPUP | MF_ENABLED, (unsigned int)Ext_Dll[i].Extern_Menu, (LPCTSTR)szName);
 				}
 			}
@@ -343,59 +454,69 @@ void MD__StartPluginsRunning(HINSTANCE hInst, HWND hWnd)
 	}
 
 	DeleteMenu(hPlugInsMenu, ID_PLUGINS_SOMETHING, MF_BYCOMMAND);	// remove the "something" placeholder
-	InitializeCriticalSection(&csDecrypt);
 }
 
 BOOL MD__StartFilter(LPARAM lParam)
 {
-	 if ( lParam == 0 )
-		 return(FALSE);
-	 {
-		// Find a free entry
-		 int i;
-		 char szTemp[128];
+	struct TSTART_FILTER * pFilter = (struct TSTART_FILTER *)lParam;
+	char szTemp[128];
 
-		 for (i = 0; i < MAX_START_FILTERS; i++)
-		 {
-			 if (start_filter[i].Irq_Call_Adresse == 0)
-				 break;
-		 }
-		 if (i == MAX_START_FILTERS)
-		 {
-			 Write_Log("MD__StartFilters(): Out of filters");
-			 return FALSE;
-		 }		
-		 memcpy(&start_filter[i], (struct TSTART_FILTER *)lParam, sizeof(struct TSTART_FILTER));
-		 wsprintf(szTemp,"MDAPI_START_FILTER PID = 0x%04x Slot = %d", start_filter[i].Pid, i);
-		 Write_Log(szTemp);
-
-		 Ext_Dll[start_filter[i].DLL_ID].Extern_Stream_Function[start_filter[i].Filter_ID] = (void *)start_filter[i].Irq_Call_Adresse;
-		 start_filter[i].Running_ID = i + 1;
-
-		 filtertspackets[i].pBuffer = LocalAlloc(LPTR, 2048);
-		 filtertspackets[i].nFillPtr = 0;
-		 memcpy((struct TSTART_FILTER *)lParam, &start_filter[i], sizeof(struct TSTART_FILTER));
-		 return(TRUE);
-	 }
+	if (pFilter == NULL)
+		return FALSE;
+	pFilter->Running_ID = 0;
+	if (pFilter->DLL_ID < External_Dll_Count && Ext_Dll[pFilter->DLL_ID].Externe_DLL != NULL)
+		pFilter->Running_ID = MDFilters_Start(pFilter->DLL_ID, pFilter->Filter_ID, pFilter->Pid, (MDFILTER_CALLBACK)pFilter->Irq_Call_Adresse);
+	wsprintf(szTemp, "MDAPI_START_FILTER PID = 0x%04x Plugin = %d Filter = %d", pFilter->Pid, pFilter->DLL_ID, pFilter->Running_ID);
+	Write_Log(szTemp);
+	return pFilter->Running_ID != 0;
 }
 
 BOOL MD__StopFilter(LPARAM lParam)
 {
 	char szTemp[128];
-	
-	if (lParam == 0)
-		return FALSE;
 
-	wsprintf(szTemp,"MDAPI_STOP_FILTER PID = 0x%04x slot = %d ", start_filter[lParam - 1].Pid & 0x1fff, lParam - 1);
+	wsprintf(szTemp, "MDAPI_STOP_FILTER Filter = %d", lParam);
 	Write_Log(szTemp);
-	if (filtertspackets[lParam - 1].pBuffer != NULL)
+	return MDFilters_Stop((int)lParam);
+}
+
+// Main window: a message for a dialog of a plugin. Returns TRUE if there's nothing left to do with it
+BOOL MD__DialogMessage(MSG * pMsg)
+{
+	int i;
+
+	for (i = 0; i < MAX_PLUGIN_DIALOGS; i++)
 	{
-		LocalFree(filtertspackets[lParam - 1].pBuffer);
-		filtertspackets[lParam - 1].pBuffer = NULL;
+		if (hWndPluginDialog[i] == NULL)
+			continue;
+		if (!IsWindow(hWndPluginDialog[i]))
+			hWndPluginDialog[i] = NULL;
+		else if (pMsg->hwnd == hWndPluginDialog[i] || IsChild(hWndPluginDialog[i], pMsg->hwnd))
+			return IsDialogMessage(hWndPluginDialog[i], pMsg);
 	}
-	memset(&start_filter[lParam - 1], 0, sizeof(struct TSTART_FILTER));
-	
-	return(TRUE);
+	return FALSE;
+}
+
+BOOL MD__EnableDialogMessage(HWND hDlg, BOOL fEnable)
+{
+	int nFree = -1;
+	int i;
+
+	for (i = 0; i < MAX_PLUGIN_DIALOGS; i++)
+	{
+		if (hDlg != NULL && hWndPluginDialog[i] == hDlg)
+		{
+			if (!fEnable)
+				hWndPluginDialog[i] = NULL;
+			return TRUE;
+		}
+		if (nFree == -1 && (hWndPluginDialog[i] == NULL || !IsWindow(hWndPluginDialog[i])))
+			nFree = i;
+	}
+	if (!fEnable || nFree == -1 || !IsWindow(hDlg))
+		return FALSE;
+	hWndPluginDialog[nFree] = hDlg;
+	return TRUE;
 }
 
 BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam)
@@ -565,7 +686,7 @@ BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam
 			 memcpy(&dvb_com,(struct TDVB_COMMAND *)lParam,sizeof(struct TDVB_COMMAND));
 			 
 			 wsprintf(szTemp,"MDAPI_DVB_COMMAND: ");
-			 for (i = 0; i < dvb_com.Cmd_laenge; i++)
+			 for (i = 0; i < min(dvb_com.Cmd_laenge, 20); i++)
 			 {
 				 char szTemp2[10];
 				 wsprintf(szTemp2, "%04x ", dvb_com.Cmd_Buffer[i]);
@@ -622,7 +743,9 @@ BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam
 		 {
 			int nPID;
 			BYTE * bDataPointer = (BYTE *)lParam;
-			
+
+			if (bDataPointer == NULL)
+				return FALSE;
 			for (nPID = 0; nPID < 8192; nPID++)
 			{
 				if (v->lnPIDCounter[nPID])
@@ -636,11 +759,13 @@ BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam
 					bDataPointer[nPID] = 0;
 			}
 		 }
-		 break;
+		 return TRUE;
 	 case TSREADER_MDAPI_SWITCH_IP_MODE:
 		 {
 			int * nEnable = (int *)lParam;
-			
+
+			if (nEnable == NULL)
+				return FALSE;
 			if (nEnable[0] == 0x1fff)
 			{
 				IPDVBModeOff(v->hDlgSIParser);
@@ -649,7 +774,7 @@ BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam
 			{
 				int nOffset = 0;
 				memset(&v->nIPMonitorPID[0], -1, sizeof(v->nIPMonitorPID[0]) * 8192);
-				while (nEnable[nOffset] != 0x1fff && nOffset < MAX_RECORD_BUFFERS)
+				while (nOffset < MAX_RECORD_BUFFERS && nEnable[nOffset] >= 0 && nEnable[nOffset] < 0x1fff)
 				{
 					v->nIPMonitorPID[nEnable[nOffset]] = nOffset;
 					nOffset++;
@@ -657,38 +782,11 @@ BOOL MD__ExternCommandDispatch(HWND hWnd, UINT message, UINT wParam, LONG lParam
 				IPDVBModeOn(v->hDlgSIParser);
 			}
 		 }
-		 break;
+		 return TRUE;
 	 case TSREADER_MDAPI_DIALOG_MESSAGE_ENABLE:
-		 {
-			 HWND hDlg = (HWND)lParam;
-			 int i;
-
-			 for (i = 0; i < 16; i++)
-			 {
-				 if (v->hPluginTranslateDialog[i] == NULL)
-				 {
-					v->hPluginTranslateDialog[i] = hDlg;
-					return TRUE;
-				 }
-			 }
-			 return FALSE;
-		 }
+		 return MD__EnableDialogMessage((HWND)lParam, TRUE);
 	 case TSREADER_MDAPI_DIALOG_MESSAGE_DISABLE:
-		 {
-			 HWND hDlg = (HWND)lParam;
-			 int i;
-
-			 for (i = 0; i < 16; i++)
-			 {
-				 if (v->hPluginTranslateDialog[i] == hDlg)
-				 {
-					v->hPluginTranslateDialog[i] = NULL;
-					return TRUE;
-				 }
-			 }
-			 return FALSE;
-		 }
-		 break;
+		 return MD__EnableDialogMessage((HWND)lParam, FALSE);
 #endif LITE
 	 }
 	 
@@ -781,7 +879,7 @@ void MD__ChannelChange(int nProgramNumber,
 	}
 	Programm[0].CA_Anzahl = nCACount;	
 	//Programm[0].CA_Anzahl = MAX_CA_SYSTEMS;	
-	for ( i = 0 ; i < 5 ; i++ )
+	for ( i = 0 ; i < External_Dll_Count ; i++ )
 	{
 		if ( Ext_Dll[i].Extern_Channel_Change != NULL )
 			(Ext_Dll[i].Extern_Channel_Change)(Programm[0]);
@@ -795,7 +893,7 @@ static FARPROC FindExport(char * szFunction)
 	FARPROC Function = NULL;
 	int i;
 
-	for (i = 0; i < 5 && v->fMDPluginsLoaded && Function == NULL; i++)
+	for (i = 0; i < External_Dll_Count && v->fMDPluginsLoaded && Function == NULL; i++)
 	{
 		if (Ext_Dll[i].Externe_DLL != NULL)
 			Function = GetProcAddress(Ext_Dll[i].Externe_DLL, szFunction);
@@ -893,54 +991,34 @@ BOOL NullKey(BYTE * pKeys)
 	return TRUE;
 }
 
-void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength)
+// nCapacity: of the buffer. Returns TRUE if a plugin has changed the stream; there may be nothing left of it then
+BOOL MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength, int nCapacity)
 {
-	int i, j;
+	BOOL fChanged = FALSE;
+	int i;
 	int nPacketCounter = 0;
 	BYTE * pOriginalData = pData;
 	
 #ifndef LITE
 	// All data hook
-	for (j = 0; j < MAX_START_FILTERS; j++)
+	i = *nPacketLength;
+	fChanged = MDFilters_Block(pData, nSize, nPacketLength, nCapacity);
+	if (*nSize <= 0)
+		return fChanged;
+	if (i != *nPacketLength)
 	{
-		if (start_filter[j].Irq_Call_Adresse != 0)
-		{
-			if (start_filter[j].Pid == 0x9fff)
-			{
-				int nDLL_ID = start_filter[j].DLL_ID;
-				int nFilter_ID = start_filter[j].Filter_ID;
-				int nNewSize;
-				BYTE bFirstByte = *pOriginalData;
-
-				nNewSize = Ext_Dll[nDLL_ID].Extern_Stream_Function[nFilter_ID](nFilter_ID, *nSize, pOriginalData);
-				if (nNewSize != *nSize)
-					*nSize = nNewSize;
-				if (*pOriginalData != bFirstByte)
-				{
-					if (*nPacketLength == 131 && *pOriginalData == 0x47)
-					{
-						// just switched back to MPEG-2 mode 
-						*nPacketLength = 188;
-						v->nNullPID = 0x1fff;
-						v->nMuxRatePID = 0;
-						SendMessage(v->hWndMainWindow, WM_COMMAND, ID_HELP_RESETALL, 0);
-					}
-				}
-			}
-		}
+		v->nNullPID = *nPacketLength == 188 ? 0x1fff : 0;
+		v->nMuxRatePID = 0;
+		if (*nPacketLength == 188)		// just switched back to MPEG-2 mode
+			PostMessage(v->hWndMainWindow, WM_COMMAND, ID_HELP_RESETALL, 0);
 	}
 #endif LITE
 
-	// Data comes in from the main thread. If we have a filter setup for a PID
-	// we buffer up to 1K of data before sending it down to the plugin.
-	// I have no idea why it's done that way, but sending a single packet
-	// screws things up. Note that 184 bytes from each packet is sent - the
-	// TS header is dropped which is really dumb.
-
+	// A plugin gets each packet of its PIDs by itself, most of them only the 184 bytes without the TS header
 	if (v->hFFCSA != NULL)
 		pKeys = LocalAlloc(LPTR, (*nSize / *nPacketLength) * 16);
 
-	for (i = 0; i < *nSize; i += *nPacketLength)
+	for (i = 0; i + *nPacketLength <= *nSize; i += *nPacketLength)
 	{
 		int nPID;
 
@@ -949,40 +1027,9 @@ void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength)
 		else 
 			nPID = (pData[1] << 8 | pData[2]) & 0x0fff;
 		
+		MDFilters_Packet(nPID, pData, *nPacketLength);
 		if (nPID != v->nNullPID)
-		{
-			for (j = 0; j < MAX_START_FILTERS; j++)
-			{
-				if (start_filter[j].Irq_Call_Adresse != 0)
-				{
-					if ((start_filter[j].Pid & 0x1fff) == nPID)
-					{
-						if (filtertspackets[j].pBuffer != NULL)
-						{
-							if ((start_filter[j].Pid & 0x8000) == 0)
-							{
-								memcpy(filtertspackets[j].pBuffer + filtertspackets[j].nFillPtr, &pData[4], *nPacketLength - 4);
-								filtertspackets[j].nFillPtr += *nPacketLength - 4;
-							}
-							else
-							{
-								memcpy(filtertspackets[j].pBuffer + filtertspackets[j].nFillPtr, pData, *nPacketLength);
-								filtertspackets[j].nFillPtr += *nPacketLength;
-							}
-						}
-						if (filtertspackets[j].nFillPtr + (*nPacketLength - 4) > *nPacketLength - 4)
-						{
-							int nDLL_ID = start_filter[j].DLL_ID;
-							int nFilter_ID = start_filter[j].Filter_ID;
-							Ext_Dll[nDLL_ID].Extern_Stream_Function[nFilter_ID](nFilter_ID, filtertspackets[j].nFillPtr, filtertspackets[j].pBuffer);
-							filtertspackets[j].nFillPtr = 0; // reset pointer
-							WaitForInputIdle(GetCurrentProcess(), INFINITE);
-						}
-					}
-				}
-			}
 			PotentiallyDecrypt(pData, nPID, nPacketCounter);
-		}
 		pData += *nPacketLength;
 		nPacketCounter++;
 	}
@@ -1056,6 +1103,7 @@ void MD__DataToFilters(BYTE * pData, int * nSize, int * nPacketLength)
 		LocalFree(pClusters);
 		LocalFree(pKeys);
 	}
+	return fChanged;
 }
 
 // These are for plug-ins that were made for TSReader 2.8.57
@@ -1063,7 +1111,12 @@ void MD__SourceRestart()
 {
 	int i;
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < External_Dll_Count; i++)
+	{
+		if (Ext_Dll[i].Extern_Src_Restart_Function != NULL)
+			(Ext_Dll[i].Extern_Src_Restart_Function)();
+	}
+	for (i = 0; i < External_Dll_Count; i++)
 	{
 		if (SourceRestart[i] != NULL)
 			SourceRestart[i]();
@@ -1074,7 +1127,7 @@ void MD__PIDClick(int nPID)
 {
 	int i, n;
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < External_Dll_Count; i++)
 	{
 		if (PIDClick[i] == NULL)
 			continue;
@@ -1092,7 +1145,7 @@ void MD__IPDataToFilters(int nPID, BYTE * pData, PMPEIPPACKET pmpeippacket)
 {
 	int i;
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < External_Dll_Count; i++)
 	{
 		if (ipdata[i] != NULL)
 			ipdata[i](nPID, pData, pmpeippacket);

@@ -26,6 +26,7 @@
 #include "es_parse.h"
 #include "viewers_257.h"
 #include "live_video_ce.h"
+#include "livewall_ce.h"
 #include "still_ce.h"
 #include "dolbye_ce.h"
 #include "network_257.h"
@@ -322,6 +323,47 @@ void SaveSettings_New(HKEY hkReg)
 		}
 		nOffset++;
 	};
+}
+
+// The next start shows the list of the source modules. SaveSettings_New() never does that, as the name is also empty for other reasons
+static void ForgetSource()
+{
+	char szKey[MAX_PATH * 2];
+	HKEY hKey;
+
+	wsprintf(szKey, lstrlen(v->szProfileName) ? "%s-%s" : "%s%s", gszKeyName, v->szProfileName);
+	if (RegOpenKeyEx(v->hRegistryRoot, szKey, 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+	{
+		RegSetValueEx(hKey, "SourceName", 0, REG_SZ, (BYTE *)"", 1);	// without the value it would be the module for files
+		RegCloseKey(hKey);
+	}
+	v->szSourceName[0] = 0;
+	v->ss.nSourceIndex = 0;
+	v->ss.fSerialReceiverControlEnabled = FALSE;
+}
+
+// No is the default: the device may only be switched off, and the profile stays as it is then
+static void SourceDidntInitialize(HWND hDlg)
+{
+	char szText[MAX_PATH + 512], szDevice[32] = {0};
+	char * szModule = strrchr(v->szSourceName, '\\');
+	BOOL fAsk = TRUE;
+
+#ifdef PRO
+	fAsk = !Remote_IsUnattended(NULL);
+#endif PRO
+	if (v->dwSourceCapabilities & CAPABILITIES_MULTICARD)
+		wsprintf(szDevice, ", device number %d,", v->ss.nSourceIndex);
+	wsprintf(szText, "The source module %s%s didn't initialize. The device may be missing, not installed correctly or in use by another program.%s%s",
+		szModule != NULL ? szModule + 1 : v->szSourceName, szDevice,
+#ifdef PRO
+		"\n\nThe profile browser can start another profile.",
+#else
+		"\n\nTo change source module, launch TSReader with the Ctrl key held down.",
+#endif PRO
+		fAsk ? "\n\nWould you like to choose another source module for this profile the next time TSReader starts?" : "");
+	if (MessageBox(hDlg, szText, gszAppName, (fAsk ? MB_YESNO | MB_DEFBUTTON2 : MB_OK) | MB_ICONSTOP) == IDYES)
+		ForgetSource();
 }
 
 void SaveSettings()
@@ -6987,7 +7029,18 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 
 		// MD Plugins and CSA descrambler if they're there		
 		if (v->fMDPluginsLoaded == TRUE)
-			MD__DataToFilters(tv->pIncomingBuffer, &tv->nIncomingBufferLength, &tv->nPacketLength);
+		{
+			int nCapacity = TS_BUFFER_SIZE;
+
+#ifndef LITE
+			if (v->t2mi.nPID)			// a part of a larger buffer
+				nCapacity = tv->nIncomingBufferLength;
+#endif LITE
+			if (MD__DataToFilters(tv->pIncomingBuffer, &tv->nIncomingBufferLength, &tv->nPacketLength, nCapacity))
+				tv->pIncomingTimestamps = NULL;		// these were for the packets of the source
+			if (tv->nIncomingBufferLength <= 0)
+				continue;				// a plugin has kept them for itself
+		}
 
 		// Check to see if we switched to DSS mode
 		if (tv->pIncomingBuffer[0] == 0x1d && !v->fNoDSSSupport)
@@ -7207,6 +7260,7 @@ DWORD WINAPI ParseIncomingTSDataThread(LPVOID lpv)
 				{
 					Nielsen_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					LiveVideo_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
+					LiveWall_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					RemoteStream_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 					DolbyE_Packet(nPID, &tv->pIncomingBuffer[tv->nBufferOffset]);
 				}
@@ -7817,6 +7871,7 @@ void CleanupMPEGParsingThread(HWND hDlg)
 #ifdef PRO
 	Viewers_NewMux();
 	LiveVideo_NewMux();
+	LiveWall_NewMux();
 	Remote_NewMux();
 	DolbyE_NewMux();
 #endif PRO
@@ -12785,6 +12840,7 @@ void RestartTSReader_Stop(HWND hWnd)
 	}
 #ifdef PRO
 	LiveVideo_Close();
+	LiveWall_Stop();
 	RemoteStream_Stop();
 	if (v->hWndVideoMosaic != NULL)
 	{
@@ -12835,11 +12891,6 @@ void RestartTSReader_Stop(HWND hWnd)
 	InvalidateRect(hWnd, NULL, TRUE);
 	SetupForNewStream(hWnd);
 
-	for ( i = 0 ; i < 5 ; i++ )
-	{
-		if (Ext_Dll[i].Extern_Src_Restart_Function != NULL )
-			(Ext_Dll[i].Extern_Src_Restart_Function)();
-	}
 	MD__SourceRestart();
 
 	SendMessage(v->hWndST, SB_SETTEXT, (WPARAM)0, (LPARAM)"");		
@@ -13940,6 +13991,44 @@ void DeleteObsoleteSourceModules(char * szSourceModule)
 		DeleteFile(szSourceModule);
 }
 
+// These old modules start the software of their devices as soon as they are loaded, and that shows errors when the device isn't
+// there. The list doesn't need to load them: they always say the same
+static char * GetKnownDescription(char * szFile)
+{
+	static char * szKnown[][2] =
+	{
+		{"TSReader_FutureTel.dll", "FutureTel PrimeWare Encoder"},
+		{"TSReader_Teleview_TSP102_310M.dll", "Teleview TSP102 SMPTE-310M"},
+		{"TSReader_Teleview_TSP102_ASI.dll", "Teleview TSP102 DVB-ASI"},
+	};
+	int i;
+
+	for (i = 0; i < sizeof(szKnown) / sizeof(szKnown[0]); i++)
+	{
+		if (lstrcmpi(szFile, szKnown[i][0]) == 0)
+			return szKnown[i][1];
+	}
+	return NULL;
+}
+
+// Calls GetDescription() of a module. FALSE if it can't be loaded or isn't a source module
+static BOOL DescribeSourceModule(char * szFile, SOURCEMODULES * pModule)
+{
+	// Without a message from Windows for each module whose DLLs are missing
+	UINT nErrorMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+	HMODULE hSource = LoadLibrary(szFile);
+	td_GetDescription myGetDescription;
+
+	SetErrorMode(nErrorMode);
+	if (hSource == NULL)
+		return FALSE;
+	myGetDescription = (td_GetDescription)GetProcAddress(hSource, "TSReader_GetDescription");
+	if (myGetDescription != NULL)
+		myGetDescription(pModule->szDescription, pModule->szCommandLineParameters, NULL, NULL, &pModule->dwCapabilities);
+	FreeLibrary(hSource);
+	return myGetDescription != NULL;
+}
+
 int PopulateSourceList(HWND hDlg, HWND hWndLV)
 {
 	int nModuleIndex = 0;
@@ -13957,7 +14046,6 @@ int PopulateSourceList(HWND hDlg, HWND hWndLV)
 	{
 		do
 		{
-			HMODULE hSource;
 			char * szStartOfModuleName;
 
 			wsprintf(szCurrentFile, "%s\\Sources\\%s", szCurrentDir, fd.cFileName);
@@ -13965,39 +14053,29 @@ int PopulateSourceList(HWND hDlg, HWND hWndLV)
 			szStartOfModuleName = strstr(fd.cFileName, "_");
 			if (szStartOfModuleName != NULL)
 			{
-				hSource = LoadLibrary(szCurrentFile);
-				if (hSource != NULL)
-				{
-					BOOL (* myGetDescription) (char * szDescription, char * szCommandLineParameters, BOOL * fCanBeStopped, int * nMaxPIDs, DWORD * dwCapabilities);
-					myGetDescription = (td_GetDescription)GetProcAddress(hSource, "TSReader_GetDescription");
-					if (myGetDescription != NULL)
-					{
-						lstrcpy(v->sourcemodules[nModuleIndex].szDisplayName, szStartOfModuleName + 1);
-						lstrcpy(v->sourcemodules[nModuleIndex].szFilename, szCurrentFile);
-						v->sourcemodules[nModuleIndex].szDescription[0] = '\0';
-						v->sourcemodules[nModuleIndex].szCommandLineParameters[0] = '\0';
-						myGetDescription(v->sourcemodules[nModuleIndex].szDescription,
-									   v->sourcemodules[nModuleIndex].szCommandLineParameters,
-									   NULL,
-									   NULL,
-									   &v->sourcemodules[nModuleIndex].dwCapabilities);
+				SOURCEMODULES * pModule = &v->sourcemodules[nModuleIndex];
+				char * szKnown = GetKnownDescription(fd.cFileName);
 
-						memset(&lvi, 0, sizeof(lvi));
-						lvi.state = 0; 
-						lvi.stateMask = 0; 
-						lvi.pszText = LPSTR_TEXTCALLBACK;   // app. maintains text 
-						lvi.mask = LVIF_TEXT | LVIF_PARAM | LVIF_STATE; 
-						lvi.iItem = nModuleIndex++; 
-						lvi.iSubItem = 0; 
-						lvi.lParam = (LPARAM) 0;    // item data 
-						ListView_InsertItem(hWndLV, &lvi);
-						if (nModuleIndex == MAX_SOURCE_MODULES)
-						{
-							MessageBox(hDlg, "Too many source modules. Please email support@tsreader.co.uk and tell me this happened!", gszAppName, MB_ICONSTOP);
-							break;
-						}
+				memset(pModule, 0, sizeof(*pModule));
+				lstrcpyn(pModule->szDisplayName, szStartOfModuleName + 1, sizeof(pModule->szDisplayName));
+				lstrcpyn(pModule->szFilename, szCurrentFile, sizeof(pModule->szFilename));
+				if (szKnown != NULL)
+				{
+					lstrcpy(pModule->szDescription, szKnown);
+					lstrcpy(pModule->szCommandLineParameters, "n/a");
+				}
+				if (szKnown != NULL || DescribeSourceModule(szCurrentFile, pModule))
+				{
+					memset(&lvi, 0, sizeof(lvi));
+					lvi.pszText = LPSTR_TEXTCALLBACK;   // app. maintains text 
+					lvi.mask = LVIF_TEXT | LVIF_PARAM | LVIF_STATE; 
+					lvi.iItem = nModuleIndex++; 
+					ListView_InsertItem(hWndLV, &lvi);
+					if (nModuleIndex == MAX_SOURCE_MODULES)
+					{
+						MessageBox(hDlg, "There are more source modules than this list can show.", gszAppName, MB_ICONWARNING);
+						break;
 					}
-					FreeLibrary(hSource);
 				}
 			}
 		} while (FindNextFile(hFind, &fd) == TRUE);
@@ -14036,8 +14114,9 @@ BOOL CALLBACK SourceDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
 			ListView_SetExtendedListViewStyle(hWndSourceList, LVS_EX_FULLROWSELECT);
 
-			PopulateSourceList(hDlg, hWndSourceList);
 			v->nSelectedSource = -1;
+			PopulateSourceList(hDlg, hWndSourceList);
+			EnableWindow(GetDlgItem(hDlg, IDOK), FALSE);	// until one is selected
 
 			SendDlgItemMessage(hDlg, IDC_COMMAND_LINE_PARAMETERS, WM_SETFONT, (WPARAM)v->hCourierNew, MAKELONG(TRUE, 0));
 			SetForegroundWindow(hDlg);
@@ -15047,7 +15126,6 @@ void LoadPlugins(HWND hWnd)
 	if (MD__Load_External_Dll(v->hInstance) > 0)
 	{
 		MD__StartPluginsRunning(v->hInstance, hWnd);
-		v->fMDPluginsLoaded = TRUE;
 	}
 	else
 	{
@@ -18802,12 +18880,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			if (Init(&v->ss) == FALSE)
 			{
 				v->fSourceInitFailed = TRUE;
-#ifndef PRO
-				MessageBox(hDlg, "The source module you selected didn't initialize. The device may be missing or not installed correctly.\n\nTo change source module, launch TSReader with the Ctrl key held down.", gszAppName, MB_OK | MB_ICONSTOP);
-#else PRO
-				MessageBox(hDlg, "The source module you selected didn't initialize. The device may be missing or not installed correctly.\n\nUse the profile browser to change source modules.", gszAppName, MB_OK | MB_ICONSTOP);
-#endif PRO
-				//v->szSourceName[0] = 0;
+				SourceDidntInitialize(hDlg);
 				DeInit();
 				EndDialog(hDlg, FALSE);
 				break;
@@ -19284,33 +19357,15 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 				{
 					if (hTeleTextPlugin == NULL)
 					{
-						int i;
-
 						hTeleTextPlugin = hWndCheck;
-						for (i = 0; i < 16; i++)
-						{
-							if (v->hPluginTranslateDialog[i] == NULL)
-							{
-								v->hPluginTranslateDialog[i] = hTeleTextPlugin;
-								break;
-							}
-						}
+						MD__EnableDialogMessage(hTeleTextPlugin, TRUE);
 					}
 				}
 				else
 				{
 					if (hTeleTextPlugin != NULL)
 					{
-						int i;
-
-						for (i = 0; i < 16; i++)
-						{
-							if (v->hPluginTranslateDialog[i] == hTeleTextPlugin)
-							{
-								v->hPluginTranslateDialog[i] = NULL;
-								break;
-							}
-						}
+						MD__EnableDialogMessage(hTeleTextPlugin, FALSE);
 						hTeleTextPlugin = NULL;
 					}
 				}				
@@ -19616,6 +19671,7 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			Source_SetRestarting(TRUE);	// for good
 			Positioner_Release(TRUE);
 			ArcScan_Close();
+			LiveWall_Close();
 			BlindScan_Close();			// the tuning from before is saved, not the one of the scan
 			if (Record_StartedHere())
 				Record_Stop();			// the settings of the user for recordings are saved, not the ones of the remote control
@@ -19682,10 +19738,11 @@ BOOL CALLBACK SIParserDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			if (!Source_IsClosed())
 				DeInit();
 
-			for (i = 0; i < 5; i++)
+			for (i = 0; i < MAX_MD_PLUGINS; i++)
 			{
 				MD__Unload_External_Dll(i);
 			}
+			v->fMDPluginsLoaded = FALSE;
 			MD__Shutdown();
 
 #ifndef LITE
@@ -20225,7 +20282,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 	{
 	default:
 		if ( (wParam >= 40000) && (wParam < 50000) )
-			MD__Send_External_DLL_Menu_Cmd(wParam);
+			MD__SendUnknownMenuCmd(wParam);
 		break;
 #ifdef PRO
 	case ID_RECORD_RECORDTABLES:
@@ -20414,6 +20471,9 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		}
 		break;
 #ifdef PRO
+	case ID_VIEW_LIVEWALL:
+		LiveWall_Show(hWnd);
+		break;
 	case ID_VIEW_LIVEMOSAIC:
 		LiveMosaic(hWnd);
 		break;
@@ -21556,13 +21616,20 @@ void LoadForwardDLLs(HWND hWnd)
 LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	static BOOL fFirstTime;
+	static BOOL fCreating, fActivated;
 
 	switch (uMsg)
 	{
 	case WM_CREATE:
 		{
 			fFirstTime = TRUE;
+			// Opens the source. A message of its module activates this window, but nothing may be tuned before the source is open
+			fActivated = FALSE;
+			fCreating = TRUE;
 			v->hDlgSIParser = CreateDialog(v->hInstance, MAKEINTRESOURCE(IDD_SI_PARSER), hWnd, SIParserDlgProc);
+			fCreating = FALSE;
+			if (fActivated && !v->fSourceInitFailed)
+				PostMessage(hWnd, WM_ACTIVATE, 0, 0);
 			if (v->fSourceInitFailed)
 			{
 				DestroyWindow(hWnd);
@@ -21605,6 +21672,8 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		PostQuitMessage(0);
 		break;
 	case WM_COMMAND:
+		if (lParam == 0 && HIWORD(wParam) == 0 && MD__Send_External_DLL_Menu_Cmd(LOWORD(wParam)))
+			break;
 		ProcessMain_WM_COMMAND(hWnd, wParam, lParam);
 		break;
 	case WM_CLOSE:
@@ -21679,6 +21748,11 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		DestroyWindow(hWnd);
 		break;
 	case WM_ACTIVATE:
+		if (fCreating)
+		{
+			fActivated = TRUE;
+			break;
+		}
 		if (fFirstTime == TRUE)
 		{
 			fFirstTime = FALSE;
@@ -21727,7 +21801,7 @@ LRESULT FAR PASCAL MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 		break;
 	case WM_USER:
 		if (wParam && v->fMDPluginsLoaded == TRUE)
-			MD__ExternCommandDispatch(hWnd, uMsg, wParam, lParam);
+			return MD__ExternCommandDispatch(hWnd, uMsg, wParam, lParam);
 		break;
 	case WM_USER + 5:
 		{
@@ -23766,24 +23840,23 @@ void DoNormalTSReaderWindow(char * szCmdLinePtr)
 #endif CATCH_ERRORS
 							while (GetMessage(&msg, NULL, 0, 0) == TRUE)
 							{
-								if (msg.hwnd == v->hWndMainWindow)
+								if (!MD__DialogMessage(&msg) && !BlindScan_DialogMessage(&msg) && !ArcScan_DialogMessage(&msg) && !LiveWall_DialogMessage(&msg))
 								{
-									if (!(TranslateAccelerator(msg.hwnd, v->hAccel, &msg)))
-										TranslateMessage(&msg);
-								}
-								{
-									int i;
-									for (i = 0; i < 16; i++)
+									if (msg.hwnd == v->hWndMainWindow)
 									{
-										if (IsWindow(v->hPluginTranslateDialog[i]))
-										{
-											if (v->hPluginTranslateDialog[i] == msg.hwnd)
-												IsDialogMessage(v->hPluginTranslateDialog[i], &msg);
-										}
+										if (!(TranslateAccelerator(msg.hwnd, v->hAccel, &msg)))
+											TranslateMessage(&msg);
 									}
-								}
-								if (!BlindScan_DialogMessage(&msg) && !ArcScan_DialogMessage(&msg))
+									else if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
+									{
+										// To type something in a window of a plugin. In the tree of TSReader's own window it would look for an item
+										HWND hWndTop = GetAncestor(msg.hwnd, GA_ROOT);
+
+										if (hWndTop != v->hWndMainWindow && (HINSTANCE)GetWindowLongPtr(hWndTop, GWLP_HINSTANCE) != v->hInstance)
+											TranslateMessage(&msg);
+									}
 									DispatchMessage(&msg);
+								}
 								// A plugin with a message loop of its own (PowerVuEmu.dll) takes the WM_QUIT when
 								// the window is closed from there. Nothing would end this loop then.
 								if (!IsWindow(v->hWndMainWindow))

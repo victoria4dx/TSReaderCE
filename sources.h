@@ -111,6 +111,7 @@ typedef struct _tagSourceStruct
 #define CAPABILITIES_CI_CAM_NEEDS_PMT 0x20000	// the CI CAM interface needs a PMT rather than a CI-PMT
 #define CAPABILITIES_WINE_OK 0x40000			// source module works in WINE
 #define CAPABILITIES_ALP_TS 0x80000				// ALP packets carried over MPEG-2 TS
+#define CAPABILITIES_LIST_WITHOUT_INIT 0x100000	// TSReader_DisplayMultipleDevices() is called without TSReader_Init(), since TSReader CE
 
 // nUDPMulticastPort of the sources with CAPABILITIES_PLP. DVB-S2: PLS code << 14 | ISI
 #define SINGLE_STREAM -1

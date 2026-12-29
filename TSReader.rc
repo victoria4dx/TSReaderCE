@@ -3932,7 +3932,8 @@ BEGIN
         MENUITEM "Find...\tCtrl+F",             ID_FILE_FIND
         MENUITEM "Find next\tF3",               ID_FILE_FIND_NEXT
         MENUITEM SEPARATOR
-        MENUITEM "Live Mosaic...\tCtrl+M",      ID_VIEW_LIVEMOSAIC
+        MENUITEM "Live Mosaic with VLC 1.1...\tCtrl+M", ID_VIEW_LIVEMOSAIC
+        MENUITEM "Live Video Mosaic...",        ID_VIEW_LIVEWALL
         POPUP "PMT && CAT Trees"
         BEGIN
             MENUITEM "Expand all\tAlt+X",           ID_VIEW_PMTTREE_EXPANDALLPMTS

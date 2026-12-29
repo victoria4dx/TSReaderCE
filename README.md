@@ -66,6 +66,7 @@ After a successful build, the following files will be in `build\Release\`:
 | `TSReaderPro.exe` | Main application (~1.3 MB) |
 | `TSReaderRemote.exe` | TSReader Remote, lets the Android app control TSReader |
 | `TSReader_SourceHelper.dll` | Helper library — **built from `TSReader_SourceHelper/` source** alongside the exe |
+| `Sources\TSReader_StreamReader*.dll` | Source modules for the tuners that `StreamReader.dll` knows |
 | `libfaad2.dll` | AAC audio decoder (pre-built, auto-copied) |
 | `PEGRPCS.DLL` | Charting library (pre-built, auto-copied) |
 | `vcruntime140.dll`, `msvcp140.dll` | Visual C++ runtime for the SRT and Airwavz source modules (from Visual Studio, auto-copied) |
@@ -197,6 +198,26 @@ After version 2.9:
     any more and only count it. *Ignored List...* brings it back.
   - *Tune* or a double click tunes to a transponder. If the dish isn't there any more, it moves there after a question.
   - It was only tested with a simulated tuner and motor.
+- **Live Video Mosaic**: *View > Live Video Mosaic...* opens a window with live video of all programs of the transponder, up to 32. It can have any size, and
+  the pictures get as large as they can. Check a program below its picture to hear it; several can be heard at the same time. It uses the player mpv, which the installer includes,
+  and works without the live video in the thumbnail area. The window stays open when you tune to another transponder. The older mosaic for VLC 1.1 is still there
+  as *Live Mosaic with VLC 1.1...*.
+- **StreamReader source modules for DVB-S/S2, DVB-T/T2, DVB-C and DVB-C2** (`TSReader_StreamReaderDVBS.dll`, `...DVBT.dll`, `...DVBC.dll`, `...DVBC2.dll`), made from source.
+  They work with every tuner that `StreamReader.dll` knows. It comes with CrazyScan and similar programs and isn't included: put the 32-bit version into the
+  folder of TSReader. The *...* button of the source dialog lists the devices with their numbers. A TBS 6904SE isn't opened with them, because a question for its signal
+  can stop the whole PC; use its own source modules. These modules were only tested with a replacement for `StreamReader.dll`, not with a tuner.
+- **Source module for DekTec ASI inputs** with the current DTAPI, for the PCI(e) cards and USB devices that the old DekTec modules don't know. It needs the SDK of DekTec and isn't
+  part of the installer. To build it, add `-DTSREADER_DEKTEC=ON -DDTAPI_INCLUDE_DIR=<folder with DTAPI.h> -DDTAPI_LIBRARY=<32-bit DTAPIMT.lib>` to the CMake command.
+  It was only tested with a replacement for the DTAPI, not with a device.
+- **Plug-ins (MDAPI)**: up to 64 plug-ins instead of 5, and 4096 filters for all of them together. Plug-ins can start filters while they are being started. They are called in the order of their
+  file names. Two plug-ins with the same numbers in their menus don't get each other's commands any more. A plug-in that returns something invalid for the whole stream can't damage the
+  buffers any more. Tab and Esc work in up to 128 plug-in windows.
+- **Up to 4 GB of memory** on 64-bit Windows instead of 2 GB.
+- **Choosing a source module**: no more error windows of Windows and of the old FutureTel and Teleview modules while the list is being made. *OK* can only be clicked once a module is selected.
+- **A source module that doesn't initialize**: the message has the name of the module and the device number, and can make TSReader ask for another module at the next start.
+  The tuning dialog doesn't open behind an error message of a module any more.
+
+The last seven are contributions of [vempireblitz-dev](https://github.com/vempireblitz-dev), based on [their fork](https://github.com/vempireblitz-dev/TSReader) (GPL-3.0).
 
 Version 2.9:
 
@@ -394,6 +415,15 @@ Version 2.8.58:
   set — and the installer copies both folders into `{app}\Sources` so
   TSReaderPro sees them as one flat plugin directory at runtime.
 
+## Contributors
+
+- **Rod Hewitt KG6TTD (G6TTD)** wrote TSReader.
+- **[TSReader/TSReader](https://github.com/TSReader/TSReader)** published the source code and moved it to current versions of Visual Studio.
+- **[victoria4dx](https://github.com/victoria4dx)** maintains TSReader CE.
+- **[vempireblitz-dev](https://github.com/vempireblitz-dev)**: the live video mosaic with sound for each program, the source modules for StreamReader and current
+  DekTec devices, the larger plug-in support, the use of 4 GB of memory and the better handling of source modules that can't be loaded or don't initialize
+  come from [their fork](https://github.com/vempireblitz-dev/TSReader). The ones here are new implementations based on it; parts of the DekTec module are taken from theirs.
+
 ## Project Structure
 
 ```
@@ -423,6 +453,8 @@ TSReader/
 │                           #   and paired devices. PROTOCOL.md describes what
 │                           #   it, the app and TSReader say to each other
 ├── android/                # The Android app
+├── TSReader_StreamReader/  # Source modules for the tuners that StreamReader.dll knows
+├── TSReader_DektecASI/     # Source module for DekTec ASI inputs (optional, needs their SDK)
 ├── Sources/                # Source plugin DLLs (pre-built)
 ├── Sources_Archive/        # Additional source plugins from Rod's
 │                           #   posthumous archive (merged into

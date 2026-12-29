@@ -120,20 +120,21 @@ void Tuner_SetModule()
 	strupr(szModule);
 }
 
+static FARPROC ModuleFunction(char * szName)
+{
+	return v->hSource != NULL ? GetProcAddress(v->hSource, szName) : NULL;
+}
+
+// The old modules for StreamReader.dll
 BOOL Tuner_IsStreamReader()
 {
-	return strstr(szModule, "STREAMREADER") != NULL;
+	return strstr(szModule, "STREAMREADER") != NULL && ModuleFunction("TSReader_GetSignalDetails") == NULL;	// those of TSReader CE tell it themselves
 }
 
 // The module that is loaded, also when its filter graph doesn't exist
 BOOL Tuner_IsTBSModule()
 {
 	return strstr(szModule, "TSREADER_BDASOURCE_TBS") != NULL;
-}
-
-static FARPROC ModuleFunction(char * szName)
-{
-	return v->hSource != NULL ? GetProcAddress(v->hSource, szName) : NULL;
 }
 
 // Other drivers use the numbers of the properties for something else

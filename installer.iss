@@ -112,6 +112,10 @@ Source: "{#SourcePath}\freesat.t2"; DestDir: "{app}"; Flags: ignoreversion skipi
 ; Source plugin DLLs
 Source: "{#SourcePath}\Sources\*.dll"; DestDir: "{app}\Sources"; Flags: ignoreversion
 
+; Source modules built from source. The one for DekTec needs the SDK of DekTec, so it usually isn't there
+Source: "{#SourcePath}\build\Release\Sources\TSReader_StreamReader*.dll"; DestDir: "{app}\Sources"; Flags: ignoreversion
+Source: "{#SourcePath}\build\Release\Sources\TSReader_DektecASI.dll"; DestDir: "{app}\Sources"; Flags: ignoreversion skipifsourcedoesntexist
+
 ; Source plugin DLLs from Rod's posthumous archive (2019-2022 builds, additive — no overlap with Sources\)
 Source: "{#SourcePath}\Sources_Archive\*.dll"; DestDir: "{app}\Sources"; Flags: ignoreversion
 

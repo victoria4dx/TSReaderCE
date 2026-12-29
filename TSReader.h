@@ -93,6 +93,7 @@ enum
 #define MAX_DECODE_NO_PES_COUNTER 150
 #define MAX_VLC_CONFIGURATIONS 16
 #define MAX_SOURCE_MODULES 512
+#define MAX_MD_PLUGINS 64
 #define MAX_CVCT_ENTRIES 256
 #define MAX_CVCT_CHANNEL_ENTRIES 32
 #define MAX_BAT_TRANSPORT_ITEMS 128
@@ -1948,7 +1949,7 @@ typedef struct tag_Variables
 	HWND hWndVideoMosaic;
 	WNDPROC wpSubclassOrigProc[32];
 	HWND hDlgStreamMonitor;
-	HWND hPluginTranslateDialog[16];
+	HWND hPluginTranslateDialog[16];	// not used any more, see MD__EnableDialogMessage()
 	HICON hMonitorStatusIcon[6];
 	HANDLE hStreamMonitorLog;
 	HMODULE hSerialReceiverControl[MAX_SERIAL_RECEIVERS];

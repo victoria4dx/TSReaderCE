@@ -616,7 +616,10 @@ struct External_Stream_Dll {
 		HMENU Extern_Menu;
 };
 
-struct External_Stream_Dll Ext_Dll[5];
+#ifndef MAX_MD_PLUGINS
+#define MAX_MD_PLUGINS 64				// TSReader. MultiDec had 5
+#endif
+struct External_Stream_Dll Ext_Dll[MAX_MD_PLUGINS];
 int External_Dll_Count;
 
 #define MDAPI_GET_TRANSPONDER        0x01020000

@@ -27,7 +27,7 @@ void FormatATSCChannelNumber(char * szOut, int nMajor, int nMinor);
 void DecodeDescriptorNamesEx(char * szDescriptor, BYTE nDescriptorID, BYTE * pDescriptor);
 
 extern PVARIABLES v;
-extern Extern_Descriptor_Decode DescriptorDecode[5];
+extern Extern_Descriptor_Decode DescriptorDecode[MAX_MD_PLUGINS];
 
 int nLayer1Rates[] = {-1, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448};
 int nLayer2Rates[] = {-1, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384};
@@ -986,7 +986,7 @@ void DecodeDescriptorNamesEx(char * szDescriptor, BYTE nDescriptorID, BYTE * pDe
 		int i;
 
 		// User decoding in Pro
-		for (i = 0; i < 5; i++)
+		for (i = 0; i < MAX_MD_PLUGINS; i++)
 		{
 			if (DescriptorDecode[i] != NULL)
 			{
@@ -2764,7 +2764,7 @@ void DecodeMPEG2Descriptor(BYTE * pDescriptorData, BOOL fHTMLMode)
 		int i;
 
 		// User decoding in Pro
-		for (i = 0; i < 5; i++)
+		for (i = 0; i < MAX_MD_PLUGINS; i++)
 		{
 			if (DescriptorDecode[i] != NULL)
 			{

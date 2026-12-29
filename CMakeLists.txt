@@ -93,6 +93,44 @@ target_include_directories(TSReader_VLC PRIVATE
 target_link_libraries(TSReader_VLC PRIVATE kernel32 user32 ws2_32)
 
 # ============================================================
+# Source modules for all tuners that StreamReader.dll knows: one DLL for
+# each kind of signal. The program looks for them in its folder Sources
+# ============================================================
+set(SR_KINDS DVBS DVBT DVBC DVBC2)
+set(SR_KIND 1)
+foreach(KIND ${SR_KINDS})
+    add_library(TSReader_StreamReader${KIND} SHARED TSReader_StreamReader/streamreader_ce.c)
+    target_include_directories(TSReader_StreamReader${KIND} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(TSReader_StreamReader${KIND} PRIVATE SR_KIND=${SR_KIND})
+    target_link_libraries(TSReader_StreamReader${KIND} PRIVATE TSReader_SourceHelper kernel32 user32 ole32)
+    set_target_properties(TSReader_StreamReader${KIND} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:TSReader>/Sources")
+    math(EXPR SR_KIND "${SR_KIND} + 1")
+endforeach()
+
+# ============================================================
+# Source module for the ASI inputs of DekTec devices. It needs DTAPI.h and
+# the 32 bit DTAPIMT.lib of the Windows SDK from https://www.dektec.com, so
+# it's off by default:
+#   cmake ... -DTSREADER_DEKTEC=ON -DDTAPI_INCLUDE_DIR=... -DDTAPI_LIBRARY=...
+# ============================================================
+option(TSREADER_DEKTEC "Build the source module for DekTec ASI inputs" OFF)
+set(DTAPI_INCLUDE_DIR "" CACHE PATH "The folder with DTAPI.h")
+set(DTAPI_LIBRARY "" CACHE FILEPATH "The 32 bit DTAPIMT.lib")
+if(TSREADER_DEKTEC)
+    if(NOT EXISTS "${DTAPI_INCLUDE_DIR}/DTAPI.h" OR NOT EXISTS "${DTAPI_LIBRARY}")
+        message(FATAL_ERROR "TSREADER_DEKTEC needs DTAPI_INCLUDE_DIR (folder with DTAPI.h) and DTAPI_LIBRARY (32 bit DTAPIMT.lib).")
+    endif()
+    add_library(TSReader_DektecASI SHARED TSReader_DektecASI/dektec_asi_ce.cpp)
+    # The one with DTAPI.h has to come first: there's an old one in TSReader_Dektec
+    target_include_directories(TSReader_DektecASI PRIVATE "${DTAPI_INCLUDE_DIR}" ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(TSReader_DektecASI PRIVATE _DTAPI_DISABLE_AUTO_LINK)
+    target_link_libraries(TSReader_DektecASI PRIVATE TSReader_SourceHelper "${DTAPI_LIBRARY}"
+        kernel32 user32 ws2_32 iphlpapi setupapi comctl32 wbemuuid psapi ole32 oleaut32 advapi32 winmm cfgmgr32)
+    target_link_options(TSReader_DektecASI PRIVATE /SAFESEH:NO)     # parts of the DTAPI don't have it
+    set_target_properties(TSReader_DektecASI PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:TSReader>/Sources")
+endif()
+
+# ============================================================
 # CCW: plugin for constant code words (BISS), goes to MDPlugins
 # ============================================================
 add_library(CCW SHARED
@@ -279,6 +317,8 @@ set(TSREADER_SOURCES
     psi_ce.c
     blindscan_ce.c
     arcscan_ce.c
+    mdfilters_ce.c
+    livewall_ce.c
     arcwindow_ce.c
     arcpicture_ce.c
     remote_stream_ce.c
@@ -333,7 +373,8 @@ target_include_directories(TSReader PRIVATE
 
 set_target_properties(TSReader PROPERTIES OUTPUT_NAME "TSReaderPro")
 # Linker map file: lets crash addresses from crashlog.c be resolved to functions
-target_link_options(TSReader PRIVATE /MAP)
+# 4 GB of address space with 64 bit Windows instead of 2: the plugins, the players and long recordings of tables share it
+target_link_options(TSReader PRIVATE /MAP /LARGEADDRESSAWARE)
 
 # STANDARD_ICON gates the VS_VERSION_INFO block in TSReader.rc.
 # Without it, rc.exe preprocesses the entire VERSIONINFO out and the
