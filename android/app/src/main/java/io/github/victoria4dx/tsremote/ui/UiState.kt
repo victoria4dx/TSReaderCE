@@ -11,6 +11,8 @@ import io.github.victoria4dx.tsremote.data.Settings
 import io.github.victoria4dx.tsremote.data.ThemeChoice
 import io.github.victoria4dx.tsremote.live.LiveState
 import io.github.victoria4dx.tsremote.live.Quality
+import io.github.victoria4dx.tsremote.net.ArcIgnored
+import io.github.victoria4dx.tsremote.net.ArcPlace
 import io.github.victoria4dx.tsremote.net.Event
 import io.github.victoria4dx.tsremote.net.Folders
 import io.github.victoria4dx.tsremote.net.Instance
@@ -18,13 +20,14 @@ import io.github.victoria4dx.tsremote.net.PairingLink
 import io.github.victoria4dx.tsremote.net.Profile
 import io.github.victoria4dx.tsremote.net.Program
 import io.github.victoria4dx.tsremote.net.Satellite
+import io.github.victoria4dx.tsremote.net.ScanItem
 import io.github.victoria4dx.tsremote.session.Direction
 import io.github.victoria4dx.tsremote.session.SessionState
 import kotlinx.serialization.Serializable
 
 enum class Section { LIVE, PROGRAMS, TUNE, DISH, MORE }
 
-enum class TunePart { SATELLITES, SCAN, MANUAL, RECENT }
+enum class TunePart { SATELLITES, SCAN, ARC, MANUAL, RECENT }
 
 enum class PageKind { PROFILES, RECORD, GUIDE, ALIGN, PCS, PAIR, SETTINGS, ABOUT, LICENSE }
 
@@ -93,10 +96,15 @@ class KeyEntry(val program: Int, val name: String, val working: Boolean = false,
 @Immutable
 data class FolderChoice(val folders: Folders? = null, val loading: Boolean = true, val problem: String? = null)
 
+fun arcKey(run: Int, item: ScanItem, picture: Int) = "$run ${item.index} ${item.grab} $picture"
+
 /** Preview pictures by program number. */
 @Stable
 class Thumbnails {
     val pictures = mutableStateMapOf<Int, ImageBitmap>()
+
+    /** The ones of Blindscan the Belt, see [arcKey]. */
+    val arc = mutableStateMapOf<String, ImageBitmap>()
 }
 
 @Immutable
@@ -184,6 +192,19 @@ interface RemoteActions {
     fun startScan(from: Double?, to: Double?, polarity: String?) {}
     fun stopScan() {}
     fun tuneToScanned(index: Int, program: Int = 0, pid: Int = 0) {}
+
+    // Blindscan the Belt
+    fun showsArc(visible: Boolean) {}
+    fun loadArcInfo() {}
+    fun setArcPlaces(places: List<ArcPlace>) {}
+    /** null: stays as it is on the PC. */
+    fun startArc(from: Double?, to: Double?, polarity: String?, peak: Boolean, speed: Double?) {}
+    fun stopArc() {}
+    fun dishIsThere() {}
+    fun tuneToArc(item: ScanItem, program: Int = 0, pid: Int = 0) {}
+    fun wantArcPicture(item: ScanItem, picture: Int) {}
+    fun ignoreArc(item: ScanItem) {}
+    fun dontIgnoreArc(one: ArcIgnored) {}
 
     // Dish
     fun holdDish(direction: Direction) {}

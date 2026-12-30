@@ -314,6 +314,7 @@ set(TSREADER_SOURCES
     signal_ce.c
     tuner_ce.c
     fastscan_ce.c
+    fastmontage_ce.c
     psi_ce.c
     blindscan_ce.c
     arcscan_ce.c

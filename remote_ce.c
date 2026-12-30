@@ -18,6 +18,7 @@
 #include "source_257.h"
 #include "signal_ce.h"
 #include "blindscan_ce.h"
+#include "arcscan_ce.h"
 #include "record_ce.h"
 #include "positioner_ce.h"
 #include "satposition_ce.h"
@@ -63,6 +64,8 @@ typedef struct tagREQUEST
 	int nReply;
 	BOOL fExit;							// close the program
 } REQUEST;
+
+static BOOL fArc;							// Blindscan the Belt is possible. Set by the window
 
 #define REQUEST_WAITING 0
 #define REQUEST_RUNNING 1
@@ -411,6 +414,7 @@ static void WriteStatus(JSONWRITER * w)
 	JsonW_Bool(w, "folders", TRUE);
 	JsonW_Bool(w, "positions", Positioner_IsSupported());
 	JsonW_Bool(w, "keys", MD__CanSetKey());
+	JsonW_Bool(w, "arc", fArc);
 	JsonW_EndObject(w);
 	WriteRecording(w);
 	JsonW_Int(w, "streams", RemoteStream_GetCount());
@@ -615,17 +619,73 @@ static int FindStandard(const JSONVALUE * pRoot)
 }
 
 /////////////////////////////////////////////////////////////////////////////
-// Blind scan, in the thread of the connection
+// Blindscan, in the thread of the connection
 
-static void WriteScan(JSONWRITER * w, SCANSTATE * p, BOOL fItems)
+// Without the end: the arc has more to tell about it
+static void BeginItem(JSONWRITER * w, SCANITEM * pItem, int nIndex)
 {
-	static char * szPhase[] = {"idle", "search", "check", "done", "stopped", "failed"};
 	static char * szState[] = {"found", "checking", "done"};
 	static char * szService[] = {"data", "tv", "radio"};
 	static char * szPID[] = {"other", "video", "audio"};
 	char szType[64];
 	double dMinimum;
-	int i, j, k;
+	int j, k;
+
+	JsonW_Object(w, NULL);
+	JsonW_Int(w, "index", nIndex);
+	JsonW_Number(w, "frequency", pItem->nFrequency / 1000.0, 1);
+	JsonW_String(w, "polarity", GetLetter(pItem->nPolarity));
+	JsonW_Int(w, "symbol_rate", (pItem->dwSymbolRate + 500) / 1000);
+	szType[0] = '\0';
+	Tuner_FormatType(pItem->nStandard, pItem->nModulation, pItem->nCodeRate, szType);
+	JsonW_String(w, "type", szType);
+	JsonW_String(w, "state", szState[pItem->nState]);
+	JsonW_Bool(w, "lock", pItem->fLocked);
+	if (pItem->fLevel)
+		JsonW_Number(w, "rf", pItem->nRF, 1);
+	if (pItem->fRough)
+		JsonW_Bool(w, "rough", TRUE);
+	if (pItem->fSNR)
+	{
+		JsonW_Number(w, "snr", pItem->dSNR, 1);
+		if (Tuner_GetMinimum(pItem->nStandard, pItem->nModulation, pItem->nCodeRate, &dMinimum))
+			JsonW_Number(w, "margin", Tuner_GetMargin(pItem->dSNR, dMinimum, pItem->fRough), 1);
+	}
+	JsonW_Int(w, "rate", pItem->dwBitrate);
+	WriteText(w, "network", pItem->psi.szNetwork);
+	if (pItem->psi.nTransportStreamID >= 0)
+		JsonW_Int(w, "tsid", pItem->psi.nTransportStreamID);
+	JsonW_Array(w, "services");
+	for (j = 0; j < pItem->psi.nServices; j++)
+	{
+		PSISERVICE * pService = &pItem->psi.pServices[j];
+
+		JsonW_Object(w, NULL);
+		JsonW_Int(w, "program", pService->nProgram);
+		WriteText(w, "name", pService->szName);
+		WriteText(w, "provider", pService->szProvider);
+		JsonW_String(w, "kind", szService[pService->nKind]);
+		JsonW_Bool(w, "scrambled", pService->fScrambled);
+		JsonW_Array(w, "pids");
+		for (k = 0; k < pService->nPIDs; k++)
+		{
+			JsonW_Object(w, NULL);
+			JsonW_Int(w, "pid", pService->pid[k].nPID);
+			WriteText(w, "name", pService->pid[k].szName);
+			JsonW_String(w, "kind", szPID[pService->pid[k].bKind]);
+			WriteText(w, "language", pService->pid[k].szLanguage);
+			JsonW_EndObject(w);
+		}
+		JsonW_EndArray(w);
+		JsonW_EndObject(w);
+	}
+	JsonW_EndArray(w);
+}
+
+static void WriteScan(JSONWRITER * w, SCANSTATE * p, BOOL fItems)
+{
+	static char * szPhase[] = {"idle", "search", "check", "done", "stopped", "failed"};
+	int i;
 
 	JsonW_Object(w, "scan");
 	JsonW_Bool(w, "active", p->fActive);
@@ -641,57 +701,7 @@ static void WriteScan(JSONWRITER * w, SCANSTATE * p, BOOL fItems)
 		JsonW_Array(w, "items");
 		for (i = 0; i < p->nItems; i++)
 		{
-			SCANITEM * pItem = &p->pItems[i];
-
-			JsonW_Object(w, NULL);
-			JsonW_Int(w, "index", i);
-			JsonW_Number(w, "frequency", pItem->nFrequency / 1000.0, 1);
-			JsonW_String(w, "polarity", GetLetter(pItem->nPolarity));
-			JsonW_Int(w, "symbol_rate", (pItem->dwSymbolRate + 500) / 1000);
-			szType[0] = '\0';
-			Tuner_FormatType(pItem->nStandard, pItem->nModulation, pItem->nCodeRate, szType);
-			JsonW_String(w, "type", szType);
-			JsonW_String(w, "state", szState[pItem->nState]);
-			JsonW_Bool(w, "lock", pItem->fLocked);
-			if (pItem->fLevel)
-				JsonW_Number(w, "rf", pItem->nRF, 1);
-			if (pItem->fRough)
-				JsonW_Bool(w, "rough", TRUE);
-			if (pItem->fSNR)
-			{
-				JsonW_Number(w, "snr", pItem->dSNR, 1);
-				if (Tuner_GetMinimum(pItem->nStandard, pItem->nModulation, pItem->nCodeRate, &dMinimum))
-					JsonW_Number(w, "margin", Tuner_GetMargin(pItem->dSNR, dMinimum, pItem->fRough), 1);
-			}
-			JsonW_Int(w, "rate", pItem->dwBitrate);
-			WriteText(w, "network", pItem->psi.szNetwork);
-			if (pItem->psi.nTransportStreamID >= 0)
-				JsonW_Int(w, "tsid", pItem->psi.nTransportStreamID);
-			JsonW_Array(w, "services");
-			for (j = 0; j < pItem->psi.nServices; j++)
-			{
-				PSISERVICE * pService = &pItem->psi.pServices[j];
-
-				JsonW_Object(w, NULL);
-				JsonW_Int(w, "program", pService->nProgram);
-				WriteText(w, "name", pService->szName);
-				WriteText(w, "provider", pService->szProvider);
-				JsonW_String(w, "kind", szService[pService->nKind]);
-				JsonW_Bool(w, "scrambled", pService->fScrambled);
-				JsonW_Array(w, "pids");
-				for (k = 0; k < pService->nPIDs; k++)
-				{
-					JsonW_Object(w, NULL);
-					JsonW_Int(w, "pid", pService->pid[k].nPID);
-					WriteText(w, "name", pService->pid[k].szName);
-					JsonW_String(w, "kind", szPID[pService->pid[k].bKind]);
-					WriteText(w, "language", pService->pid[k].szLanguage);
-					JsonW_EndObject(w);
-				}
-				JsonW_EndArray(w);
-				JsonW_EndObject(w);
-			}
-			JsonW_EndArray(w);
+			BeginItem(w, &p->pItems[i], i);
 			JsonW_EndObject(w);
 		}
 		JsonW_EndArray(w);
@@ -1178,6 +1188,404 @@ static void ScanError(JSONWRITER * w, const JSONVALUE * pRoot, int nError)
 		WriteError(w, pRoot, szCode[nError], BlindScan_ErrorText(nError));
 }
 
+/////////////////////////////////////////////////////////////////////////////
+// Blindscan the Belt. Everything in the thread of the window, only the event isn't
+
+static void WriteOrbital(JSONWRITER * w, int nOrbital)
+{
+	JsonW_Number(w, "orbital", (nOrbital > 1800 ? 3600 - nOrbital : nOrbital) / 10.0, 1);
+	JsonW_Bool(w, "west", nOrbital > 1800);
+}
+
+static int GetOrbital(const JSONVALUE * p)	// -1: wrong
+{
+	int n = (int)(Json_GetNumber(p, "orbital", -1) * 10 + 0.5);
+
+	return n < 0 || n > 1800 || Json_Get(p, "west") == NULL ? -1 : (Json_GetBool(p, "west", FALSE) ? 3600 - n : n) % 3600;
+}
+
+static const char * GetArcLetter(int nPolarity)
+{
+	return nPolarity == SCAN_NONE ? "none" : GetLetter(nPolarity);
+}
+
+static void WriteArcTuner(JSONWRITER * w, const char * szProfile, int nPolarity, int nFrom, int nTo, BOOL fMotor)
+{
+	JsonW_Object(w, NULL);
+	WriteText(w, "name", szProfile[0] != '\0' ? (char *)szProfile : "Default");
+	JsonW_String(w, "polarity", GetArcLetter(nPolarity));
+	JsonW_Int(w, "from", nFrom);
+	JsonW_Int(w, "to", nTo);
+	JsonW_Bool(w, "motor", fMotor);
+	JsonW_EndObject(w);
+}
+
+static void ArcInfo(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	ARCSETTINGS s;
+	ARCSATELLITE * p;
+	int i, j, nCount, nFrom, nTo;
+
+	ArcScan_SaveWindow();
+	ArcScan_GetSettings(&s);
+	BlindScan_GetRange(&nFrom, &nTo);
+	if (s.nFrom > 0)
+		nFrom = s.nFrom;
+	if (s.nTo > 0)
+		nTo = s.nTo;
+	if (s.nPolarity == -1)
+		s.nPolarity = SCAN_BOTH;
+	BeginReply(w, pRoot, TRUE);
+	JsonW_Int(w, "from", nFrom);
+	JsonW_Int(w, "to", nTo);
+	JsonW_String(w, "polarity", GetArcLetter(s.nPolarity));
+	JsonW_Bool(w, "peak", s.fPeak);
+	JsonW_Number(w, "speed", s.nSpeed / 10.0, 1);
+	JsonW_Array(w, "tuners");
+	WriteArcTuner(w, v->szProfileName, s.nPolarity, nFrom, nTo, s.nMotor == 0);
+	for (i = 0; i < s.nTuners; i++)
+		WriteArcTuner(w, s.tuner[i].szProfile, s.tuner[i].nPolarity, s.tuner[i].nFrom, s.tuner[i].nTo, s.nMotor == i + 1);
+	JsonW_EndArray(w);
+	JsonW_Array(w, "satellites");
+	p = ArcScan_GetSatellites(&s, &nCount);
+	for (i = 0; p != NULL && i < nCount; i++)
+	{
+		JsonW_Object(w, NULL);
+		WriteOrbital(w, p[i].nOrbital);
+		WriteText(w, "name", p[i].szName);
+		JsonW_Int(w, "position", p[i].nPosition);
+		JsonW_Bool(w, "wanted", ArcScan_IsWanted(&s, p[i].nOrbital));
+		JsonW_Array(w, "skip");
+		for (j = 0; j <= s.nTuners; j++)
+			if (ArcScan_IsSkipped(&s, j, p[i].nOrbital))
+				JsonW_Int(w, NULL, j);
+		JsonW_EndArray(w);
+		JsonW_EndObject(w);
+	}
+	free(p);
+	JsonW_EndArray(w);
+	JsonW_EndObject(w);
+}
+
+// Only what is there changes
+static void ArcSet(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	const JSONVALUE * pList = Json_Get(pRoot, "satellites"), * p;
+	const char * szPolarity = Json_GetString(pRoot, "polarity", "");
+	int nPolarity = strcmp(szPolarity, "none") == 0 ? SCAN_NONE : GetPolarity(pRoot);
+	int nFrom = GetMHz(pRoot, "from", 0), nTo = GetMHz(pRoot, "to", 0.999), nOldFrom, nOldTo, nSpeed, i, nCount;
+	ARCSATELLITE * pSatellites;
+	ARCSETTINGS s;
+
+	if (ArcScan_IsRunning())
+	{
+		WriteError(w, pRoot, "busy", "The scan is still running.");
+		return;
+	}
+	ArcScan_SaveWindow();
+	ArcScan_GetSettings(&s);
+	BlindScan_GetRange(&nOldFrom, &nOldTo);
+	nFrom = nFrom == 0 ? (s.nFrom > 0 ? s.nFrom : nOldFrom) : nFrom;
+	nTo = nTo == 0 ? (s.nTo > 0 ? s.nTo : nOldTo) : nTo;
+	nSpeed = (int)(Json_GetNumber(pRoot, "speed", s.nSpeed / 10.0) * 10 + 0.5);
+	if (nPolarity == -1 || nFrom < 0 || nTo < 0 || (nTo > 0 && nFrom >= nTo) || nSpeed < 1 || nSpeed > 200)
+	{
+		WriteError(w, pRoot, "bad_request", "This request isn't valid.");
+		return;
+	}
+	if (nPolarity != -2)
+		s.nPolarity = nPolarity;
+	else if (s.nPolarity == -1)
+		s.nPolarity = SCAN_BOTH;
+	if (nFrom > 0)
+		s.nFrom = nFrom;
+	if (nTo > 0)
+		s.nTo = nTo;
+	s.nSpeed = nSpeed;
+	s.fPeak = Json_GetBool(pRoot, "peak", s.fPeak);
+	pSatellites = ArcScan_GetSatellites(&s, &nCount);
+	if (pSatellites == NULL)
+	{
+		WriteError(w, pRoot, "failed", "There's not enough memory.");
+		return;
+	}
+	for (p = pList != NULL && pList->nType == JSON_ARRAY ? pList->u.pFirst : NULL; p != NULL; p = p->pNext)
+	{
+		const JSONVALUE * pSkip = Json_Get(p, "skip"), * q;
+		int nOrbital = GetOrbital(p);
+
+		for (i = 0; i < nCount && pSatellites[i].nOrbital != nOrbital; i++)
+			;
+		if (i == nCount)
+			continue;					// its position has been removed meanwhile
+		if (Json_Get(p, "wanted") != NULL)
+			pSatellites[i].nState = Json_GetBool(p, "wanted", TRUE) ? 1 : 2;	// for the list below
+		if (pSkip == NULL || pSkip->nType != JSON_ARRAY)
+			continue;
+		for (i = 0; i <= s.nTuners; i++)
+		{
+			for (q = pSkip->u.pFirst; q != NULL && !(q->nType == JSON_NUMBER && q->u.dValue == i); q = q->pNext)
+				;
+			ArcScan_SetSkipped(&s, i, nOrbital, q != NULL);
+		}
+	}
+	// The same list that the window makes
+	{
+		char szList[sizeof(s.szSatellites)] = "";
+
+		for (i = 0; i < nCount && strlen(szList) < sizeof(szList) - 8; i++)
+			if (pSatellites[i].nState == 1 || (pSatellites[i].nState == 0 && ArcScan_IsWanted(&s, pSatellites[i].nOrbital)))
+				sprintf(szList + strlen(szList), "%s%04d", szList[0] != '\0' ? "," : "", pSatellites[i].nOrbital);
+		strcpy(s.szSatellites, szList);
+		s.fSatellites = TRUE;
+	}
+	free(pSatellites);
+	ArcScan_SaveSettings(&s);
+	ArcScan_SettingsChanged();
+	ArcInfo(w, pRoot);
+}
+
+// Also in the thread of a connection. Within ArcScan_Lock()
+static void WriteArcState(JSONWRITER * w, ARCSTATE * p)
+{
+	char szText[400];
+	int nPercent;
+
+	ArcScan_GetStatus(szText, sizeof(szText), &nPercent);
+	JsonW_Bool(w, "active", ArcScan_IsRunning());
+	JsonW_Bool(w, "moving", ArcScan_IsRunning() && ArcScan_IsMoving());
+	JsonW_Int(w, "percent", nPercent);
+	WriteText(w, "message", szText);
+	JsonW_Int(w, "waiting", ArcScan_GetWaiting());
+	JsonW_Int(w, "run", p->nRun);
+	JsonW_Int(w, "version", p->nVersion);
+}
+
+// The satellites, and the transponders of one of them: all together could be too long for an answer
+static void ArcResults(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	static char * szState[] = {"waiting", "running", "done", "stopped", "failed"};
+	static char * szPicture[] = {"waiting", "there", "none"};
+	int nSatellite = GetInt(pRoot, "satellite", 0, 100000, -1), nRun = GetInt(pRoot, "run", 0, 0x7fffffff, 0), i, j;
+	ARCSTATE * p = ArcScan_Lock();
+
+	if (nSatellite != -1 && (nSatellite >= p->nSatellites || nRun != p->nRun))
+	{
+		ArcScan_Unlock();
+		WriteError(w, pRoot, "not_available", "There are new results meanwhile.");
+		return;
+	}
+	BeginReply(w, pRoot, TRUE);
+	if (nSatellite == -1)
+	{
+		JsonW_Object(w, "arc");
+		WriteArcState(w, p);
+		JsonW_Array(w, "satellites");
+		for (i = 0; i < p->nSatellites; i++)
+		{
+			ARCSATELLITE * pSatellite = &p->pSatellites[i];
+			int nItems = 0, nLocked = 0, nPictures = 0;
+
+			for (j = 0; j < p->nItems; j++)
+			{
+				ARCITEM * pItem = p->ppItems[j];
+				int k;
+
+				if (pItem->nSatellite != i || pItem->fHidden)
+					continue;
+				nItems++;
+				nLocked += pItem->item.fLocked != 0;
+				for (k = 0; k < pItem->nPictures; k++)
+					nPictures += pItem->picture[k].nState != ARC_PICTURE_WAITING;
+			}
+			JsonW_Object(w, NULL);
+			WriteOrbital(w, pSatellite->nOrbital);
+			WriteText(w, "name", pSatellite->szName);
+			JsonW_String(w, "state", szState[pSatellite->nState]);
+			WriteText(w, "error", pSatellite->szError);
+			WriteText(w, "peak", pSatellite->szPeak);
+			JsonW_Int(w, "count", nItems);
+			JsonW_Int(w, "locked", nLocked);
+			JsonW_Int(w, "ignored", pSatellite->nSkipped);
+			JsonW_Int(w, "version", (__int64)pSatellite->nVersion * 10000 + min(nPictures, 9999));
+			JsonW_EndObject(w);
+		}
+		JsonW_EndArray(w);
+		JsonW_EndObject(w);
+	}
+	else
+	{
+		JsonW_Array(w, "items");
+		for (i = 0; i < p->nItems; i++)
+		{
+			ARCITEM * pItem = p->ppItems[i];
+
+			if (pItem->nSatellite != nSatellite || pItem->fHidden)
+				continue;
+			BeginItem(w, &pItem->item, i);
+			WriteText(w, "tuner", pItem->nTuner == 0 ? "" : ArcScan_GetProfileOf(pItem->nTuner)[0] != '\0' ? (char *)ArcScan_GetProfileOf(pItem->nTuner) : "Default");
+			JsonW_Int(w, "grab", pItem->nGrab);
+			JsonW_Array(w, "pictures");
+			for (j = 0; j < pItem->nPictures; j++)
+			{
+				JsonW_Object(w, NULL);
+				JsonW_Int(w, "program", pItem->picture[j].nProgram);
+				JsonW_Int(w, "pid", pItem->picture[j].nPID);
+				WriteText(w, "name", pItem->picture[j].szName);
+				JsonW_String(w, "state", szPicture[pItem->picture[j].nState]);
+				JsonW_EndObject(w);
+			}
+			JsonW_EndArray(w);
+			JsonW_EndObject(w);
+		}
+		JsonW_EndArray(w);
+	}
+	ArcScan_Unlock();
+	JsonW_EndObject(w);
+}
+
+// -1: it isn't in the results any more, the error has been written
+static int GetArcItem(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	int nItem = GetInt(pRoot, "item", 0, 1000000, -1), nRun = GetInt(pRoot, "run", 0, 0x7fffffff, 0);
+	ARCSTATE * p = ArcScan_Lock();
+
+	if (nItem < 0 || nItem >= p->nItems || nRun != p->nRun)
+		nItem = -1;
+	ArcScan_Unlock();
+	if (nItem == -1)
+		WriteError(w, pRoot, "not_available", "There are new results meanwhile.");
+	return nItem;
+}
+
+static void ArcPicture(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	int nItem = GetArcItem(w, pRoot), nPicture = GetInt(pRoot, "picture", 0, ARC_MAX_PICTURES - 1, 0), nWidth = 0, nHeight = 0;
+	BYTE * pRGB = NULL;
+	JPEG jpeg = {0};
+	ARCSTATE * p;
+
+	if (nItem == -1)
+		return;
+	p = ArcScan_Lock();
+	if (nPicture >= 0 && nPicture < p->ppItems[nItem]->nPictures && p->ppItems[nItem]->picture[nPicture].pRGB != NULL)
+	{
+		ARCPICTURE * q = &p->ppItems[nItem]->picture[nPicture];
+
+		pRGB = malloc(q->nWidth * q->nHeight * 3);
+		if (pRGB != NULL)
+			memcpy(pRGB, q->pRGB, q->nWidth * q->nHeight * 3);
+		nWidth = q->nWidth;
+		nHeight = q->nHeight;
+	}
+	ArcScan_Unlock();
+	if (pRGB != NULL)
+		stbi_write_jpg_to_func(AddJPEG, &jpeg, nWidth, nHeight, 3, pRGB, 80);
+	free(pRGB);
+	if (jpeg.nLength == 0)
+		WriteError(w, pRoot, "not_available", "There's no picture.");
+	else
+	{
+		BeginReply(w, pRoot, TRUE);
+		JsonW_Base64(w, "jpeg", jpeg.pData, jpeg.nLength);
+		JsonW_Int(w, "width", nWidth);
+		JsonW_Int(w, "height", nHeight);
+		JsonW_EndObject(w);
+	}
+	free(jpeg.pData);
+}
+
+static void ArcIgnored(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	ARCIGNORED * p;
+	int i, nCount;
+
+	p = ArcScan_GetIgnored(&nCount);
+	BeginReply(w, pRoot, TRUE);
+	JsonW_Array(w, "ignored");
+	for (i = 0; i < nCount; i++)
+	{
+		JsonW_Object(w, NULL);
+		WriteOrbital(w, p[i].nOrbital);
+		JsonW_Number(w, "frequency", p[i].nFrequency / 1000.0, 3);
+		JsonW_String(w, "polarity", GetLetter(p[i].nPolarity));
+		JsonW_Int(w, "symbol_rate", p[i].nSymbolRate);
+		WriteText(w, "name", p[i].szName);
+		JsonW_EndObject(w);
+	}
+	JsonW_EndArray(w);
+	JsonW_EndObject(w);
+	free(p);
+}
+
+static void ArcUnignore(JSONWRITER * w, const JSONVALUE * pRoot)
+{
+	ARCIGNORED one = {0};
+
+	one.nOrbital = GetOrbital(pRoot);
+	one.nFrequency = (int)(Json_GetNumber(pRoot, "frequency", 0) * 1000 + 0.5);
+	one.nPolarity = GetPolarity(pRoot);
+	one.nSymbolRate = GetInt(pRoot, "symbol_rate", 1, 1000000, 0);
+	if (one.nOrbital == -1 || one.nFrequency <= 0 || one.nSymbolRate <= 0 || (one.nPolarity != SCAN_VERTICAL && one.nPolarity != SCAN_HORIZONTAL))
+	{
+		WriteError(w, pRoot, "bad_request", "This request isn't valid.");
+		return;
+	}
+	ArcScan_DontIgnore(&one);
+	WriteOK(w, pRoot);
+}
+
+static void ArcError(JSONWRITER * w, const JSONVALUE * pRoot, int nError)
+{
+	if (nError == ARC_NOTHING_CHOSEN)
+		WriteError(w, pRoot, "bad_request", "Choose at least one satellite and a tuner that scans it.");
+	else if (nError == SCAN_NOT_SUPPORTED)
+		WriteError(w, pRoot, "not_supported", "This only works with a DVB-S tuner that can send DiSEqC commands to a motor.");
+	else
+		ScanError(w, pRoot, nError);
+}
+
+// The program of the item is selected when it's one of this tuner. Another one is shown by the TSReader with the profile that comes back
+static void ArcTune(JSONWRITER * w, const JSONVALUE * pRoot, BOOL fForce)
+{
+	int nItem = GetArcItem(w, pRoot), nResult, nWay;
+	char szProfile[MAX_PATH] = "";
+	BOOL fOther;
+	ARCSTATE * p;
+
+	if (nItem == -1)
+		return;
+	nWay = ArcScan_GetWay(nItem);
+	p = ArcScan_Lock();
+	fOther = p->ppItems[nItem]->nTuner > 0;
+	if (fOther)
+		lstrcpyn(szProfile, ArcScan_GetProfileOf(p->ppItems[nItem]->nTuner), sizeof(szProfile));
+	ArcScan_Unlock();
+	Retune_SetQuiet(TRUE);
+	nResult = ArcScan_Tune(nItem, fForce);
+	if (nResult == ARC_TUNE_OTHER)
+		nResult = ArcScan_TuneOther(nItem, fForce, szProfile);
+	if (nResult != SCAN_OK)
+	{
+		ArcError(w, pRoot, nResult);
+		return;
+	}
+	if (!fOther)
+	{
+		wanted.fNewMux = FALSE;
+		wanted.nProgram = max(0, GetInt(pRoot, "program", 1, 65535, 0));
+		wanted.nPID = max(0, GetInt(pRoot, "pid", 0, 8191, 0));
+		wanted.dwSince = GetTickCount() + nWay * 1000;
+		if (wanted.nProgram != 0)
+			nLastProgram = wanted.nProgram;
+	}
+	BeginReply(w, pRoot, TRUE);
+	JsonW_Int(w, "way", nWay);
+	if (fOther)
+		WriteText(w, "profile", szProfile[0] != '\0' ? szProfile : "Default");
+	JsonW_EndObject(w);
+}
+
 static void Tune(JSONWRITER * w, REQUEST * r)
 {
 	const JSONVALUE * pRoot = r->pRoot;
@@ -1376,7 +1784,7 @@ static void SelectWanted()
 {
 	int nPMT = wanted.nProgram != 0 ? FindProgram(wanted.nProgram) : -1;
 
-	if (wanted.nProgram != 0 && GetTickCount() - wanted.dwSince > WANTED_TIME)
+	if (wanted.nProgram != 0 && (int)(GetTickCount() - wanted.dwSince) > WANTED_TIME)	// negative while the dish is on its way
 		wanted.nProgram = 0;
 	if (wanted.nProgram == 0 || !wanted.fNewMux || nPMT < 0 || Source_IsBusy() || Source_IsOpening() || BlindScan_IsActive() || !v->pat.pmt[nPMT].fCompleted || v->pat.pmt[nPMT].hPMTTreeItem == NULL || !IsWindowEnabled(v->hWndMainWindow))
 		return;
@@ -1426,7 +1834,33 @@ static void WindowCommand(JSONWRITER * w, REQUEST * r)
 		JsonW_EndObject(w);
 		return;
 	}
-	if (strcmp(szCommand, "scan_stop") == 0)
+	if (strcmp(szCommand, "arc_info") == 0)
+	{
+		ArcInfo(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_results") == 0)
+	{
+		ArcResults(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_picture") == 0)
+	{
+		ArcPicture(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_ignored") == 0)
+	{
+		ArcIgnored(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_there") == 0)
+	{
+		ArcScan_DishIsThere();
+		WriteOK(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "scan_stop") == 0 || strcmp(szCommand, "arc_stop") == 0)
 	{
 		BlindScan_Stop();
 		WriteOK(w, pRoot);
@@ -1450,7 +1884,7 @@ static void WindowCommand(JSONWRITER * w, REQUEST * r)
 		WriteError(w, pRoot, "busy", "The source is being tuned at the moment.");
 		return;
 	}
-	if (v->fDirtyManualChannels && !fForce && (strcmp(szCommand, "tune") == 0 || strcmp(szCommand, "restart") == 0 || strcmp(szCommand, "scan") == 0 || strcmp(szCommand, "scan_tune") == 0))
+	if (v->fDirtyManualChannels && !fForce && (strcmp(szCommand, "tune") == 0 || strcmp(szCommand, "restart") == 0 || strcmp(szCommand, "scan") == 0 || strcmp(szCommand, "scan_tune") == 0 || strcmp(szCommand, "arc_start") == 0 || strcmp(szCommand, "arc_tune") == 0))
 	{
 		WriteError(w, pRoot, "recording", "Manual channels haven't been saved on the PC and would be lost.");
 		return;
@@ -1458,6 +1892,26 @@ static void WindowCommand(JSONWRITER * w, REQUEST * r)
 	if (strcmp(szCommand, "key") == 0)
 	{
 		SetKey(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_set") == 0)
+	{
+		ArcSet(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_unignore") == 0)
+	{
+		ArcUnignore(w, pRoot);
+		return;
+	}
+	if (strcmp(szCommand, "arc_ignore") == 0)
+	{
+		i = GetArcItem(w, pRoot);
+		if (i != -1)
+		{
+			ArcScan_Ignore(i);
+			WriteOK(w, pRoot);
+		}
 		return;
 	}
 	if (strcmp(szCommand, "record") != 0)
@@ -1511,6 +1965,13 @@ static void WindowCommand(JSONWRITER * w, REQUEST * r)
 			wanted.nProgram = 0;
 		ScanError(w, pRoot, i);
 	}
+	else if (strcmp(szCommand, "arc_start") == 0)
+	{
+		ArcScan_SaveWindow();
+		ArcError(w, pRoot, ArcScan_StartSaved(fForce));
+	}
+	else if (strcmp(szCommand, "arc_tune") == 0)
+		ArcTune(w, pRoot, fForce);
 	else if (strcmp(szCommand, "exit") == 0)
 	{
 		if (Record_IsActive() && !fForce)
@@ -1532,7 +1993,8 @@ static void WindowCommand(JSONWRITER * w, REQUEST * r)
 
 static BOOL IsWindowCommand(const char * szCommand)
 {
-	static char * szCommands[] = {"programs", "thumbnail", "epg", "scan_stop", "record_stop", "select", "record", "tune", "restart", "scan", "scan_tune", "key", "exit"};
+	static char * szCommands[] = {"programs", "thumbnail", "epg", "scan_stop", "record_stop", "select", "record", "tune", "restart", "scan", "scan_tune", "key", "exit",
+		"arc_info", "arc_set", "arc_start", "arc_stop", "arc_there", "arc_results", "arc_picture", "arc_tune", "arc_ignore", "arc_ignored", "arc_unignore"};
 	int i;
 
 	for (i = 0; i < sizeof(szCommands) / sizeof(szCommands[0]); i++)
@@ -1641,6 +2103,8 @@ static void Remote_Tick()
 
 	Record_Tick();
 	SelectWanted();
+	ArcScan_Tick();
+	fArc = ArcScan_IsSupported();
 	if (hStop == NULL || lConnections == 0)
 		return;
 	if (v->fRunning && !v->fStopping)
@@ -1771,6 +2235,38 @@ static BOOL SendScanEvent(CONNECTION * c, SCANSENT * pSent)
 		JsonW_EndObject(&w);
 	}
 	BlindScan_Unlock();
+	return !fChanged || SendJSON(c, &w);
+}
+
+typedef struct { int nVersion, nRun, nPercent, nWaiting; BOOL fActive, fMoving; char szMessage[400]; } ARCSENT;
+
+static BOOL SendArcEvent(CONNECTION * c, ARCSENT * pSent)
+{
+	ARCSENT now = {0};
+	ARCSTATE * p = ArcScan_Lock();
+	BOOL fChanged;
+	JSONWRITER w;
+
+	now.nVersion = p->nVersion;
+	now.nRun = p->nRun;
+	now.nWaiting = ArcScan_GetWaiting();
+	now.fActive = ArcScan_IsRunning();
+	now.fMoving = now.fActive && ArcScan_IsMoving();
+	ArcScan_GetStatus(now.szMessage, sizeof(now.szMessage), &now.nPercent);
+	fChanged = now.nVersion != pSent->nVersion || now.nRun != pSent->nRun || now.nPercent != pSent->nPercent || now.nWaiting != pSent->nWaiting ||
+		now.fActive != pSent->fActive || now.fMoving != pSent->fMoving || strcmp(now.szMessage, pSent->szMessage) != 0;
+	if (fChanged)
+	{
+		*pSent = now;
+		JsonW_Init(&w, FRAME_MAX_JSON);
+		JsonW_Object(&w, NULL);
+		JsonW_String(&w, "event", "arc");
+		JsonW_Object(&w, "arc");
+		WriteArcState(&w, p);
+		JsonW_EndObject(&w);
+		JsonW_EndObject(&w);
+	}
+	ArcScan_Unlock();
 	return !fChanged || SendJSON(c, &w);
 }
 
@@ -1914,6 +2410,7 @@ static void ControlConnection(CONNECTION * c)
 	HANDLE hWait[3] = {hStop, c->hRead, c->hWake};
 	DWORD dwStatus = GetTickCount() - STATUS_INTERVAL, dwScan = 0;
 	SCANSENT sent = {-1};
+	ARCSENT arc = {0};					// a program that hasn't used it has nothing to tell
 	BOOL fEnd = FALSE;
 	int i;
 
@@ -1941,7 +2438,7 @@ static void ControlConnection(CONNECTION * c)
 		if (GetTickCount() - dwScan >= SCAN_INTERVAL)
 		{
 			dwScan = GetTickCount();
-			if (!SendScanEvent(c, &sent))
+			if (!SendScanEvent(c, &sent) || !SendArcEvent(c, &arc))
 				break;
 		}
 	}

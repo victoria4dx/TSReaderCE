@@ -23,6 +23,7 @@ import io.github.victoria4dx.tsremote.ui.Question
 import io.github.victoria4dx.tsremote.ui.RemoteViewModel
 import io.github.victoria4dx.tsremote.ui.Section
 import io.github.victoria4dx.tsremote.ui.TunePart
+import io.github.victoria4dx.tsremote.ui.arcKey
 import io.github.victoria4dx.tsremote.ui.UiState
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -409,6 +410,28 @@ class ViewModelTest {
         ui { model.tuneToScanned(item.index, other.program) }
         await("the other program") { state.session.status?.program == other.program }
         assertEquals(before, host.log("scan_tune").size)
+    }
+
+    @Test
+    fun `shows a feed of the arc, also from the other tuner of the dish`() {
+        pairAndPlay()
+        ui { model.openTunePart(TunePart.ARC); model.showsArc(true); model.loadArcInfo() }
+        await("the settings") { state.session.arcInfo != null }
+        ui { model.setArcPlaces(state.session.arcInfo!!.satellites.drop(1).map { it.copy(wanted = false) }) }
+        await("only one") { state.session.arcInfo!!.satellites.count { it.wanted } == 1 }
+        ui { model.startArc(null, null, null, true, 2.0) }
+        await("the scan has ended", 30) { !state.session.arc.active && state.session.arcItems[0]?.size == 2 }
+        assertTrue(state.session.arcInfo!!.peak)
+        val items = state.session.arcItems[0]!!
+        val own = items.first { it.tuner.isEmpty() && it.pictures.isNotEmpty() }
+        ui { model.wantArcPicture(own, 0) }
+        await("a picture") { arcKey(state.session.arc.run, own, 0) in model.thumbnails.arc }
+        ui { model.tuneToArc(own, own.pictures[0].program, own.pictures[0].pid) }
+        await("the live picture") { state.nav.section == Section.LIVE && state.live.running && state.session.status?.program == own.pictures[0].program }
+        val before = state.session.attached
+        val other = items.firstOrNull { it.tuner.isNotEmpty() && it.pictures.isNotEmpty() } ?: return
+        ui { model.tuneToArc(other, other.pictures[0].program, other.pictures[0].pid) }
+        await("the other TSReader, with the program", 30) { state.session.attached != before && state.session.status?.let { it.program == other.pictures[0].program && kotlin.math.abs(it.tuning.frequency - other.frequency) < 1.5 } == true }
     }
 
     @Test

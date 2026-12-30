@@ -1,6 +1,6 @@
 // psi_ce.h - reads the services of a transponder and their PIDs from packets: PAT, PMT, SDT, NIT and the VCT of ATSC
 //
-// For the blind scan, which visits one transponder after the other in a thread of its own. The parser of the program (parser.c)
+// For the blindscan, which visits one transponder after the other in a thread of its own. The parser of the program (parser.c)
 // fills the variables, the tree and the EPG of the transponder on the screen and can't be used for that
 #ifndef PSI_CE_H
 #define PSI_CE_H

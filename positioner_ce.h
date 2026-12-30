@@ -25,11 +25,11 @@ int Positioner_Goto(int nPosition, void * pOwner);	// 0 to 255
 int Positioner_GotoOrbital(double dOrbital, BOOL fWest, double * pdAngle, void * pOwner);
 int Positioner_Step(int nDirection, int nSteps, void * pOwner);	// 1 to 20
 int Positioner_Hold(int nDirection, void * pOwner);	// has to come again at least every 1.5 s
-int Positioner_Stop(void * pOwner, BOOL fOnlyOwn);	// who was holding has to let go before it moves again. Also during a blind scan
+int Positioner_Stop(void * pOwner, BOOL fOnlyOwn);	// who was holding has to let go before it moves again. Also during a blindscan
 										// and while the source is being tuned, then it's sent as soon as that's possible.
 										// fOnlyOwn: not what somebody else is holding
-void Positioner_StopAgain();				// for the blind scan, before it gives the tuner away
-// For "Blindscan the Arc" while the tuner belongs to its scan, only by its thread. The others are refused until it has ended
+void Positioner_StopAgain();				// for the blindscan, before it gives the tuner away
+// For "Blindscan the Belt" while the tuner belongs to its scan, only by its thread. The others are refused until it has ended
 BOOL Positioner_ScanGoto(int nPosition);
 BOOL Positioner_ScanStep(int nDirection);	// one step
 BOOL Positioner_ScanStop();

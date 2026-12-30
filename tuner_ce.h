@@ -1,4 +1,4 @@
-// tuner_ce.h - what the tuner itself tells: level, SNR, lock and modulation, and its blind scan
+// tuner_ce.h - what the tuner itself tells: level, SNR, lock and modulation, and its blindscan
 #ifndef TUNER_CE_H
 #define TUNER_CE_H
 
@@ -35,7 +35,7 @@ void Tuner_SetType(TUNERSIGNAL * p, int nStandard, int nModulation, int nCodeRat
 // The type by the bits per symbol of the transport stream. Only the standard if more than one fits. FALSE: not even that
 BOOL Tuner_FindType(double dBitsPerSymbol, int * pnStandard, int * pnModulation, int * pnCodeRate);
 
-// Blind scan. The tuner has to be tuned first, for the power of the LNB and the switch. No other questions until it's done
+// Blindscan. The tuner has to be tuned first, for the power of the LNB and the switch. No other questions until it's done
 BOOL Tuner_CanScan();
 int Tuner_ScanRest();				// ms until the next one may start, after one that has been stopped
 BOOL Tuner_ScanStart(int nVoltage, BOOL f22KHz, DWORD dwStart, DWORD dwStop);	// kHz after the LNB
@@ -51,6 +51,7 @@ void Tuner_EndSearch();					// same thread
 BOOL Tuner_FastOpen(DWORD dwFrequency, DWORD dwSymbolRate, volatile BOOL * pfStop);	// what it's tuned to: kHz after the LNB, symbols/s. FALSE: not here
 int Tuner_FastSearch(DWORD dwStart, DWORD dwStop, void (* Found)(PSOURCECARRIER pCarrier, double dDone));	// the number, -1: error. pCarrier NULL: only the part that is done
 BOOL Tuner_FastLock(PSOURCECARRIER pCarrier, DWORD dwTime);		// tunes to one of them, and the transport stream comes as usual
+BOOL Tuner_FastIsWeak();				// after Tuner_FastLock() with a 6904SE: there is a signal, but most of the packets are lost
 BOOL Tuner_FastTooWeak();
 void Tuner_FastClose();
 

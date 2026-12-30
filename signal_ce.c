@@ -26,7 +26,7 @@ static HANDLE hThread, hStop;
 static BOOL fNothingToRead;			// this source doesn't tell anything
 static volatile int nCanScan = -1;	// as Signal_CanScan() returns it
 
-// The type of a transponder that the blind scan has found, for the tuners that don't tell it: the driver of the TBS 6904SE
+// The type of a transponder that the blindscan has found, for the tuners that don't tell it: the driver of the TBS 6904SE
 // answers with zeros
 static struct { int nFrequency, nPolarity, nSymbolRate, nStandard, nModulation, nCodeRate; } known;
 

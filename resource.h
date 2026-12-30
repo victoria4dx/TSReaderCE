@@ -1282,6 +1282,7 @@
 #define IDC_ARC_PROFILE                 1512
 #define IDC_ARC_ADD                     1513
 #define IDC_ARC_MOTOR                   1514
+#define IDC_ARC_WITH                    1515
 #define ID_FORWARD_DLL_BASE             50250
 #define ID_PLUGINS                      65530
 

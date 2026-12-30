@@ -1,4 +1,4 @@
-// arcpicture_ce.c - takes the pictures for "Blindscan the Arc", see arcscan_ce.h
+// arcpicture_ce.c - takes the pictures for "Blindscan the Belt", see arcscan_ce.h
 //
 // While the scan is on a transponder its thread collects a bit of all video that isn't scrambled at the same time. Decoding takes longer
 // than that, so it's done by some threads in the background with mpv (still_ce.c) while the scan goes on
@@ -15,8 +15,8 @@ extern PVARIABLES v;
 #define DECODERS 3						// at the same time
 #define MAX_JOBS 256					// then the scan has to wait for them, each one can be some MB
 #define NO_PACKETS_TIME 2000			// ms. A PID without any until then is dead
-#define WAIT_FOR_I 4000					// ms. Some streams have no I pictures
-#define COLLECT_TIME 10000				// ms, for all PIDs of the transponder
+#define WAIT_FOR_I 6000					// ms. Some streams have no I pictures
+#define COLLECT_TIME 12000				// ms, for all PIDs of the transponder
 
 typedef struct tagTARGET
 {

@@ -53,6 +53,7 @@ import io.github.victoria4dx.tsremote.net.inOrder
 import io.github.victoria4dx.tsremote.ui.Format
 import io.github.victoria4dx.tsremote.ui.LocalDrafts
 import io.github.victoria4dx.tsremote.ui.RemoteActions
+import io.github.victoria4dx.tsremote.ui.Thumbnails
 import io.github.victoria4dx.tsremote.ui.TunePart
 import io.github.victoria4dx.tsremote.ui.UiState
 import io.github.victoria4dx.tsremote.ui.parts.ActionButton
@@ -64,19 +65,22 @@ import io.github.victoria4dx.tsremote.ui.rememberDraft
 import io.github.victoria4dx.tsremote.ui.theme.digits
 import kotlinx.coroutines.delay
 
-/** Tuning: the lists of the PC, by hand, what was tuned before, and the blind scan. */
+/** Tuning: the lists of the PC, by hand, what was tuned before, and the blindscan. */
 @Composable
 fun TunePane(
     state: UiState,
     actions: RemoteActions,
+    thumbnails: Thumbnails,
     modifier: Modifier = Modifier,
     parts: List<TunePart> = TunePart.entries,
     padding: PaddingValues = PaddingValues(12.dp),
 ) {
-    val part = state.nav.tunePart.takeIf { it in parts } ?: parts.first()
+    // Without a motor it would only be in the way. While it's on the screen it stays there, also when the connection is lost
+    val shown = parts.filter { it != TunePart.ARC || state.session.status?.can?.arc == true || state.nav.tunePart == TunePart.ARC }
+    val part = state.nav.tunePart.takeIf { it in shown } ?: shown.first()
     Column(modifier.fillMaxSize()) {
-        PrimaryScrollableTabRow(parts.indexOf(part), containerColor = Color.Transparent, edgePadding = 4.dp, minTabWidth = 72.dp) {
-            for (p in parts) {
+        PrimaryScrollableTabRow(shown.indexOf(part), containerColor = Color.Transparent, edgePadding = 4.dp, minTabWidth = 72.dp) {
+            for (p in shown) {
                 Tab(p == part, { actions.openTunePart(p) }, Modifier.heightIn(min = 48.dp), text = {
                     Text(
                         stringResource(
@@ -85,6 +89,7 @@ fun TunePane(
                                 TunePart.MANUAL -> R.string.tune_manual
                                 TunePart.RECENT -> R.string.tune_recent
                                 TunePart.SCAN -> R.string.scan
+                                TunePart.ARC -> R.string.arc
                             },
                         ),
                         maxLines = 1,
@@ -96,6 +101,7 @@ fun TunePane(
         when {
             state.session.attached == 0 -> NoInstance(state, actions)
             part == TunePart.SCAN -> ScanPane(state, actions, padding = padding)
+            part == TunePart.ARC -> ArcPane(state, actions, thumbnails, padding = padding)
             status != null && !status.can.satellite -> Hint(R.drawable.ic_block, stringResource(R.string.tune_not_possible), stringResource(R.string.tune_not_possible_hint)) {
                 ActionButton(stringResource(R.string.tune_again), actions::tuneAgain, icon = R.drawable.ic_refresh, kind = ButtonKind.TONAL)
             }

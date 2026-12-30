@@ -245,7 +245,7 @@ private fun SectionContent(parts: Parts, section: Section, modifier: Modifier = 
         // Beside the picture and the level the programs are the first thing to look for
         Section.LIVE -> if (beside) ProgramsPane(state, parts.actions, parts.thumbnails, modifier) else LiveSection(parts, modifier)
         Section.PROGRAMS -> ProgramsPane(state, parts.actions, parts.thumbnails, modifier)
-        Section.TUNE -> TunePane(state, parts.actions, modifier)
+        Section.TUNE -> TunePane(state, parts.actions, parts.thumbnails, modifier)
         Section.DISH -> DishPane(state, parts.actions, parts.align, modifier, showLevel = showLevel)
         Section.MORE -> MorePane(state, parts.actions, modifier)
     }
@@ -381,7 +381,7 @@ private fun TwoPaneLayout(parts: Parts, layout: LayoutChoice) {
     }
 }
 
-private val DASHBOARD_PARTS = listOf(TunePart.SATELLITES, TunePart.MANUAL, TunePart.RECENT)
+private val DASHBOARD_PARTS = listOf(TunePart.SATELLITES, TunePart.ARC, TunePart.MANUAL, TunePart.RECENT)
 
 /** The big tablet: programs or tuning, picture with level, and recording, dish and scan, all at the same time. */
 @Composable
@@ -399,7 +399,7 @@ private fun DashboardLayout(parts: Parts) {
                     Tab(tuning, { actions.openSection(Section.TUNE) }, Modifier.heightIn(min = 48.dp), text = { Text(stringResource(R.string.section_tune)) })
                 }
                 val padding = PaddingValues(vertical = 12.dp)
-                if (tuning) TunePane(state, actions, Modifier.weight(1f), DASHBOARD_PARTS, padding)
+                if (tuning) TunePane(state, actions, parts.thumbnails, Modifier.weight(1f), DASHBOARD_PARTS, padding)
                 else ProgramsPane(state, actions, parts.thumbnails, Modifier.weight(1f), padding)
             }
             BoxWithConstraints(Modifier.weight(2.1f).fillMaxHeight()) {

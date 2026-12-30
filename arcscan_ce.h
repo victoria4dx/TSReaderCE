@@ -1,7 +1,7 @@
-// arcscan_ce.h - "Blindscan the Arc": moves the dish from satellite to satellite, scans each one and takes a picture of what isn't
+// arcscan_ce.h - "Blindscan the Belt": moves the dish from satellite to satellite, scans each one and takes a picture of what isn't
 // scrambled, to find occasional feeds (TSReader CE)
 //
-// The thread of the blind scan does the work, see BlindScan_StartArc(). arcwindow_ce.c is the window, arcpicture_ce.c takes the pictures.
+// The thread of the blindscan does the work, see BlindScan_StartArc(). arcwindow_ce.c is the window, arcpicture_ce.c takes the pictures.
 // Several tuners can work together when each polarity or band of the dish has one of its own: one of them moves the dish, all of them scan
 // their part at the same time, and the dish waits for the last one. Tuner 0 is the one of this program, arclink_ce.c starts the others
 #ifndef ARCSCAN_CE_H
@@ -32,7 +32,7 @@ typedef struct tagARCPICTURE
 
 typedef struct tagARCITEM				// a transponder
 {
-	int nSatellite, nTuner, nScanItem;	// the number in the list of the blind scan of that tuner
+	int nSatellite, nTuner, nScanItem;	// the number in the list of the blindscan of that tuner
 	SCANITEM item;
 	BOOL fHidden;						// is on the list of the ignored ones since
 	int nGrab;							// another number when it has been received again
@@ -72,10 +72,13 @@ typedef struct tagARCSTATE
 	BOOL fMoving;						// the dish is on its way
 } ARCSTATE;
 
+#define ARC_SKIP_SIZE 2048				// characters
+
 typedef struct tagARCTUNER				// another tuner of the dish
 {
 	char szProfile[MAX_PATH];			// empty: the default one
 	int nPolarity, nFrom, nTo;
+	char szSkip[ARC_SKIP_SIZE];			// satellites that it doesn't scan, as in szSatellites
 } ARCTUNER;
 
 typedef struct tagARCSETTINGS			// of the profile
@@ -89,6 +92,7 @@ typedef struct tagARCSETTINGS			// of the profile
 	int nTuners;						// others: tuner[0] has the number 1
 	ARCTUNER tuner[ARC_MAX_TUNERS - 1];
 	int nMotor;							// the number of the tuner that moves the dish
+	char szSkip[ARC_SKIP_SIZE];			// for the tuner of this program
 } ARCSETTINGS;
 
 typedef struct tagARCPROFILE			// what belongs to a profile
@@ -107,10 +111,17 @@ typedef struct tagARCIGNORED
 // Thread of the window
 void ArcScan_GetSettings(ARCSETTINGS * p);
 void ArcScan_SaveSettings(const ARCSETTINGS * p);
+BOOL ArcScan_IsWanted(const ARCSETTINGS * p, int nOrbital);	// is checked
+BOOL ArcScan_IsSkipped(const ARCSETTINGS * p, int nTuner, int nOrbital);	// this tuner doesn't scan this satellite. 0 is the one of this program
+void ArcScan_SetSkipped(ARCSETTINGS * p, int nTuner, int nOrbital, BOOL f);
+BOOL ArcScan_HasTuner(const ARCSETTINGS * p, int nOrbital);	// at least one of them scans it
 ARCSATELLITE * ArcScan_GetSatellites(const ARCSETTINGS * p, int * pnCount);	// with a stored position, from east to west. free()
 BOOL ArcScan_GetProfile(const char * szProfile, ARCPROFILE * p);
 ARCPROFILE * ArcScan_ListProfiles(int * pnCount);	// free()
+BOOL ArcScan_IsSupported();				// also with a motor at another tuner
 int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTINGS * pSettings, BOOL fForce);	// SCAN_
+int ArcScan_StartSaved(BOOL fForce);		// with the settings and satellites of the profile, for the app. SCAN_ or ARC_NOTHING_CHOSEN
+#define ARC_NOTHING_CHOSEN 101
 #define ARC_TUNE_OTHER 100				// the dish is there, it's up to ArcLink_Tune()
 int ArcScan_Tune(int nItem, BOOL fForce);	// moves the dish there first, if it isn't there. SCAN_ or ARC_TUNE_OTHER
 int ArcScan_TakeOther();					// -1, or an item for ArcLink_Tune(): the dish has got there now
@@ -132,7 +143,7 @@ ARCIGNORED * ArcScan_GetIgnored(int * pnCount);	// free()
 void ArcScan_Ignore(int nItem);
 void ArcScan_DontIgnore(const ARCIGNORED * p);
 
-// Called by the blind scan, in its thread
+// Called by the blindscan, in its thread
 char * ArcScan_Run();						// NULL, or the text of an error
 void ArcScan_GetResult(char * szText, int nSize, char * szError);
 BOOL ArcScan_IsIgnored(const SCANITEM * p);
@@ -159,6 +170,10 @@ void ArcScan_PictureDone(int nRun, int nItem, int nGrab, int nPicture, BYTE * pR
 // arcwindow_ce.c
 void ArcScan_Show(HWND hWnd);
 void ArcScan_Close();
+void ArcScan_SettingsChanged();				// the app has done it
+void ArcScan_SaveWindow();					// what is in the window now, before the app reads the settings
+int ArcScan_TuneOther(int nItem, BOOL fForce, char * szProfile);	// after ARC_TUNE_OTHER, without a question. MAX_PATH. SCAN_
+void ArcScan_Tick();						// once a second, does without the window what it would do
 BOOL ArcScan_DialogMessage(MSG * pMsg);
 
 #endif

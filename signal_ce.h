@@ -17,7 +17,7 @@ BOOL Signal_FormatMinimum(char * szOutput);		// Min SNR: 9.4dB Margin: 4.2dB
 void Signal_GetDetails(TUNERSIGNAL * p);		// at most two seconds old
 void Signal_SetKnownType(int nFrequency, int nPolarity, int nSymbolRate, int nStandard, int nModulation, int nCodeRate);	// for tuners that don't tell
 
-int Signal_CanScan();							// blind scan: 1 yes, 0 no, -1 not known yet
+int Signal_CanScan();							// blindscan: 1 yes, 0 no, -1 not known yet
 
 void Signal_Tick();								// once a second, in the thread of the main window
 void Signal_AlarmSeen();						// quiet until the lock is lost the next time or still missing after tuning

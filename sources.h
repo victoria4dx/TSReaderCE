@@ -124,7 +124,7 @@ typedef struct _tagSourceStruct
 // The signal, also without a lock. Called every two seconds in a thread of its own, it may take a while
 // BOOL TSReader_GetSignalDetails(PSOURCESIGNAL pSignal);				FALSE: not known at the moment
 //
-// Blind scan. First comes a TSReader_Tune() somewhere in the range, for the power of the LNB and the switch. Then only these
+// Blindscan. First comes a TSReader_Tune() somewhere in the range, for the power of the LNB and the switch. Then only these
 // functions are called until the scan is done or has been stopped
 // BOOL TSReader_BlindScanStart(int nVoltage, BOOL f22KHz, DWORD dwStart, DWORD dwStop);	0 = 13 V, 1 = 18 V; kHz after the LNB
 // int TSReader_BlindScanGet(PSOURCECARRIER pCarriers, int nMaximum, BOOL * pfDone);		all that has been found so far, returns the number

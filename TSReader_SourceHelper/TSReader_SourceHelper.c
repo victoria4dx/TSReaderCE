@@ -7319,7 +7319,10 @@ DWORD WINAPI ReadPipeThread(LPVOID lpv)
 					if (syncbuffer[nOffset] == v->nSyncThread_Syncword)
 					{
 						int nSecondOffset = nOffset + v->nSyncThread_PacketLength;
-						while (nSecondOffset < SYNCSIZE)
+						// The next packet has to be found, not a later one: when some sync bytes are damaged, as they
+						// may be right after tuning, every 6th one could be the first match. That was taken for the
+						// length of a packet and never got lost again, so that 5 of 6 packets were thrown away
+						while (nSecondOffset < SYNCSIZE && nSecondOffset < nOffset + 2 * v->nSyncThread_PacketLength)
 						{
 							if (syncbuffer[nSecondOffset] == v->nSyncThread_Syncword)
 							{

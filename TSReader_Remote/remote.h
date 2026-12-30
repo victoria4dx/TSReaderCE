@@ -6,7 +6,7 @@
 #include <windows.h>
 #include "json_ce.h"
 
-#define REMOTE_VERSION "2.9"			// the same as in TSReader.rc
+#define REMOTE_VERSION "2.9.1"			// the same as in TSReader.rc
 #define PROTOCOL_VERSION 1
 #define DEFAULT_PORT 14390
 #define UTF8_NAME 1024					// room for the name of a profile

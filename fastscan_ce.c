@@ -75,7 +75,7 @@
 #define FINE 4.0						// needs small steps
 #define NARROWEST 0.8
 #define MAX_CANDIDATES 2048				// with those from closer looks: a band full of narrow ones has hundreds
-#define MAX_BINS 4096
+#define MAX_BINS 8192
 
 // ---- Registers ----
 
@@ -206,6 +206,8 @@ BOOL Fast_Open(FASTCHIP * p, double dFrequency, double dSymbolRate)
 
 	p->fOpen = FALSE;
 	p->nErrors = 0;
+	if (p->fMontage)
+		return Montage_Open(p);
 	p->nBase = p->nPath == 0 ? 0xF400 : 0xF200;
 	if (!ReadRegister(p, REG_ID, b, 1) || b[0] != CHIP_ID)
 		return FALSE;
@@ -249,6 +251,11 @@ void Fast_Close(FASTCHIP * p)
 		return;
 	p->fOpen = FALSE;
 	p->nErrors = 0;
+	if (p->fMontage)
+	{
+		Montage_Close(p);
+		return;
+	}
 	Put(p, DMDISTATE, 0x5C);			// stops it
 	for (i = 0; i < SAVED; i++)
 	{
@@ -445,11 +452,19 @@ static double Crossing(FINDER * f, int nInside, int nValley, float fEdge)
 	return i - nDirection * (f->pLevel[i] - fEdge) / max(0.01, f->pLevel[i] - f->pLevel[i - nDirection]);
 }
 
-// The same more exactly: how much power there is between nValley and the flat part that begins at nFlat, against the level there
-static double Edge(FINDER * f, int nValley, int nFlat, int nFlatWidth)
+// The same more exactly: how much power there is between nValley and the flat part that begins at nFlat, against the level there.
+// The valley can be far away where nothing is beside the carrier, and all the noise up to there would count too. So it's not more than
+// nMost away from the flat part, and the level there is the average of some steps
+static double Edge(FINDER * f, int nValley, int nFlat, int nFlatWidth, int nMost)
 {
-	int nDirection = nValley < nFlat ? 1 : -1, i;
-	double dNoise = Power(f->pLevel[nValley]), dFlat = 0, dSum = 0;
+	int nDirection = nValley < nFlat ? 1 : -1, nSteps, i;
+	double dNoise = 0, dFlat = 0, dSum = 0;
+
+	nSteps = min(8, max(0, abs(nFlat - nValley) - nMost) + 1);
+	if (abs(nFlat - nValley) > nMost)
+		nValley = nFlat - nDirection * nMost;
+	for (i = 0; i < nSteps; i++)
+		dNoise += Power(f->pLevel[nValley - i * nDirection]) / nSteps;
 
 	for (i = 0; i < nFlatWidth; i++)
 		dFlat += Power(f->pLevel[nFlat + i * nDirection]) / nFlatWidth;
@@ -502,9 +517,10 @@ static void AddCandidate(FINDER * f, int nFrom, int nTo, float fBase)
 	if (i >= 2)
 	{
 		int nFirst = (int)ceil(dLeft) + i, nLast = (int)dRight - i, nFlat = max(1, (nLast - nFirst + 1) / 3);
+		int nMost = i + (int)((dRight - dLeft) * 0.3) + 3;	// more than the slope with 35 % roll-off
 
-		dLeft = Edge(f, nLeft, nFirst, nFlat);
-		dRight = Edge(f, nRight, nLast, nFlat);
+		dLeft = Edge(f, nLeft, nFirst, nFlat, nMost);
+		dRight = Edge(f, nRight, nLast, nFlat, nMost);
 	}
 	f->pCandidates[f->nFound].dFrequency = f->dFirst + (dLeft + dRight) / 2 * f->dStep;
 	f->pCandidates[f->nFound].dWidth = (dRight - dLeft) * f->dStep;
@@ -729,6 +745,18 @@ static int FilterFor(double dSymbolRate)
 	return max(19, min(31, (int)(dSymbolRate * 0.68 - 2)));
 }
 
+// Everything before TryLock()
+static BOOL Prepare(FASTCHIP * p, double dFrequency, double dWidth)
+{
+	if (p->fMontage)
+		return !Stopped(p);				// Montage_TryLock() does it all
+	if (!SetTuner(p, dFrequency, FilterFor(dWidth)))
+		return FALSE;
+	Pause(4);
+	PrepareLock(p);
+	return TRUE;
+}
+
 // ---- Search ----
 
 #define MAX_AGAIN 32
@@ -746,6 +774,7 @@ typedef struct tagSEARCH
 	int nClose[MAX_CANDIDATES];			// 1: has been looked at more closely, 2: in small steps
 	FASTCANDIDATE again[MAX_AGAIN];		// not received although it can be seen well
 	int nCandidates, nTried, nCarriers, nAgain;
+	int nSpectrum;						// the first candidates, those from the spectrum. The ones from closer looks come after them
 	float level[MAX_BINS];
 } SEARCH;
 
@@ -888,6 +917,25 @@ static void AddTried(SEARCH * s, const FASTCANDIDATE * c, int nTry)
 	s->tried[s->nTried++] = *c;
 }
 
+// The M88RS6060 finds the symbol rate within some percent. fTiming: it has seen one
+static BOOL LockMontage(FASTCHIP * p, const FASTCANDIDATE * c, int nTry)
+{
+	static const double dFactor[] = {1, 0.94, 1.06, 0.97, 1.03};
+	BOOL fTiming = FALSE;
+	int i;
+
+	p->fTiming = FALSE;
+	if (c->dWidth > 60)
+		return FALSE;
+	for (i = 0; i < (nTry == 4 ? 5 : c->dHeight >= GOOD ? 3 : 1) && !Stopped(p); i++)
+		if (Montage_TryLock(p, c->dFrequency, c->dWidth * dFactor[i], FALSE, FALSE, 300 + 2000 / c->dWidth))
+			return TRUE;
+		else
+			fTiming |= p->fTiming;
+	p->fTiming = fTiming;
+	return FALSE;
+}
+
 // The receiver may look for the symbol rate itself, that mostly works at once. If it doesn't: with the right one within a percent
 // it only needs a moment, and DVB-S too, so the ones around the width are tried
 // nTry: 2: only the quick way if it's narrow, 3: with the symbol rates around the width, 4: also with those further away
@@ -897,6 +945,8 @@ static BOOL LockCandidate(FASTCHIP * p, const FASTCANDIDATE * c, int nTry)
 	int nSteps = c->dWidth < 5 ? 0 : c->dWidth < GROUP ? 11 : 17, i;
 	BOOL fTiming;
 
+	if (p->fMontage)
+		return LockMontage(p, c, nTry);
 	if (TryLock(p, c->dFrequency, dRange, c->dWidth, 0.25, c->dWidth > 5 ? 250 : 900))
 		return TRUE;
 	fTiming = p->fTiming;
@@ -921,8 +971,13 @@ static BOOL AddCarrier(FASTCHIP * p, SEARCH * s, double dStart, double dStop, do
 	FASTCARRIER carrier;
 	BYTE bID = 0;
 
-	ReadCarrier(p, &carrier);
-	if ((Get(p, DMDSTATE) & 0x60) < 0x40 || (Get(p, DSTATUS) & 0x08) == 0 || !ReadRegister(p, REG_ID, &bID, 1) || bID != CHIP_ID)
+	if (p->fMontage)
+		Montage_ReadCarrier(p, &carrier);
+	else
+		ReadCarrier(p, &carrier);
+	FAST_TRACE(("LOCKED %.3f %.3f %s\n", carrier.dFrequency, carrier.dSymbolRate, carrier.fDVBS2 ? "S2" : "S"));
+	// Looking for the symbol rate, the M88RS6060 loses a weak one again. With the right one it doesn't
+	if (p->fMontage ? (!Montage_IsLocked(p, FALSE) && !Montage_TryLock(p, carrier.dFrequency, carrier.dSymbolRate, TRUE, FALSE, 800)) || !Montage_IsChip(p) : (Get(p, DMDSTATE) & 0x60) < 0x40 || (Get(p, DSTATUS) & 0x08) == 0 || !ReadRegister(p, REG_ID, &bID, 1) || bID != CHIP_ID)
 		return FALSE;					// the last one: a chip that doesn't answer any more seems to be locked
 	if (carrier.dSymbolRate < NARROWEST * 0.8 || carrier.dSymbolRate > 80 || IsTaken(s, carrier.dFrequency) || s->nCarriers == MAX_CANDIDATES)
 		return TRUE;
@@ -935,10 +990,8 @@ static BOOL AddCarrier(FASTCHIP * p, SEARCH * s, double dStart, double dStop, do
 // With a weak DVB-S signal it's a matter of luck
 static void TryAgain(FASTCHIP * p, SEARCH * s, const FASTCANDIDATE * c, double dStart, double dStop)
 {
-	if (IsTaken(s, c->dFrequency) || !SetTuner(p, c->dFrequency, FilterFor(c->dWidth * 1.15)))
+	if (IsTaken(s, c->dFrequency) || !Prepare(p, c->dFrequency, c->dWidth * 1.15))
 		return;
-	Pause(4);
-	PrepareLock(p);
 	if (LockCandidate(p, c, 4))
 		AddCarrier(p, s, dStart, dStop, 1.0);
 }
@@ -975,26 +1028,30 @@ static void CheckCandidate(FASTCHIP * p, SEARCH * s, int nCandidate, double dSta
 				Pause(4);
 				LookCloser(p, s, &c, TRUE);
 			}
-			AddAgain(s, &c);
+			if (!p->fMontage)
+				AddAgain(s, &c);
 		}
 		return;
 	}
 	if (nTry >= 3 && IsHopeless(s, &c))
 		return;
 	AddTried(s, &c, nTry);
-	if (!SetTuner(p, c.dFrequency, FilterFor(c.dWidth * 1.15)))
-		return;
-	Pause(4);
 	if (fLook)
 	{
+		if (!SetTuner(p, c.dFrequency, FilterFor(c.dWidth * 1.15)))
+			return;
+		Pause(4);
 		LookCloser(p, s, &c, FALSE);
 		return;
 	}
 	FAST_TRACE(("    candidate %.3f, %.2f wide, %.1f high%s\n", c.dFrequency, c.dWidth, c.dHeight, s->nClose[nCandidate] ? ", closer" : ""));
-	PrepareLock(p);
+	if (!Prepare(p, c.dFrequency, c.dWidth * 1.15))
+		return;
 	fLocked = LockCandidate(p, &c, nTry);
 	if (!fLocked && s->nClose[nCandidate] < 2)
 		LookCloser(p, s, &c, s->nClose[nCandidate] == 1);
+	if (!fLocked && p->fMontage && !p->fTiming)
+		return;							// no better the next time
 	if (!fLocked && (s->nClose[nCandidate] || (nTry == 3 && c.dHeight >= HIGH)))
 		AddAgain(s, &c);
 	if (fLocked && !Stopped(p) && !AddCarrier(p, s, dStart, dStop, dDone))
@@ -1005,11 +1062,8 @@ static void CheckCandidate(FASTCHIP * p, SEARCH * s, int nCandidate, double dSta
 // tried together: the outer ends are right
 static void TryTogether(FASTCHIP * p, SEARCH * s, double dStart, double dStop, double dDone)
 {
-	int nCount, nFailed = 0, i, j, k;
+	int nCount = s->nSpectrum, nFailed = 0, i, j, k;	// these are sorted
 
-	// Only those from the spectrum, they are sorted. The ones from closer looks come after them
-	for (nCount = 0; nCount < s->nCandidates && s->nClose[nCount] == 0; nCount++)
-		;
 	for (i = 0; i < nCount; i++)
 	{
 		FASTCANDIDATE c = s->candidate[i];
@@ -1032,10 +1086,8 @@ static void TryTogether(FASTCHIP * p, SEARCH * s, double dStart, double dStop, d
 			if (c.dWidth < 5 || c.dHeight < FAINT || c.dFrequency < dStart - 1 || c.dFrequency > dStop + 1 || WasTried(s, &c, 3) || IsHopeless(s, &c))
 				continue;
 			AddTried(s, &c, 3);
-			if (!SetTuner(p, c.dFrequency, FilterFor(c.dWidth * 1.15)))
+			if (!Prepare(p, c.dFrequency, c.dWidth * 1.15))
 				return;
-			Pause(4);
-			PrepareLock(p);
 			FAST_TRACE(("    together %.3f, %.2f wide, %.1f high\n", c.dFrequency, c.dWidth, c.dHeight));
 			if (!LockCandidate(p, &c, 3) || !AddCarrier(p, s, dStart, dStop, dDone))
 				nFailed++;
@@ -1054,7 +1106,8 @@ static int CompareCandidates(const void * p1, const void * p2)
 int Fast_Search(FASTCHIP * p, double dStart, double dStop, void (* Found)(void * pContext, const FASTCARRIER * pCarrier, double dDone), void * pContext)
 {
 	double dFirst = max(FIRST_LO - WINDOW, dStart - BORDER), dLast = min(LAST_LO + WINDOW, dStop + BORDER);
-	int nCount = (int)((dLast - dFirst) / STEP) + 1, nResult = -1, nRound, nPass, nDone, nBefore, i, j;
+	double dStep = p->fMontage ? MONTAGE_STEP : STEP;
+	int nCount = (int)((dLast - dFirst) / dStep) + 1, nResult = -1, nRound, nPass, nDone, nBefore, i, j;
 	SEARCH * s;
 	BYTE bID;
 
@@ -1062,7 +1115,7 @@ int Fast_Search(FASTCHIP * p, double dStart, double dStop, void (* Found)(void *
 		return -1;
 	s->Found = Found;
 	s->pContext = pContext;
-	if (ReadSpectrum(p, dFirst, nCount, s->level, SpectrumProgress, s))
+	if ((p->fMontage ? Montage_ReadSpectrum : ReadSpectrum)(p, dFirst, nCount, s->level, SpectrumProgress, s))
 	{
 		// The second and the third time without what has been found so far
 		for (nRound = nBefore = 0; nRound < ROUNDS && (nRound == 0 || s->nCarriers > nBefore) && !Stopped(p); nRound++)
@@ -1071,9 +1124,10 @@ int Fast_Search(FASTCHIP * p, double dStart, double dStop, void (* Found)(void *
 			for (i = 0; i < s->nTried; i++)
 				if (s->nTry[i] <= 1)
 					s->nTry[i] = -1;	// without its neighbour it looks different
-			RemoveCarriers(s, s->level, nCount, dFirst, STEP);
-			memset(s->nClose, 0, sizeof(s->nClose));
-			s->nCandidates = Fast_FindCarriers(s->level, nCount, dFirst, STEP, s->candidate, MAX_CANDIDATES);
+			RemoveCarriers(s, s->level, nCount, dFirst, dStep);
+			s->nCandidates = s->nSpectrum = Fast_FindCarriers(s->level, nCount, dFirst, dStep, s->candidate, MAX_CANDIDATES);
+			for (i = 0; i < MAX_CANDIDATES; i++)
+				s->nClose[i] = p->fMontage ? 2 : 0;	// the steps of the M88RS6060 are fine enough
 			qsort(s->candidate, s->nCandidates, sizeof(FASTCANDIDATE), CompareCandidates);
 			// The clear ones first, also those from closer looks. The weak ones take the longest, and most of them can't be received
 			for (nPass = nDone = 0; nPass < 2; nPass++)
@@ -1099,7 +1153,7 @@ int Fast_Search(FASTCHIP * p, double dStart, double dStop, void (* Found)(void *
 			if (s->carrier[i].dFrequency >= dStart - 1 && s->carrier[i].dFrequency <= dStop + 1)
 				j++;
 		// The driver doesn't say when the chip doesn't answer any more
-		if (p->nErrors <= 5 && ReadRegister(p, REG_ID, &bID, 1) && bID == CHIP_ID)
+		if (p->nErrors <= 5 && (p->fMontage ? Montage_IsChip(p) : ReadRegister(p, REG_ID, &bID, 1) && bID == CHIP_ID))
 			nResult = j;
 	}
 	LocalFree(s);
@@ -1111,10 +1165,18 @@ BOOL Fast_Lock(FASTCHIP * p, FASTCARRIER * pCarrier, DWORD dwTime)
 	double dStart = Now();
 	BOOL fExact = TRUE;
 
-	if (!p->fOpen || !SetTuner(p, pCarrier->dFrequency, FilterFor(pCarrier->dSymbolRate)))
+	if (!p->fOpen || !Prepare(p, pCarrier->dFrequency, pCarrier->dSymbolRate))
 		return FALSE;
-	Pause(4);
-	PrepareLock(p);
+	if (p->fMontage)
+	{
+		// Without packets it's too weak: the driver can't do more with it
+		if (!Montage_TryLock(p, pCarrier->dFrequency, pCarrier->dSymbolRate, TRUE, TRUE, dwTime) && (Stopped(p) || !Montage_IsLocked(p, FALSE)))
+			return FALSE;
+		Montage_ReadCarrier(p, pCarrier);
+		p->fWeak = Montage_IsWeak(p);
+		Montage_StartPackets(p, pCarrier);
+		return TRUE;
+	}
 	while (!Stopped(p) && Now() - dStart < dwTime)
 	{
 		// With the exact symbol rate it's faster. If that doesn't work the receiver may look for itself
@@ -1213,6 +1275,11 @@ BOOL Fast_IsFollowing(FASTCHIP * p, BOOL * pfDecodes)
 {
 	int nState;
 
+	if (p->fMontage)
+	{
+		*pfDecodes = Montage_IsLocked(p, TRUE);
+		return *pfDecodes || Montage_IsLocked(p, FALSE);
+	}
 	p->nBase = p->nPath == 0 ? 0xF400 : 0xF200;
 	*pfDecodes = FALSE;
 	nState = Get(p, DMDSTATE) & 0x60;

@@ -19,8 +19,8 @@ android {
         applicationId = "io.github.victoria4dx.tsremote"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3        // only counts up: Android doesn't install a lower one over a higher one
-        versionName = "1.0"
+        versionCode = 4        // only counts up: Android doesn't install a lower one over a higher one
+        versionName = "1.1"
     }
     buildFeatures {
         compose = true

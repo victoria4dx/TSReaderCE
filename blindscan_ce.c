@@ -90,7 +90,7 @@ BOOL BlindScan_IsActive()
 
 char * BlindScan_ErrorText(int nError)
 {
-	static char * szText[] = {"", "This tuner can't search for transponders by itself. It works with the BDA source modules of the TBS cards whose driver has a blind scan (6903, 6904SE and 6908).",
+	static char * szText[] = {"", "This tuner can't search for transponders by itself. It works with the BDA source modules of the TBS cards whose driver has a blindscan (6903, 6904SE and 6908).",
 		"The source has to be open for a scan.", "The source is being tuned at the moment.", "A recording is running. The scan would end it.",
 		"The tuner can't receive this range with the LNB that is set for it.", "This transponder isn't in the list any more.", "The scan couldn't be started.",
 		"The power for the LNB is switched off in the settings of this input. The search of the tuner always switches it on, so there's no scan here.",
@@ -662,6 +662,13 @@ static char * CheckFast(int nSegment)
 				ReadOnlySignal(&item);
 				fDone = TRUE;
 			}
+			else if (Tuner_FastIsWeak())	// nothing can be read, and the driver can't do more: only the level
+			{
+				item.fLocked = FALSE;
+				ReadSignal(&item, FALSE);
+				item.fLocked = FALSE;
+				fDone = item.fLevel;
+			}
 			else if (ReadItem(&item, pPSI, OLD_BYTES, FAST_RATE_TIME))
 			{
 				fPackets = fDone = TRUE;
@@ -1216,13 +1223,13 @@ static void CALLBACK StatusTimer(HWND hWnd, UINT uMsg, UINT_PTR nID, DWORD dwTim
 	{
 		int nPercent;
 
-		strcpy(szText, "Arc scan: ");
+		strcpy(szText, "Belt scan: ");
 		ArcScan_GetStatus(szText + strlen(szText), sizeof(szText) - 16, &nPercent);
 	}
 	else
 	{
 		BlindScan_Lock();
-		sprintf(szText, "Blind scan: %s (%d%%)", state.szMessage, state.nPercent);
+		sprintf(szText, "Blindscan: %s (%d%%)", state.szMessage, state.nPercent);
 		BlindScan_Unlock();
 	}
 	UpdateMainStatusText(szText);
@@ -1499,7 +1506,7 @@ static void FormatColumn(SCANITEM * p, int nColumn, char * szText, int nTextSize
 	case COLUMN_SERVICES:
 		if (p->fIgnored)
 		{
-			strcpy(szText, "ignored in the arc scan");
+			strcpy(szText, "ignored in the belt scan");
 			break;
 		}
 		if (p->nState == SCAN_ITEM_CHECKING)
@@ -1617,15 +1624,18 @@ static HTREEITEM AddLine(HWND hWndTree, HTREEITEM hParent, char * szText, BOOL f
 	return Mixed_InsertTreeItem(hWndTree, &tvins);
 }
 
-void BlindScan_FormatItem(SCANITEM * p, char * szOutput, int nOutputSize)
+void BlindScan_FormatItem(SCANITEM * p, const char * szServices, char * szOutput, int nOutputSize)
 {
 	static int nColumns[] = {COLUMN_TYPE, COLUMN_SNR, COLUMN_MARGIN, COLUMN_LEVEL, COLUMN_BITRATE};
-	char szText[256], szAll[512];
+	char szText[256], szAll[1024];
 	int i;
 
 	sprintf(szAll, "%.1f MHz %c  %u", p->nFrequency / 1000.0, BlindScan_PolarityLetter(p->nPolarity), (p->dwSymbolRate + 500) / 1000);
 	if (p->nState == SCAN_ITEM_DONE && !p->fLocked)
 		strcat(szAll, "  no lock");
+	if (szServices[0] != '\0')
+		_snprintf(szAll + strlen(szAll), 512, "  -  %s  -", szServices);
+	szAll[511] = '\0';
 	for (i = 0; i < sizeof(nColumns) / sizeof(nColumns[0]); i++)
 	{
 		if (nColumns[i] == COLUMN_SNR && !p->fSNR)
@@ -1828,7 +1838,7 @@ static void WriteSatelliteList(FILE * pFile, char * szFileName)
 	int i, nPosition = atoi(szFileName), nCount, nSection;
 
 	GetLocalTime(&st);
-	fprintf(pFile, "[SATTYPE]\n1=%04d\n2=Blind scan %04d-%02d-%02d\n", nPosition > 0 && nPosition < 3600 ? nPosition : 0, st.wYear, st.wMonth, st.wDay);
+	fprintf(pFile, "[SATTYPE]\n1=%04d\n2=Blindscan %04d-%02d-%02d\n", nPosition > 0 && nPosition < 3600 ? nPosition : 0, st.wYear, st.wMonth, st.wDay);
 	for (nSection = 0; nSection < 2; nSection++)
 	{
 		fputs(nSection == 0 ? "[DVB]\n" : "[ADV]\n", pFile);
@@ -1861,7 +1871,7 @@ static void Export(HWND hDlg)
 	ofn.lpstrFile = szFile;
 	ofn.nMaxFile = MAX_PATH;
 	ofn.lpstrFilter = "Table with services and PIDs (*.csv)\0*.csv\0Satellite list for the tuning dialog (*.ini)\0*.ini\0\0";
-	ofn.lpstrTitle = "Export Blind Scan";
+	ofn.lpstrTitle = "Export Blindscan";
 	ofn.lpstrDefExt = "csv";
 	ofn.Flags = OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT | OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	if (!GetSaveFileName(&ofn))

@@ -28,6 +28,13 @@ import io.github.victoria4dx.tsremote.net.ScanItem
 import io.github.victoria4dx.tsremote.net.ScanService
 import io.github.victoria4dx.tsremote.net.Status
 import io.github.victoria4dx.tsremote.net.Transponder
+import io.github.victoria4dx.tsremote.net.Arc
+import io.github.victoria4dx.tsremote.net.ArcIgnored
+import io.github.victoria4dx.tsremote.net.ArcInfo
+import io.github.victoria4dx.tsremote.net.ArcPicture
+import io.github.victoria4dx.tsremote.net.ArcPlace
+import io.github.victoria4dx.tsremote.net.ArcSatellite
+import io.github.victoria4dx.tsremote.net.ArcTuner
 import io.github.victoria4dx.tsremote.net.Tuning
 import io.github.victoria4dx.tsremote.session.LinkState
 import io.github.victoria4dx.tsremote.session.Sample
@@ -79,11 +86,11 @@ object Samples {
     )
 
     val status = Status(
-        instance = 4016, profile = "KuV", version = "2.9", state = "running", source = "TBS6904SEA",
+        instance = 4016, profile = "KuV", version = "2.9.1", state = "running", source = "TBS6904SEA",
         tuning = Tuning("satellite", 12140.0, "V", 29994, 1, 10750.0, true, "12140 MHz V 29994"),
         lock = true, rf = -23.4, snr = 16.2, minSnr = 7.9, margin = 8.3, ber = 0.0, quality = 81, strength = 87, type = "DVB-S2 8PSK 3/4", network = "DVB",
         rate = 59_412_000, runTime = 9_312, program = 3, tables = true, tablesVersion = 1,
-        can = Abilities(satellite = true, scan = true, positioner = true, video = true, original = true, folders = true, positions = true, keys = true),
+        can = Abilities(satellite = true, scan = true, positioner = true, video = true, original = true, folders = true, positions = true, keys = true, arc = true),
         recording = Recording(true, "program", 3, "HD01", "HD01 2026-12-24 1945.ts", 2_871_000_000, 1_634),
     )
 
@@ -122,8 +129,23 @@ object Samples {
         ),
     )
 
+    private val arcTuners = listOf(ArcTuner("2.8m C-H", "H", 3700.0, 4200.0, true), ArcTuner("2.8m Ku-V (linear)", "V", 11700.0, 12200.0))
+    val arcInfo = ArcInfo(3700.0, 4200.0, "H", true, 1.5, arcTuners, listOf(
+        ArcPlace(97.0, true, "Galaxy 19", 2, true, listOf(0)), ArcPlace(99.0, true, "Galaxy 16", 12, true), ArcPlace(103.0, true, "SES-3", 70, true, listOf(0, 1)), ArcPlace(131.0, true, "AMC-11", 5, false),
+    ))
+    val arc = Arc(true, true, 45, "Satellite 3 of 3, 103.0 W: the dish moves", 2, 1, 9, listOf(
+        ArcSatellite(97.0, true, "Galaxy 19", "done", count = 2, locked = 2, ignored = 1), ArcSatellite(99.0, true, "Galaxy 16", "done", "2.8m Ku-V (linear): Cannot connect to the tuner", "0.4 dB better", 1, 1),
+        ArcSatellite(103.0, true, "SES-3", "running"),
+    ))
+    private fun pictures(vararg numbers: Int) = programs.filter { it.program in numbers }.map { ArcPicture(it.program, it.pids[0].pid, it.name, if (it.program == 5) "waiting" else "there") }
+    val arcItems = mapOf(
+        0 to listOf(scan.items[0].copy(pictures = pictures(5, 1), grab = 1), scan.items[1].copy(pictures = pictures(4), grab = 1)),
+        1 to listOf(scan.items[3].copy(tuner = "2.8m Ku-V (linear)", pictures = pictures(1, 2, 3, 4), grab = 1)),
+    )
+    val arcIgnored = listOf(ArcIgnored(97.0, true, 11836.0, "V", 20770, "Teleshop"))
+
     val session = SessionState(
-        link = LinkState.Online("192.168.1.20", true), pcVersion = "2.9", profiles = profiles, profilesLoaded = true, instances = instances,
+        link = LinkState.Online("192.168.1.20", true), pcVersion = "2.9.1", profiles = profiles, profilesLoaded = true, instances = instances,
         attached = 4016, attachedNow = true, attachedProfile = "KuV", status = status, history = history(), programs = programs, programsVersion = 1, scan = scan,
         satellites = satellites, transponders = mapOf(0 to transponders), mayMoveDish = true,
         positioner = PositionerInfo(40.0, -100.0, 255, LastPosition("position", 3)),
@@ -139,7 +161,7 @@ object Samples {
         live = LiveState(LivePhase.PLAYING, 4016, Quality.P720, program = 3, name = "HD01", audio = 50, tracks = listOf(AudioTrack(50, "AC-3 Audio", "eng"), AudioTrack(51, "MPEG-1 Audio", "spa"))),
         recent = listOf(RecentTuning(12140.0, "V", 29994, 1, "PBS"), RecentTuning(4120.0, "V", 4937, null, "Weather loop"), RecentTuning(11780.0, "H", 30000)),
         guide = GuideState(3, "HD01", events = List(14) { Event(listOf("Late movie", "News at the full hour", "Science tonight: a long evening about radio telescopes and what they hear", "Weather")[it % 4], HALF_HOUR + it * 2_700L, 2_700, if (it % 3 == 2) "" else "An invented event for the picture of this screen. It has a text of two lines or a little more on a phone.") }),
-        appVersion = "1.0.0",
+        appVersion = "1.1",
     )
 
     /** A dish that is being aligned: a level, but no lock. */
@@ -169,5 +191,6 @@ object Samples {
         return bitmap
     }
 
-    val thumbnails by lazy { Thumbnails().apply { for (p in listOf(1, 2, 3, 4)) pictures[p] = picture(320, 180, p).asImageBitmap() } }
+    val thumbnails by lazy { Thumbnails().apply { for (p in listOf(1, 2, 3, 4)) pictures[p] = picture(320, 180, p).asImageBitmap()
+        for (item in arcItems.values.flatten()) item.pictures.forEachIndexed { i, p -> if (p.state == "there") arc[arcKey(1, item, i)] = picture(320, 180, p.program).asImageBitmap() } } }
 }

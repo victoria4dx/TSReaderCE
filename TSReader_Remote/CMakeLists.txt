@@ -26,6 +26,7 @@ add_executable(TSReaderRemote WIN32
     json_ce.c
     frame_ce.c
     qr_ce.c
+    ../dark_ce.c
     TSReaderRemote.rc
     TSReaderRemote.exe.manifest
 )
@@ -42,6 +43,6 @@ target_compile_options(TSReaderRemote PRIVATE /W4 /we4013 /sdl /guard:cf)
 # DEPENDENTLOADFLAG: DLLs come only from the Windows folder, never from the folder of the program
 target_link_options(TSReaderRemote PRIVATE /guard:cf /DEPENDENTLOADFLAG:0x800)
 target_link_libraries(TSReaderRemote PRIVATE
-    kernel32 user32 gdi32 advapi32 shell32 shlwapi comctl32
+    kernel32 user32 gdi32 advapi32 shell32 shlwapi comctl32 uxtheme
     ws2_32 iphlpapi crypt32 bcrypt ncrypt secur32
 )

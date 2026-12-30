@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A TSReader Remote host without TSReader, for testing the app.
 
-Speaks the protocol of TSReader_Remote/PROTOCOL.md with invented profiles, tuners, programs, a blind scan, a recording and
+Speaks the protocol of TSReader_Remote/PROTOCOL.md with invented profiles, tuners, programs, a blindscan, a recording and
 a dish. No tuner and no motor is touched. The live stream is a test picture of mpv with a clock and a tone.
 
     python mock_host.py --code ABCDEFGHJKMN            (in the emulator the PC has the address 10.0.2.2)
@@ -191,6 +191,11 @@ class Instance:
         self.recording = None
         self.last_error = ""
         self.scan = {"active": False, "phase": "idle", "percent": 0, "message": "", "from": 11700, "to": 12200, "polarity": "both", "version": 0, "items": []}
+        self.arc = {"active": False, "moving": False, "percent": 0, "message": "", "waiting": 0, "run": 0, "version": 0, "satellites": []}
+        self.arc_items, self.arc_ignored = [], []
+        self.arc_info = {"from": 11700, "to": 12200, "polarity": "H", "peak": False, "speed": 1.5,
+                         "tuners": [{"name": self.title, "polarity": "H", "from": 11700, "to": 12200, "motor": True}, {"name": "1.8m Ku-H (99W)", "polarity": "V", "from": 11700, "to": 12200, "motor": False}],
+                         "satellites": [{"orbital": o, "west": True, "name": n, "position": i + 1, "wanted": True, "skip": []} for i, (o, n) in enumerate(((97.0, "Galaxy 19"), (99.0, "Galaxy 16"), (103.0, "SES-3"), (131.0, "AMC-11")))]}
         self.program, self.pid = 0, 0
         self.tables_version = 1
         self.positions = {1: 99.0, 2: 103.0, 3: 131.0}
@@ -263,6 +268,8 @@ class Instance:
                 self.recording = None
         if self.scan["active"]:
             self.tick_scan(seconds)
+        if self.arc["active"]:
+            self.tick_arc(seconds)
 
     def tick_scan(self, seconds):
         s = self.scan
@@ -310,12 +317,12 @@ class Instance:
             tuning = {"kind": "terrestrial", "frequency": 563000, "text": "563 MHz, channel 29"}
         else:
             tuning = {"kind": "other", "text": "HD01 2026-12-24 2000.ts"}
-        result = {"instance": self.number, "profile": self.name, "version": "2.9", "state": "scanning" if self.scan["active"] else "tuning" if tuning_now else "running",
+        result = {"instance": self.number, "profile": self.name, "version": "2.9.1", "state": "scanning" if self.scan["active"] else "tuning" if tuning_now else "running",
                   "dialog": self.dialog, "source": f"{self.source} (simulated)", "tuning": tuning, "lock": lock, "type": mux[2] if mux and lock else "", "network": "DVB" if lock else "",
                   "rate": int(59_400_000 * random.uniform(0.999, 1.001)) if lock else 0, "tei": 0, "continuity": 0, "run_time": int(now - self.started),
                   "program": self.program, "pid": self.pid, "tables": lock, "tables_version": self.tables_version * 2 + bool(lock),
                   "can": {"satellite": self.satellite, "scan": self.satellite, "positioner": self.satellite, "video": True,
-                          "original": True, "folders": True, "positions": self.satellite, "keys": True},
+                          "original": True, "folders": True, "positions": self.satellite, "keys": True, "arc": self.satellite},
                   "recording": {"active": False, "error": self.last_error}, "streams": self.host.stream_count(self.number)}
         if snr is not None:
             result.update(snr=snr, min_snr=MIN_SNR, margin=round(snr - MIN_SNR, 1), rf=round(-38 + snr * 0.9, 1), ber=0.0 if lock else 1.0e-3,
@@ -328,13 +335,125 @@ class Instance:
                                    "seconds": int(now - r["start"]), "error": self.last_error}
         return result
 
+    # Blindscan the Belt: every satellite takes 3 seconds, one for the way and two for its transponders
+
+    def arc_header(self):
+        return {k: v for k, v in self.arc.items() if k not in ("satellites", "elapsed")}
+
+    def tick_arc(self, seconds):
+        a = self.arc
+        a["elapsed"] += seconds
+        at, rest = int(a["elapsed"] / 3), a["elapsed"] % 3
+        for i, s in enumerate(a["satellites"]):
+            s["state"] = "done" if i < at else "running" if i == at else "waiting"
+        if at >= len(a["satellites"]):
+            return self.end_arc("Done")
+        s = a["satellites"][at]
+        a.update(moving=rest < 1, percent=int(a["elapsed"] * 100 / 3 / len(a["satellites"])), message=f"Satellite {at + 1} of {len(a['satellites'])}, {s['orbital']} W: " + ("the dish moves" if rest < 1 else "searching"))
+        count = 0 if rest < 1 else 1 if rest < 2 else 2
+        for (frequency, pol), (rate, snr, type_, programs) in list(sorted(MULTIPLEXES.items()))[at % 2:at % 2 + count][s["count"]:]:
+            if [1 for g in self.arc_ignored if g["orbital"] == s["orbital"] and g["frequency"] == frequency - 0.3]:
+                s["ignored"] = 1
+                continue
+            services = [{"program": p["program"], "name": p["name"], "provider": p["provider"], "kind": "radio" if p["service_type"] == 2 else "tv", "scrambled": p["scrambled"],
+                         "pids": [{k: x[k] for k in ("pid", "name", "kind", "language")} for x in p["pids"]]} for p in programs]
+            self.arc_items.append({"satellite": at, "index": len(self.arc_items), "frequency": frequency - 0.3, "polarity": pol, "symbol_rate": rate, "type": type_, "state": "done", "lock": True, "rf": -21.0, "snr": snr,
+                                   "margin": round(snr - MIN_SNR, 1), "rate": rate * 1900, "network": "DVB", "tsid": 1, "services": services, "tuner": "" if pol == "H" else self.arc_info["tuners"][1]["name"], "grab": 1,
+                                   "pictures": [{"program": p["program"], "pid": p["pids"][0]["pid"], "name": p["name"], "state": "there"} for p in programs if not p["scrambled"] and p["service_type"] != 2]})
+            s.update(count=s["count"] + 1, locked=s["locked"] + 1, version=s["version"] + 1)
+        a["version"] += 1
+        self.host.send_event(self.number, {"event": "arc", "arc": self.arc_header()})
+
+    def end_arc(self, text):
+        self.arc.update(active=False, moving=False, percent=100, message=text, version=self.arc["version"] + 1)
+        self.host.send_event(self.number, {"event": "arc", "arc": self.arc_header()})
+
+    def arc_item(self, q):
+        if int(q["run"]) != self.arc["run"] or int(q["item"]) >= len(self.arc_items):
+            raise Refused("not_available", "There are new results meanwhile.")
+        return self.arc_items[int(q["item"])]
+
+    def do_arc_info(self, q):
+        return self.arc_info
+
+    def do_arc_set(self, q):
+        if self.arc["active"]:
+            raise Refused("busy", "The scan is still running.")
+        self.arc_info.update({k: q[k] for k in ("from", "to", "polarity", "peak", "speed") if k in q})
+        for new in q.get("satellites", []):
+            for s in self.arc_info["satellites"]:
+                if (s["orbital"], s["west"]) == (new["orbital"], new["west"]):
+                    s.update({k: new[k] for k in ("wanted", "skip") if k in new})
+        return self.arc_info
+
+    def do_arc_start(self, q):
+        self.stop_recording_if(q)
+        wanted = [s for s in self.arc_info["satellites"] if s["wanted"] and len(s["skip"]) < 2]
+        if not wanted:
+            raise Refused("bad_request", "Choose at least one satellite and a tuner that scans it.")
+        self.arc_items = []
+        self.arc = {"active": True, "moving": True, "percent": 0, "message": "", "waiting": 0, "run": self.arc["run"] + 1, "version": self.arc["version"] + 1, "elapsed": 0,
+                    "satellites": [{"orbital": s["orbital"], "west": s["west"], "name": s["name"], "state": "waiting", "error": "", "peak": "", "count": 0, "locked": 0, "ignored": 0, "version": 1} for s in wanted]}
+
+    def do_arc_stop(self, q):
+        if self.arc["active"]:
+            for s in self.arc["satellites"]:
+                if s["state"] in ("running", "waiting"):
+                    s["state"] = "stopped"
+            self.end_arc("Stopped")
+
+    def do_arc_there(self, q):
+        if self.arc["active"] and self.arc["elapsed"] % 3 < 1:
+            self.arc["elapsed"] += 1 - self.arc["elapsed"] % 3
+
+    def do_arc_results(self, q):
+        if "satellite" not in q:
+            return {"arc": dict(self.arc_header(), satellites=self.arc["satellites"])}
+        if int(q["run"]) != self.arc["run"]:
+            raise Refused("not_available", "There are new results meanwhile.")
+        return {"items": [{k: v for k, v in i.items() if k != "satellite"} for i in self.arc_items if i["satellite"] == q["satellite"] and not i.get("hidden")]}
+
+    def do_arc_picture(self, q):
+        item = self.arc_item(q)
+        return {"jpeg": base64.b64encode(picture_of(item["pictures"][int(q["picture"])]["program"])).decode(), "width": 320, "height": 180}
+
+    def do_arc_tune(self, q):
+        self.stop_recording_if(q)
+        item = self.arc_item(q)
+        self.end_arc("Stopped") if self.arc["active"] else None
+        if item["tuner"]:
+            self.host.start_instance("1.8m Ku-H (99W)", [], False, fast=True)
+            other = next(i for i in self.host.instances.values() if i.name == "1.8m Ku-H (99W)")
+            other.tuning = {"frequency": round(item["frequency"]), "polarity": item["polarity"], "symbol_rate": item["symbol_rate"], "input": 1}
+            other.tune_changed()
+            return {"way": 1, "profile": item["tuner"]}
+        self.tuning = {"frequency": round(item["frequency"]), "polarity": item["polarity"], "symbol_rate": item["symbol_rate"], "input": self.tuning["input"]}
+        self.tune_changed()
+        self.program, self.pid = int(q.get("program", 0)), int(q.get("pid", 0))
+        return {"way": 1}
+
+    def do_arc_ignore(self, q):
+        item = self.arc_item(q)
+        item["hidden"] = True
+        s = self.arc["satellites"][item["satellite"]]
+        s.update(count=s["count"] - 1, version=s["version"] + 1)
+        self.arc["version"] += 1
+        self.arc_ignored.append({"orbital": s["orbital"], "west": s["west"], "frequency": item["frequency"], "polarity": item["polarity"], "symbol_rate": item["symbol_rate"], "name": item["services"][0]["name"] if item["services"] else ""})
+        self.host.send_event(self.number, {"event": "arc", "arc": self.arc_header()})
+
+    def do_arc_ignored(self, q):
+        return {"ignored": self.arc_ignored}
+
+    def do_arc_unignore(self, q):
+        self.arc_ignored = [g for g in self.arc_ignored if (g["orbital"], g["frequency"]) != (q["orbital"], q["frequency"])]
+
     # The commands
 
     def command(self, name, q):
         handler = getattr(self, "do_" + name, None)
         if handler is None:
             raise Refused("unknown_command", f"Unknown command {name}")
-        if self.dialog and name not in ("status", "programs", "positioner_stop", "scan_results", "positioner_info"):
+        if self.dialog and name not in ("status", "programs", "positioner_stop", "scan_results", "positioner_info", "arc_info", "arc_results", "arc_picture", "arc_ignored", "arc_stop"):
             raise Refused("busy", f"The window \"{self.dialog}\" is open on the PC")
         return handler(q) or {}
 
@@ -806,7 +925,7 @@ class Connection(threading.Thread):
         instance = self.host.instances.get(self.attached)
         if instance is None:
             raise Refused("not_attached", "No TSReader is chosen")
-        if name.startswith("positioner_") and name != "positioner_stop" and not self.may_move:
+        if name.startswith("positioner_") and name != "positioner_stop" and not self.may_move or name.startswith("arc_") and name not in ("arc_info", "arc_results", "arc_picture", "arc_ignored", "arc_stop") and not self.may_move:
             raise Refused("not_allowed", "This device may not move the dish")
         return instance.command(name, q)
 
@@ -840,7 +959,7 @@ class Connection(threading.Thread):
             raise Refused("auth", "This device is not paired")
         self.logged_in = True
         self.may_move = self.host.positioner
-        return {"name": self.host.name, "version": "2.9", "addresses": self.host.addresses, "positioner": self.may_move}
+        return {"name": self.host.name, "version": "2.9.1", "addresses": self.host.addresses, "positioner": self.may_move}
 
     # What the host answers
 
@@ -936,7 +1055,7 @@ class Host:
 
     def note(self, entry):
         self.log.append(dict(entry, time=round(time.time(), 3)))
-        if entry.get("cmd") not in ("ping", "status", "programs", "thumbnail", "hello", "auth", "scan_results"):
+        if entry.get("cmd") not in ("ping", "status", "programs", "thumbnail", "hello", "auth", "scan_results", "arc_results", "arc_picture"):
             self.say(json.dumps(entry, ensure_ascii=False))
 
     def load_certificate(self):

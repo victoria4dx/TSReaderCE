@@ -67,7 +67,7 @@ class HostLinkTest {
         for (paired in listOf(typed, scanned)) open(paired).use {
             assertTrue(it.home)
             assertTrue(it.login.positioner)
-            assertEquals("2.9", it.login.version)
+            assertEquals("2.9.1", it.login.version)
         }
     }
 

@@ -1,12 +1,16 @@
 package io.github.victoria4dx.tsremote.session
 
 import androidx.compose.runtime.Immutable
+import io.github.victoria4dx.tsremote.net.Arc
+import io.github.victoria4dx.tsremote.net.ArcIgnored
+import io.github.victoria4dx.tsremote.net.ArcInfo
 import io.github.victoria4dx.tsremote.net.Instance
 import io.github.victoria4dx.tsremote.net.PositionerInfo
 import io.github.victoria4dx.tsremote.net.Profile
 import io.github.victoria4dx.tsremote.net.Program
 import io.github.victoria4dx.tsremote.net.Satellite
 import io.github.victoria4dx.tsremote.net.Scan
+import io.github.victoria4dx.tsremote.net.ScanItem
 import io.github.victoria4dx.tsremote.net.Status
 import io.github.victoria4dx.tsremote.net.Transponder
 
@@ -77,6 +81,11 @@ data class SessionState(
     /** This device may move the dish. */
     val mayMoveDish: Boolean = false,
     val positioner: PositionerInfo? = null,
+    val arc: Arc = Arc(),
+    /** The transponders, by the number of the satellite in [arc]. */
+    val arcItems: Map<Int, List<ScanItem>> = emptyMap(),
+    val arcInfo: ArcInfo? = null,
+    val arcIgnored: List<ArcIgnored> = emptyList(),
 ) {
     val online: Boolean get() = link is LinkState.Online
 

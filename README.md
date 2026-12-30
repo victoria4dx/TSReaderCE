@@ -1,6 +1,6 @@
 # TSReader CE - MPEG Transport Stream Analyzer
 
-**Version 2.9** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+**Version 2.9.1** — [download the installer](https://github.com/victoria4dx/TSReaderCE/releases/latest)
 
 > **Just want to use TSReader?** Download `TSReaderCE_..._Setup.exe` from the
 > [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest) and run it.
@@ -100,7 +100,7 @@ TSReader loads these from its working directory:
 
 *TSReader Remote* (`TSReaderRemote.exe`, in the folder of TSReader) lets an Android phone, foldable or tablet control the
 TSReader programs of this PC. The app shows the signal, the programs with their PIDs and the guide, and plays the selected
-program live. It starts and changes profiles, tunes, runs a blind scan, records on the PC and moves the dish. Android 8.0 or
+program live. It starts and changes profiles, tunes, runs a blindscan or Blindscan the Belt, records on the PC and moves the dish. Android 8.0 or
 later. Several TSReader programs can run at the same time, the app changes between them.
 
 **On the PC**
@@ -114,7 +114,7 @@ later. Several TSReader programs can run at the same time, the app changes betwe
 
 **On the phone**
 
-1. Install the app: open `TSReader-Remote-1.0.apk` from the [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest)
+1. Install the app: open `TSReader-Remote-1.1.apk` from the [releases page](https://github.com/victoria4dx/TSReaderCE/releases/latest)
    on the phone ([android/README.md](android/README.md) tells how to build it yourself). Android asks whether it may
    install apps from this source.
 2. Scan the QR code, or type in the address and the code that the PC shows.
@@ -160,7 +160,7 @@ isn't possible; a VPN to your home works then.
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\TSReaderCE_2.9_Setup.exe` (~45 MB)
+Output: `installer_output\TSReaderCE_2.9.1_Setup.exe` (~45 MB)
 
 The installer includes the player mpv for live video and thumbnails. It isn't in this
 repository: put `mpv.exe` in the folder `mpv` first, see [mpv/README.txt](mpv/README.txt)
@@ -180,10 +180,10 @@ The installer creates them empty and leaves them alone in an update; no keys are
 
 ## Recent Changes
 
-After version 2.9:
+Version 2.9.1:
 
-- **Blindscan the Arc**: *File > Blindscan the Arc...* looks for occasional feeds on all satellites that a motorized dish reaches. It moves the
-  dish to the stored position of each checked satellite, runs a blind scan there with your range and polarity, and takes one picture of
+- **Blindscan the Belt**: *File > Blindscan the Belt...* looks for occasional feeds on all satellites that a motorized dish reaches. It moves the
+  dish to the stored position of each checked satellite, runs a blindscan there with your range and polarity, and takes one picture of
   each video PID that isn't scrambled. Everything is listed below the position and name of its satellite: transponders with and without a lock, clear and
   scrambled services with their PIDs, and the pictures. It goes on until the last satellite or until *Stop*, which also stops the motor.
   - The list has the satellites with a stored position. Assign the positions first in *File > DiSEqC Positioner*. Which ones are
@@ -194,6 +194,9 @@ After version 2.9:
     and the dish moves on when the last one has finished. Tuners of the same card take turns for the search itself, but not for what comes after it.
   - TSReader runs in the background for each of the other tuners during the scan, so none of them may be in use by another window. *Tune* shows a transponder
     of another tuner in a window with the profile of that tuner.
+  - *Scan With...*, also with the right mouse button on a satellite, chooses which of the tuners scan it, for example only the one for C band where nothing is on
+    Ku band. Several satellites can be selected at once. The other tuners still scan all the other satellites, and the dish doesn't go where nobody scans.
+  - The app *TSReader Remote* has it too: *Tune > Belt scan*, with the pictures, the satellites and tuners, and *Leave out*. Starting it needs the permission to move the dish.
   - The motor always gets its commands while the tuner is set to horizontal, with 18 V.
   - A motor doesn't tell when it has arrived, so TSReader calculates the time from the distance and from *Dish speed*, 0.5 degrees per second at first. Enter the
     speed of your motor, better a bit less. *Dish is there* ends the wait.
@@ -204,6 +207,12 @@ After version 2.9:
     any more and only count it. *Ignored List...* brings it back.
   - *Tune* or a double click tunes to a transponder. If the dish isn't there any more, it moves there after a question.
   - It was only tested with a simulated tuner and motor.
+- **Blindscan with the TBS 6904SE is much faster**: TSReader now uses the receiver chip of this card itself too, instead of the scan of the driver. On a
+  3.7m dish 500 MHz of C band with 5 transponders took about 20 s with all names and PIDs, the search alone 8 s. The driver needed 88 s for its search.
+- **Missing pictures and names after tuning**: when the first packets after tuning were damaged, TSReader could take six packets for one and lose five of every six from then on.
+  The thumbnails stayed gray or broken and the continuity errors counted up until the next tuning.
+- **Blindscan the Belt with several tuners**: when the PC was busy at the start, all results of the other tuners could be missing.
+- **Dark mode**: lists that are switched off during a scan stay dark, and *TSReader Remote* has it too, with the pairing window.
 - **Live Video Mosaic**: *View > Live Video Mosaic...* opens a window with live video of all programs of the transponder, up to 32. It can have any size, and
   the pictures get as large as they can. Check a program below its picture to hear it; several can be heard at the same time. It uses the player mpv, which the installer includes,
   and works without the live video in the thumbnail area. The window stays open when you tune to another transponder. The older mosaic for VLC 1.1 is still there
@@ -224,7 +233,7 @@ After version 2.9:
 - **A source module that doesn't initialize**: the message has the name of the module and the device number, and can make TSReader ask for another module at the next start.
   The tuning dialog doesn't open behind an error message of a module any more.
 
-The last seven are contributions of [vempireblitz-dev](https://github.com/vempireblitz-dev), based on [their fork](https://github.com/vempireblitz-dev/TSReader) (GPL-3.0).
+The mosaic and everything below it are contributions of [vempireblitz-dev](https://github.com/vempireblitz-dev), based on [their fork](https://github.com/vempireblitz-dev/TSReader) (GPL-3.0).
 
 Version 2.9:
 
@@ -235,20 +244,21 @@ Version 2.9:
   Those of the TBS 6903 and 6908 say nothing, so there both come from the receiver chip: the level always, the SNR as
   soon as there is a carrier, for example `RF:-35dBm SNR:3.7dB (no lock)`. The other source modules close
   their tuner when it doesn't lock, so with them the message stays.
-- **Blind scan**: *File > Blind Scan...* searches a range of frequencies for transponders, tunes to each one
+- **Blindscan**: *File > Blindscan...* searches a range of frequencies for transponders, tunes to each one
   and lists frequency, polarity, symbol rate, type, SNR, margin, level, bit rate and services, with the names and types of all
   PIDs below. A double click or *Tune* tunes to a transponder. *Export* saves the list as a table (CSV) or as a satellite list
   for the tuning dialog. It works with the modules for the TBS 6903, 6904SE and 6908. A scan never moves the dish.
-  With the TBS 6903 and 6908 TSReader measures the spectrum and finds the transponders with the receiver chip itself, which is
+  With the TBS 6903, 6904SE and 6908 TSReader measures the spectrum and finds the transponders with the receiver chip itself, which is
   much faster than the scan of the driver: on a TBS 6908 200 MHz of C band with 5 transponders took 5 s, and 500 MHz with 16
   transponders, some of them weak or disturbed by transmitters on the ground, 15 to 25 s. The TBS 6903 has the same receiver chip and works
-  the same way, but so far it could only be tried with one transponder that was too weak for a lock. Then it reads
-  the names and PIDs of each one, 1 to 10 s per transponder. With the 6904SE, or if this doesn't work, the driver does the search.
+  the same way, but so far it could only be tried with one transponder that was too weak for a lock. The TBS 6904SE has another
+  receiver chip that measures 60 MHz at once: 500 MHz with 5 transponders took 8 s. After the search it reads the names and PIDs of each
+  transponder, 1 to 10 s each. If the fast way doesn't work, the driver does the search.
   It tries each transponder only once and misses one now and then, so TSReader lets it search a second time after the first
-  results have been checked. 500 MHz with 9 transponders took 3.5 minutes. Transponders that don't lock stay in the list
+  results have been checked. With a TBS 6904SE 500 MHz with 9 transponders took 3.5 minutes that way. Transponders that don't lock stay in the list
   with their SNR.
 - **Remote control with an Android app** for phones, foldables and tablets: *File > Remote Control...* opens *TSReader Remote*
-  (`TSReaderRemote.exe`) on the PC, the app is in `android/`. Choose a profile, see signal and programs, watch the selected program live, record, tune, run a blind scan
+  (`TSReaderRemote.exe`) on the PC, the app is in `android/`. Choose a profile, see signal and programs, watch the selected program live, record, tune, run a blindscan
   and move the dish. See *Remote Control* below.
 - **Positioner: a satellite can be assigned to a stored position.** *File > DiSEqC Positioner* has a list with the satellites. Choose one, enter the number under which the motor
   has stored it and press *Assign*. From then on choosing `58.0W Intelsat 21  [70]` and *Go To* is enough. Each tuner has its own numbers; *Assign* moves nothing and
@@ -272,7 +282,7 @@ Version 2.9:
 - **Tuning doesn't stop the window for 5 s any more**: the source modules for TBS cards ask for the signal every 5 s and the program had to
   wait for the end of this pause whenever the source was closed, so at every tuning and at the end of the program.
 - **Only one restart of the source at a time**: the TUNE command of the Control Server no longer gets in the way of a restart or a
-  blind scan that was just started in the window, and closing the program waits until a restart is finished. Both could crash it.
+  blindscan that was just started in the window, and closing the program waits until a restart is finished. Both could crash it.
   After parameters that the source doesn't understand the next command works again. DISEQC waits until the source is tuned, and
   answers `557 Source isn't open` when there's nothing it could be sent to.
 - **USALS in the positioner window turned the dish to the wrong side** (2.8.53h did, 2.8.57 didn't): a satellite in the

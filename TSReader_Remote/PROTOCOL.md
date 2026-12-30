@@ -65,7 +65,7 @@ SHA-256, `device_id`, `token` and addresses. The connection is logged in after t
 Errors: `pairing_off`, `wrong_code`.
 
 ### auth
-`{"id":2,"cmd":"auth","device_id":"...","token":"..."}` → `{"id":2,"ok":true,"name":"<PC>","version":"2.9","addresses":[...],"positioner":true}`.
+`{"id":2,"cmd":"auth","device_id":"...","token":"..."}` → `{"id":2,"ok":true,"name":"<PC>","version":"2.9.1","addresses":[...],"positioner":true}`.
 `positioner`: this device may move the dish. When that is changed on the PC the event `{"event":"device","positioner":true}` comes, within 5 s. Error `auth`: unknown or removed device, the app has to be paired again.
 
 ## 3. Commands the host answers
@@ -89,7 +89,7 @@ Errors: `pairing_off`, `wrong_code`.
 Answer `{"status":{...}}`; the event `{"event":"status","status":{...}}` comes every second.
 
 ```json
-{"instance":4748,"profile":"1.8m Ku-V (99W)","version":"2.9",
+{"instance":4748,"profile":"1.8m Ku-V (99W)","version":"2.9.1",
  "state":"running",
  "dialog":"",
  "source":"TBS DVB-S/S2 6904SE Tuner A Card",
@@ -98,7 +98,7 @@ Answer `{"status":{...}}`; the event `{"event":"status","status":{...}}` comes e
  "type":"DVB-S2 8PSK 3/4","network":"DVB",
  "rate":59400000,"tei":0,"continuity":0,"run_time":125,
  "program":3,"pid":0,"tables":true,"tables_version":17,
- "can":{"satellite":true,"scan":true,"positioner":true,"video":true,"original":true,"folders":true,"positions":true,"keys":true},
+ "can":{"satellite":true,"scan":true,"positioner":true,"video":true,"original":true,"folders":true,"positions":true,"keys":true,"arc":true},
  "recording":{"active":true,"kind":"program","program":3,"name":"HD01","file":"HD01 2026-12-25 1130.ts","bytes":123456789,"seconds":62,"error":""},
  "streams":1}
 ```
@@ -108,10 +108,9 @@ Answer `{"status":{...}}`; the event `{"event":"status","status":{...}}` comes e
 * `kind`: `satellite` (MHz, also with decimals; the PC takes whole ones when it tunes), `terrestrial` (kHz), `other` (files and networks: only `text` counts).
 * `lock`: `null` if the source doesn't tell. `rf` (dBm), `snr` (dB), `min_snr`, `margin`, `ber`, `quality`, `strength` (%) are missing when unknown. **They also come without a lock.**
 * `rough`: `true` if the tuner only gives estimates (TBS 6904SE): `snr` and `margin` in whole dB, `rf` in steps of up to 5 dB, no `ber`. Otherwise it's missing.
-  The same in the items of a blind scan.
+  The same in the items of a blindscan.
 * `type` is empty when unknown. `program`: number of the program selected on the PC, 0 for none; `pid`: the selected PID or 0.
-* `can`: `original` (quality of the live stream), `folders` (folder and name of a recording), `positions` (stored positions of the motor for satellites) and `keys` (the
-  CCW plugin is there) came later. Where they are missing the app doesn't offer these functions.
+* `can`: `original` (quality of the live stream), `folders` (folder and name of a recording), `positions` (stored positions of the motor for satellites) and `keys` CCW plugin is there) came later, and `arc` (Blindscan the Belt) after them. Where they are missing the app doesn't offer these functions.
 * `tables`: all program tables are there. `tables_version` changes when the answer of `programs` has changed, but not for the rates and for `now` and `next` alone.
 * `kind` of a recording: `program`, `all`, `pids`, or `programs` (every program to a file, only started on the PC; without `bytes` and `seconds`). `error`: text of a write error.
 * `message`: with `state` `stopped`, why the last tuning failed. Text for the user, may be empty.
@@ -147,7 +146,7 @@ Answer `{"status":{...}}`; the event `{"event":"status","status":{...}}` comes e
 * `key` `{"program":6,"key":"112233445566"}` gives the CCW plugin the constant code word of a program: 12 digits, 16 with the checksum bytes, 32 for an even and an odd
   key; spaces don't matter. The plugin stores it, the program is selected. Error `wrong_checksum`: ask, then again with `"force":true`. `bad_request`: not a key. The key never comes back.
 
-### Blind scan
+### Blindscan
 * `scan` `{"from":11700,"to":12200,"polarity":"V"}`; `polarity`: `H`, `V` or `both`. All of them may be missing: the PC takes its last settings. Error `not_supported`
   if the tuner can't, `recording` unless `"force":true`.
 * `scan_stop`; what has been found stays.
@@ -177,6 +176,31 @@ Only if `auth` said `"positioner":true`, otherwise `not_allowed` (the host check
   to a position: for a button that was let go, while the button to stop comes without it.
 * While one device is holding a direction, all other commands of the others are answered with `busy`.
 * `positioner_store` `{"position":3,"confirm":true}`, `positioner_limit` `{"limit":"east"|"west"|"off","confirm":true}`.
+
+### Blindscan the Belt
+The dish goes from satellite to satellite and each one is scanned, by several tuners at the same time when the dish has them. Only with `can.arc`. All of it uses the settings
+of the profile, the same ones as the window on the PC. `arc_info`, `arc_results`, `arc_picture`, `arc_ignored` and `arc_stop` are always allowed, the others need the permission
+to move the dish (`not_allowed`).
+* `arc_info` → `{"from":11700,"to":12200,"polarity":"H","peak":false,"speed":1.5,"tuners":[{"name":"2.8m Ku-H","polarity":"H","from":11700,"to":12200,"motor":true}],
+"satellites":[{"orbital":99.0,"west":true,"name":"Galaxy 16","position":12,"wanted":true,"skip":[1]}]}`. `tuners`: the first one is the one of this program. `polarity` can also be
+  `none`: that tuner only moves the dish. `satellites`: the ones with a stored position. `skip`: numbers of the tuners (from 0) that don't scan this satellite.
+* `arc_set` `{"from":11700,"to":12200,"polarity":"both","peak":true,"speed":1.5,"satellites":[{"orbital":99.0,"west":true,"wanted":true,"skip":[1]}]}` → like `arc_info`. Everything may be
+  missing, also satellites and what is in them, and then stays as it is. `busy` while a scan is running.
+* `arc_start` begins with the stored settings; the results from before are gone. Errors like `scan`, and `bad_request` if nothing is chosen.
+* `arc_stop` ends the scan and stops the motor. `arc_there`: the dish is where it should be, don't wait any longer.
+* The event `{"event":"arc","arc":{"active":true,"moving":false,"percent":12,"message":"...","waiting":3,"run":1,"version":40}}` comes when something has changed. `waiting`: pictures
+  that aren't decoded yet.
+* `arc_results` → `{"arc":{...as in the event...,"satellites":[{"orbital":99.0,"west":true,"name":"Galaxy 16","state":"running","error":"","peak":"","count":4,"locked":3,"ignored":0,
+"version":70012}]}}`. `state`: `waiting`, `running`, `done`, `stopped`, `failed`. `error`: text, also when only one of the tuners had a problem.
+* `arc_results` `{"satellite":0,"run":1}` → `{"items":[...]}`, the transponders of one satellite (number in the list above); ask again when its `version` differs. The items are the ones
+  of `scan_results` with `"tuner":"profile"` (empty: the one of this program), `grab` (another number when the pictures are taken again) and
+  `"pictures":[{"program":3,"pid":49,"name":"HD01","state":"waiting"|"there"|"none"}]`. `index` is the number for the commands below.
+* `arc_picture` `{"run":1,"item":0,"picture":0}` → `{"jpeg":"<base64>","width":320,"height":180}`.
+* `arc_tune` `{"run":1,"item":0,"program":3,"pid":49}` → `{"way":12}`: seconds until the dish is there, 0 if it is. Then it is tuned and the program is selected. With `"profile":"..."` the
+  transponder belongs to another tuner: the TSReader with this profile is started when the dish is there. Errors like `scan_tune`.
+* `arc_ignore` `{"run":1,"item":0}` leaves this transponder out from now on. `arc_ignored` → `{"ignored":[{"orbital":99.0,"west":true,"frequency":11780.0,"polarity":"H","symbol_rate":30000,
+"name":""}]}`, `arc_unignore` with the values of one of them.
+* `not_available`: `run` isn't the current one any more.
 
 ## 5. Live stream
 

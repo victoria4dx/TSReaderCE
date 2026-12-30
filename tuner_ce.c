@@ -1,7 +1,7 @@
-// tuner_ce.c - what the tuner itself tells: level, SNR, lock and modulation, and its blind scan
+// tuner_ce.c - what the tuner itself tells: level, SNR, lock and modulation, and its blindscan
 //
 // The BDA modules for TBS cards only know "quality" and "signal" in percent. The driver has properties with the level in
-// dBm, the SNR in dB, the modulation and a blind scan; the tuner filter with them is found in the filter graph of the
+// dBm, the SNR in dB, the modulation and a blindscan; the tuner filter with them is found in the filter graph of the
 // module. The StreamReader modules get the level from SignalInfo() of StreamReader.dll. Other modules can have functions
 // of their own for the same, see sources.h. Nothing here is sent to the dish
 #define COBJMACROS
@@ -374,8 +374,8 @@ static void ReadChip(TUNERSIGNAL * p, IKsPropertySet * pProperties, HANDLE hStop
 	double dLevel, dSNR;
 	BOOL fSNR;
 
-	if (!PrepareChip(&receiver, pProperties))
-		return;
+	if (!PrepareChip(&receiver, pProperties) || receiver.fMontage)
+		return;						// this one tells enough without a lock
 	receiver.hStop = hStop;
 	if (!Fast_ReadSignal(&receiver, &dLevel, &dSNR, &fSNR) || dLevel < -120 || dLevel > 10)
 		return;
@@ -566,7 +566,7 @@ BOOL Tuner_Read(TUNERSIGNAL * p, BOOL fType, HANDLE hStop)
 	return p->fLevel || p->fLock;
 }
 
-// ---- Blind scan ----
+// ---- Blindscan ----
 // The driver searches in a thread of its own. The formats come from the drivers of the TBS 6903, 6904SE and 6908
 #define SCAN_MAXIMUM 200
 #define SCAN_FINISHED 5				// or stopped. Other values don't mean anything
@@ -724,13 +724,14 @@ void Tuner_ScanStop()
 	fScanning = FALSE;
 }
 
-// ---- Fast blind scan ----
+// ---- Fast blindscan ----
 // The driver has a property to reach the chips of the card. It only checks that the first byte is one of the two addresses, so
-// everything else has to be right here. Only the cards with an STV0910 and an STV6120 whose driver has been looked through: the
-// one of the 6904SE has another chip, and even reading the wrong register writes to it. Two tuners share a pair of chips. The
-// others have the first half, and Fast_Open() makes sure that it's the right one
+// everything else has to be right here. Only the cards whose driver has been looked through: those with an STV0910 and an STV6120,
+// where two tuners share a pair of chips. The others have the first half, and Fast_Open() makes sure that it's the right one. The
+// 6904SE has an M88RS6060 for each tuner (fMontage). Chips of the wrong kind are never asked, as even reading can write to them
 #define PROPERTY_I2C 25
-static struct { char * szModule; int nPath; } fast[] = {{"_TBS6903A.", 0}, {"_TBS6903B.", 1}, {"_TBS6908A.", 0}, {"_TBS6908B.", 1}, {"_TBS6908C.", 0}, {"_TBS6908D.", 1}};
+static struct { char * szModule; int nPath; BOOL fMontage; } fast[] = {{"_TBS6903A.", 0}, {"_TBS6903B.", 1}, {"_TBS6908A.", 0}, {"_TBS6908B.", 1}, {"_TBS6908C.", 0}, {"_TBS6908D.", 1},
+	{"_TBS6904SEA.", 0, TRUE}, {"_TBS6904SEB.", 0, TRUE}, {"_TBS6904SEC.", 0, TRUE}, {"_TBS6904SED.", 0, TRUE}};
 
 #pragma pack(push, 1)
 typedef struct tagTBSI2C
@@ -756,7 +757,7 @@ static void OpenTurns()
 	if (sz != NULL)
 	{
 		for (i = 0; i < sizeof(fast) / sizeof(fast[0]); i++)
-			if (strstr(szModule, fast[i].szModule) != NULL)
+			if (strstr(szModule, fast[i].szModule) != NULL && !fast[i].fMontage)
 				nPair = i / 2 + 1;
 		sprintf(szName, "%.8s %d %d", sz + 1, nPair, nPair > 0 ? v->ss.nSourceIndex : 0);
 		szName[7] = ' ';				// not the letter of the tuner
@@ -795,14 +796,13 @@ void Tuner_EndSearch()
 
 static void (* FastFound)(PSOURCECARRIER pCarrier, double dDone);
 
-static BOOL FastTransfer(void * pContext, BYTE bChip, const BYTE * pWrite, int nWrite, BYTE * pRead, int nRead)
+static BOOL AskDriver(void * pContext, BYTE bChip, const BYTE * pWrite, int nWrite, BYTE * pRead, int nRead)
 {
 	IKsPropertySet * p = pContext;
 	TBSI2C in, out;
 	DWORD dwReturned = 0;
 
-	// With another number of bytes for the register before reading the driver writes something to the chip
-	if ((bChip != 0xD0 && bChip != 0xC0) || nWrite < 1 || nWrite > 16 || nRead < 0 || nRead > 4 || (nRead > 0 && nWrite != (bChip == 0xD0 ? 2 : 1)))
+	if (nWrite < 1 || nWrite > 16 || nRead < 0 || nRead > 64)
 		return FALSE;
 	memset(&in, 0, sizeof(in));
 	in.bChip = bChip;
@@ -816,6 +816,31 @@ static BOOL FastTransfer(void * pContext, BYTE bChip, const BYTE * pWrite, int n
 		return FALSE;
 	memcpy(pRead, out.bRead, nRead);
 	return TRUE;
+}
+
+// With another number of bytes for the register before reading the driver writes something to the chip
+static BOOL FastTransfer(void * pContext, BYTE bChip, const BYTE * pWrite, int nWrite, BYTE * pRead, int nRead)
+{
+	if ((bChip != 0xD0 && bChip != 0xC0) || nRead > 4 || (nRead > 0 && nWrite != (bChip == 0xD0 ? 2 : 1)))
+		return FALSE;
+	return AskDriver(pContext, bChip, pWrite, nWrite, pRead, nRead);
+}
+
+// The 6904SE. Its driver reads 4 bytes at a time and goes on until it has them all, so 64 aren't a problem
+static BOOL MontageTransfer(void * pContext, BYTE bChip, const BYTE * pWrite, int nWrite, BYTE * pRead, int nRead)
+{
+	if ((bChip != 0xD2 && bChip != 0x58) || nWrite > 2 || (nRead > 0 && nWrite != 1))
+		return FALSE;
+	return AskDriver(pContext, bChip, pWrite, nWrite, pRead, nRead);
+}
+
+// While the driver tunes it doesn't answer this
+static void MontageFinish(void * pContext)
+{
+	LONG lStrength;
+
+	if (pStatistics != NULL)
+		IBDA_SignalStatistics_get_SignalStrength(pStatistics, &lStrength);
 }
 
 // FALSE: not a card with these chips, or its driver doesn't have the property
@@ -832,9 +857,11 @@ static BOOL PrepareChip(FASTCHIP * p, IKsPropertySet * pProperties)
 		(dwSupport & (KSPROPERTY_SUPPORT_GET | KSPROPERTY_SUPPORT_SET)) != (KSPROPERTY_SUPPORT_GET | KSPROPERTY_SUPPORT_SET))
 		return FALSE;
 	memset(p, 0, sizeof(*p));
-	p->Transfer = FastTransfer;
+	p->Transfer = fast[i].fMontage ? MontageTransfer : FastTransfer;
+	p->Finish = fast[i].fMontage ? MontageFinish : NULL;
 	p->pContext = pProperties;
 	p->nPath = fast[i].nPath;
+	p->fMontage = fast[i].fMontage;
 	return TRUE;
 }
 
@@ -886,6 +913,12 @@ BOOL Tuner_FastLock(PSOURCECARRIER pCarrier, DWORD dwTime)
 	carrier.dFrequency = pCarrier->dwFrequency / 1000.0;
 	carrier.dSymbolRate = pCarrier->dwSymbolRate / 1000000.0;
 	return fFast && Fast_Lock(&chip, &carrier, dwTime);
+}
+
+// The same, known at once with a 6904SE
+BOOL Tuner_FastIsWeak()
+{
+	return fFast && chip.fWeak;
 }
 
 // After Tuner_FastLock(): the receiver follows the carrier, but there are too many errors for the error correction

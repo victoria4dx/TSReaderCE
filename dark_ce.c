@@ -212,7 +212,7 @@ static void Apply(HWND hWnd, int nKind)
 	case KIND_LISTVIEW:
 		SendMessage(hWnd, LVM_SETBKCOLOR, 0, fOn ? COLOR_FIELD : GetSysColor(COLOR_WINDOW));
 		SendMessage(hWnd, LVM_SETTEXTBKCOLOR, 0, fOn ? COLOR_FIELD : GetSysColor(COLOR_WINDOW));
-		SendMessage(hWnd, LVM_SETTEXTCOLOR, 0, fOn ? COLOR_FRONT : GetSysColor(COLOR_WINDOWTEXT));
+		SendMessage(hWnd, LVM_SETTEXTCOLOR, 0, !fOn ? GetSysColor(COLOR_WINDOWTEXT) : IsWindowEnabled(hWnd) ? COLOR_FRONT : COLOR_GRAY);
 		break;
 	case KIND_TREE:
 		SendMessage(hWnd, TVM_SETBKCOLOR, 0, fOn ? COLOR_FIELD : -1);
@@ -609,8 +609,13 @@ static LRESULT CALLBACK DarkProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPa
 	case KIND_WINDOW:
 		switch (uMsg)
 		{
-		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSTATIC:
+			// The window may have a color of its own for this text. It tells it with a brush of Dark_Brush()
+			lResult = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+			if (lResult == (LRESULT)hBack || lResult == (LRESULT)hField)
+				return lResult;
+			// Fall through
+		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORBTN:
 		case WM_CTLCOLORSCROLLBAR:
 			SetTextColor((HDC)wParam, COLOR_FRONT);
@@ -689,6 +694,13 @@ static LRESULT CALLBACK DarkProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPa
 		}
 		break;
 	case KIND_LISTVIEW:
+		if (uMsg == WM_ENABLE)
+		{
+			// A disabled list paints itself in the bright colors of Windows. So it doesn't get to know that it is, and gets gray text
+			DefSubclassProc(hWnd, LVM_SETTEXTCOLOR, 0, wParam ? COLOR_FRONT : COLOR_GRAY);
+			InvalidateRect(hWnd, NULL, TRUE);
+			return 0;
+		}
 		if (uMsg == WM_NOTIFY && ((NMHDR *)lParam)->code == NM_CUSTOMDRAW && KindOf(((NMHDR *)lParam)->hwndFrom) == KIND_HEADER)
 			return DrawHeader((NMCUSTOMDRAW *)lParam);
 		break;
@@ -744,6 +756,10 @@ static BOOL CALLBACK ChangeWindow(HWND hWnd, LPARAM lParam)
 {
 	DWORD_PTR dwKind;
 
+	BOOL fDisabledList = !IsWindowEnabled(hWnd) && KindOf(hWnd) == KIND_LISTVIEW;
+
+	if (fOn && fDisabledList && !GetWindowSubclass(hWnd, DarkProc, SUBCLASS_ID, &dwKind))
+		SendMessage(hWnd, WM_ENABLE, TRUE, 0);	// see DarkProc()
 	if (fOn)
 		Attach(hWnd);
 	if (GetWindowSubclass(hWnd, DarkProc, SUBCLASS_ID, &dwKind))
@@ -751,6 +767,8 @@ static BOOL CALLBACK ChangeWindow(HWND hWnd, LPARAM lParam)
 		Apply(hWnd, (int)dwKind);
 		if (!fOn)
 			RemoveWindowSubclass(hWnd, DarkProc, SUBCLASS_ID);
+		if (!fOn && fDisabledList)
+			SendMessage(hWnd, WM_ENABLE, FALSE, 0);
 	}
 	return TRUE;
 }
@@ -795,12 +813,12 @@ BOOL Dark_IsPossible()
 		if (GetVersionNumbers != NULL)
 			GetVersionNumbers(&dwMajor, &dwMinor, &dwBuild);
 		// The functions only have numbers, and before that build others have them
-		if (dwMajor >= 10 && (dwBuild & 0x0FFFFFFF) >= 18362 && (hTheme = LoadLibraryA("uxtheme.dll")) != NULL)
+		if (dwMajor >= 10 && (dwBuild & 0x0FFFFFFF) >= 18362 && (hTheme = LoadLibraryExA("uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)) != NULL)
 		{
 			SetPreferredAppMode = (void *)GetProcAddress(hTheme, MAKEINTRESOURCEA(135));
 			AllowDarkModeForWindow = (void *)GetProcAddress(hTheme, MAKEINTRESOURCEA(133));
 			FlushMenuThemes = (void *)GetProcAddress(hTheme, MAKEINTRESOURCEA(136));
-			SetAttribute = (void *)GetProcAddress(LoadLibraryA("dwmapi.dll"), "DwmSetWindowAttribute");
+			SetAttribute = (void *)GetProcAddress(LoadLibraryExA("dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), "DwmSetWindowAttribute");
 			nPossible = SetPreferredAppMode != NULL;
 		}
 	}
@@ -813,13 +831,28 @@ void Dark_Thread()
 		HookThread(TRUE);
 }
 
-void Dark_Start()
+static BOOL IsWanted()
 {
 	DWORD dwValue = 0, dwSize = sizeof(dwValue);
 
+	return RegGetValueA(HKEY_CURRENT_USER, DARK_KEY, DARK_VALUE, RRF_RT_REG_DWORD, NULL, &dwValue, &dwSize) == ERROR_SUCCESS && dwValue != 0 && Dark_IsPossible();
+}
+
+void Dark_Start()
+{
 	dwHookSlot = TlsAlloc();
-	if (RegGetValueA(HKEY_CURRENT_USER, DARK_KEY, DARK_VALUE, RRF_RT_REG_DWORD, NULL, &dwValue, &dwSize) == ERROR_SUCCESS && dwValue != 0 && Dark_IsPossible())
+	if (IsWanted())
 		Switch(TRUE);
+}
+
+void Dark_Refresh()
+{
+	BOOL f = IsWanted();
+
+	if (f == fOn)
+		return;
+	Switch(f);
+	EnumThreadWindows(GetCurrentThreadId(), ChangeTopWindow, 0);
 }
 
 BOOL Dark_Set(BOOL f)

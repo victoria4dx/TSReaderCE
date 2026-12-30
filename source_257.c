@@ -130,7 +130,7 @@ void Source_SetTuning(BOOL fNewTuning)
 }
 
 // Only the main window's thread closes and opens the source, but messages of other threads get in between, for example while a module
-// builds its filter graph. TRUE from the start of RestartTSReader_Stop() until it's being tuned or a blind scan has it
+// builds its filter graph. TRUE from the start of RestartTSReader_Stop() until it's being tuned or a blindscan has it
 static BOOL fRestarting;
 
 void Source_SetRestarting(BOOL fNewRestarting)

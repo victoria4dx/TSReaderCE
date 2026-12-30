@@ -25,7 +25,7 @@ void Still_Finish(int nES, int nPID, HANDLE hReadPipe, HANDLE hWritePipe);
 BOOL Still_Busy(int nES);
 #endif LITE
 
-// The same without the parser, for the arc scan: the video is collected in one thread and decoded in another one
+// The same without the parser, for the belt scan: the video is collected in one thread and decoded in another one
 typedef struct _tagStillDecode STILLDECODE;
 STILLDECODE * Still_Open(int nFormat);		// NULL: no memory
 void Still_AddVideo(STILLDECODE * s, const BYTE * pData, int nLength);	// elementary stream

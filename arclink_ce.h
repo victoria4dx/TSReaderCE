@@ -1,4 +1,4 @@
-// arclink_ce.h - other tuners for "Blindscan the Arc" (TSReader CE)
+// arclink_ce.h - other tuners for "Blindscan the Belt" (TSReader CE)
 //
 // A program can only have one source, so each of the other tuners of the dish gets a TSReader of its own, without a window, with the
 // profile of that tuner. It gets its jobs through a pipe and sends back what it finds: the same program at both ends, so these are

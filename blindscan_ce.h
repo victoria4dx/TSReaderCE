@@ -39,7 +39,7 @@ typedef struct tagSCANITEM
 	DWORD dwBitrate;					// of the transport stream, 0: there is none
 	int nSwitchInput, nLNBFrequency, n22KHz, nVoltage;	// to tune it again
 	struct { BOOL fSet; int nFrequency, nStandard; DWORD dwSymbolRate; } again;	// there was no lock, but it has been found with other numbers
-	BOOL fIgnored;						// it's there, but the user doesn't want it in "Blindscan the Arc"
+	BOOL fIgnored;						// it's there, but the user doesn't want it in "Blindscan the Belt"
 	PSIRESULT psi;
 } SCANITEM;
 
@@ -89,7 +89,7 @@ BOOL Retune_Again();						// restarts the source as it is. FALSE: it can only be
 void Retune_First();						// before the first tuning if the dialog doesn't come up: what the settings don't contain
 void Retune(int nFrequency, int nPolarity, int nSymbolRate, int nInput, int nLNBFrequency, int n22KHz, int nVoltage, int nStandard);
 
-// For "Blindscan the Arc", see arcscan_ce.h. It runs in the thread of the scan with the tuner for itself: ArcScan_Run() is called instead
+// For "Blindscan the Belt", see arcscan_ce.h. It runs in the thread of the scan with the tuner for itself: ArcScan_Run() is called instead
 // of the search, everything is given back at the end as usual
 int BlindScan_StartArc(int nFrom, int nTo, int nPolarity, BOOL fForce);	// the range isn't stored for the window
 int BlindScan_TuneFound(const SCANITEM * pItem, BOOL fForce);	// one that isn't in the list any more. The dish has to be there
@@ -108,7 +108,7 @@ void BlindScan_TuneAfter(const SCANITEM * pItem);	// when everything has ended, 
 void BlindScan_SetText(char * szText);	// for the status bar and the remote control
 // Any thread
 void BlindScan_ServiceName(PSISERVICE * p, char * szOutput, int nOutputSize);	// UTF-8
-void BlindScan_FormatItem(SCANITEM * p, char * szOutput, int nOutputSize);		// a line with everything but the services
+void BlindScan_FormatItem(SCANITEM * p, const char * szServices, char * szOutput, int nOutputSize);		// a line, szServices is what it says about them
 void BlindScan_AddServices(HWND hWndTree, HTREEITEM hParent, SCANITEM * p);		// needs BlindScan_Lock() or a copy of its own
 char BlindScan_PolarityLetter(int nPolarity);
 void BlindScan_GetRange(int * pnFrom, int * pnTo);	// as the last time, or what fits the LNB

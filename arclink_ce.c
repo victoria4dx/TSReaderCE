@@ -1,4 +1,4 @@
-// arclink_ce.c - other tuners for "Blindscan the Arc", see arclink_ce.h
+// arclink_ce.c - other tuners for "Blindscan the Belt", see arclink_ce.h
 #include <windows.h>
 #include <commctrl.h>
 #include <stdio.h>

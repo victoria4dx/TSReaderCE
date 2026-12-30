@@ -21496,7 +21496,7 @@ void ProcessMain_WM_COMMAND(HWND hWnd, WPARAM wParam, LPARAM lParam)
 		MessageBox(hWnd, szLiteWarning, gszAppName, MB_ICONSTOP);
 #else LITE
 		if (BlindScan_IsActive())		// its commands would go to the switch and the dish in the middle of the scan
-			MessageBox(hWnd, "A blind scan is running. Stop it before you use the positioner.", gszAppName, MB_ICONINFORMATION);
+			MessageBox(hWnd, "A blindscan is running. Stop it before you use the positioner.", gszAppName, MB_ICONINFORMATION);
 		else
 		{
 			Positioner_WindowOpened();

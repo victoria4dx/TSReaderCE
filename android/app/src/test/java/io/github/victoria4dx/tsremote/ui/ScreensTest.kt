@@ -120,11 +120,15 @@ class ScreensTest(name: String) {
         private fun page(kind: PageKind, arg: Int = 0, from: UiState = base) = from.copy(nav = Nav(Section.MORE, pages = listOf(Page(kind, arg))))
 
         private val off = base.copy(live = LiveState(), session = base.session.copy(status = Samples.status.copy(recording = Recording())))
+        private fun arc(active: Boolean) = off.copy(
+            nav = Nav(Section.TUNE, TunePart.ARC),
+            session = off.session.copy(arc = Samples.arc.copy(active = active, moving = active), arcItems = Samples.arcItems, arcInfo = Samples.arcInfo, arcIgnored = Samples.arcIgnored),
+        )
         private val lost = base.copy(
             session = base.session.copy(link = LinkState.Waiting(3, 0, LinkProblem.UNREACHABLE)),
             live = base.live.copy(phase = LivePhase.CONNECTING, problem = LiveProblem.NO_CONNECTION),
         )
-        private val first = UiState(appVersion = "1.0.0")
+        private val first = UiState(appVersion = "1.1")
         private val link = PairingLink.parse("tsreader://pair?v=1&c=ABCDEFGHJKMN&f=lz908JZz19wFb0xOQH-NUeN6lj_SuV60rqIUettk2iY&a=192.168.1.20&n=Living%20room%20PC").link
         private val fresh = base.copy(session = SessionState(LinkState.Online("tv.example.org", false), profiles = base.session.profiles, profilesLoaded = true), live = LiveState())
 
@@ -153,6 +157,10 @@ class ScreensTest(name: String) {
             // Not the dialog for the key: a text field inside a dialog never gets idle in Robolectric. remote_emulator_test.py shows it
             add(Shot("phone_scrambled", Device.PHONE, off.copy(session = off.session.copy(status = off.session.status!!.copy(program = 6)), live = LiveState(LivePhase.WAITING, 4016, Quality.ORIGINAL, message = "This program is scrambled"))))
             add(Shot("phone_scan_open", Device.PHONE, off.copy(session = off.session.copy(scan = Samples.scan.copy(active = false, phase = "done")), nav = Nav(Section.TUNE, TunePart.SCAN)), drafts = mapOf("scan.open" to 0)))
+            add(Shot("phone_arc", Device.LONG_PHONE, arc(true)))
+            add(Shot("phone_arc_running", Device.PHONE, arc(true)))
+            add(Shot("phone_arc_setup", Device.LONG_PHONE, arc(false), drafts = mapOf("arc.satellites" to true, "arc.ignored" to true)))
+            add(Shot("phone_arc_setup_light", Device.PHONE, arc(false).let { it.copy(session = it.session.copy(mayMoveDish = false, arcInfo = Samples.arcInfo.copy(tuners = Samples.arcInfo.tuners.take(1)))) }, dark = false))
             add(Shot("phone_dish_list", Device.LONG_PHONE, off.copy(nav = Nav(Section.DISH), session = off.session.copy(history = SignalHistory())), drafts = mapOf("dish.stored" to true, "dish.satellite 4016" to 3, "dish.position" to "44")))
             add(Shot("phone_guide", Device.PHONE, page(PageKind.GUIDE, 3)))
             add(Shot("phone_pcs", Device.PHONE, page(PageKind.PCS)))
@@ -186,6 +194,7 @@ class ScreensTest(name: String) {
             add(Shot("trifold_programs", Device.TRIFOLD, at(Section.LIVE)))
             add(Shot("trifold_programs_light", Device.TRIFOLD, at(Section.LIVE), dark = false))
             add(Shot("trifold_scan", Device.TRIFOLD, at(Section.TUNE, TunePart.SCAN)))
+            add(Shot("trifold_arc", Device.TRIFOLD, arc(true), dark = false))
             add(Shot("trifold_dish", Device.TRIFOLD, at(Section.DISH)))
             add(Shot("trifold_align", Device.TRIFOLD, page(PageKind.ALIGN)))
             add(Shot("trifold_large_font", Device.TRIFOLD, at(Section.LIVE), fontScale = 1.5f))
@@ -199,6 +208,7 @@ class ScreensTest(name: String) {
             add(Shot("tablet_dashboard", Device.TABLET, at(Section.LIVE)))
             add(Shot("tablet_dashboard_light", Device.TABLET, at(Section.LIVE), dark = false))
             add(Shot("tablet_tune", Device.TABLET, off.copy(nav = Nav(Section.TUNE))))
+            add(Shot("tablet_arc", Device.TABLET, arc(true)))
             add(Shot("tablet_aligning", Device.TABLET, Samples.aligning))
             add(Shot("tablet_large_font", Device.TABLET, at(Section.LIVE), fontScale = 1.5f))
             add(Shot("tablet_profiles", Device.TABLET, page(PageKind.PROFILES)))

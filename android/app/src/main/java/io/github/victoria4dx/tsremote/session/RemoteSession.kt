@@ -1,5 +1,9 @@
 package io.github.victoria4dx.tsremote.session
 
+import io.github.victoria4dx.tsremote.net.Arc
+import io.github.victoria4dx.tsremote.net.ArcIgnored
+import io.github.victoria4dx.tsremote.net.ArcInfo
+import io.github.victoria4dx.tsremote.net.ArcPlace
 import io.github.victoria4dx.tsremote.net.HostLink
 import io.github.victoria4dx.tsremote.net.Event
 import io.github.victoria4dx.tsremote.net.Folders
@@ -15,6 +19,7 @@ import io.github.victoria4dx.tsremote.net.REQUEST_TIMEOUT
 import io.github.victoria4dx.tsremote.net.RemoteException
 import io.github.victoria4dx.tsremote.net.Satellite
 import io.github.victoria4dx.tsremote.net.Scan
+import io.github.victoria4dx.tsremote.net.ScanItem
 import io.github.victoria4dx.tsremote.net.Status
 import io.github.victoria4dx.tsremote.net.Transponder
 import io.github.victoria4dx.tsremote.net.decode
@@ -41,6 +46,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -51,6 +57,8 @@ private const val START_TIMEOUT = 150_000L
 private const val ATTACH_TIMEOUT = 20_000L
 private const val LIST_TRIES = 4
 private const val ATTACH_TRIES = 4
+/** Between two times the results are loaded: with pictures they change many times a second. */
+private const val ARC_PAUSE = 1_200L
 private const val PROBE_TIMEOUT = 3_000L
 private const val RATES_HOME = 3_000L
 private const val RATES_INTERNET = 10_000L
@@ -83,12 +91,22 @@ class RemoteSession(
             if (value) wakeRates.trySend(Unit)
         }
 
+    /** The results of Blindscan the Belt are on the screen. Hours of them needn't cross the Internet for nobody. */
+    var arcVisible = false
+        set(value) {
+            field = value
+            if (value) refreshArc()
+        }
+
     private val wakeUp = Channel<Unit>(Channel.CONFLATED)
     private val wakeRates = Channel<Unit>(Channel.CONFLATED)
     private var connection: Job? = null
     private var link: HostLink? = null
     private var programsJob: Job? = null
     private var scanJob: Job? = null
+    private var arcJob: Job? = null
+    private var arcLoaded: Pair<Int, Long>? = null
+    private var arcVersions = emptyMap<Int, Long>()
     private var tunings = 0
 
     /** The newest state of the scan the PC has told about. The list that was loaded can be older. */
@@ -252,6 +270,7 @@ class RemoteSession(
             when (name) {
                 "status" -> takeStatus(event["status"].decode(Status.serializer()))
                 "instances" -> takeInstances(event["instances"].decode(ListSerializer(Instance.serializer())))
+                "arc" -> takeArc(event["arc"].decode(Arc.serializer()))
                 "scan" -> takeScan(event["scan"].decode(Scan.serializer()))
                 "detached" -> if (event.number("instance") == _state.value.attached) letGo()
                 "device" -> takePermission(event["positioner"].decode(Boolean.serializer()))
@@ -297,14 +316,59 @@ class RemoteSession(
         if (scan.version != before.version) refreshScan()
     }
 
+    private fun takeArc(arc: Arc) {
+        // Another run: the old transponders have other numbers
+        val same = arc.run == _state.value.arc.run
+        _state.update { it.copy(arc = arc.copy(satellites = if (same) it.arc.satellites else emptyList()), arcItems = if (same) it.arcItems else emptyMap()) }
+        refreshArc()
+    }
+
+    private fun refreshArc() {
+        val state = _state.value
+        if (!arcVisible || !state.ready || arcJob?.isActive == true || arcLoaded == state.arc.run to state.arc.version) return
+        arcJob = scope.launch {
+            var tries = 0
+            while (arcVisible && _state.value.ready && tries < 3 && arcLoaded != _state.value.arc.run to _state.value.arc.version) {
+                val before = arcLoaded
+                quietly { loadArc() }
+                tries = if (arcLoaded == before) tries + 1 else 0
+                delay(ARC_PAUSE)
+            }
+        }
+    }
+
+    /** The list of the satellites, and the transponders of those that have changed. */
+    private suspend fun loadArc() {
+        val instance = _state.value.attached
+        val arc = request("arc_results")["arc"].decode(Arc.serializer())
+        if (_state.value.attached != instance) return
+        if (arcLoaded?.first != arc.run) arcVersions = emptyMap()
+        _state.update { it.copy(arc = arc, arcItems = if (arcVersions.isEmpty()) emptyMap() else it.arcItems) }
+        arc.satellites.forEachIndexed { i, satellite ->
+            if (arcVersions[i] == satellite.version) return@forEachIndexed
+            val items = if (satellite.count == 0) emptyList() else {
+                val answer = request("arc_results") { put("satellite", i); put("run", arc.run) }
+                withContext(Dispatchers.Default) { answer["items"].decode(ListSerializer(ScanItem.serializer())) }
+            }
+            if (_state.value.attached != instance) return
+            arcVersions = arcVersions + (i to satellite.version)
+            _state.update { it.copy(arcItems = it.arcItems + (i to items)) }
+        }
+        arcLoaded = arc.run to arc.version
+    }
+
     private fun forgetInstance() {
         programsJob?.cancel()
         scanJob?.cancel()
+        arcJob?.cancel()
+        arcLoaded = null
+        arcVersions = emptyMap()
         announcedScan = -1
         _state.update {
             it.copy(
                 attached = 0, attachedNow = false, attachedProfile = null, status = null, history = SignalHistory(), programs = emptyList(),
                 programsVersion = -1, scan = Scan(), satellites = null, transponders = emptyMap(), positioner = null,
+                arc = Arc(), arcItems = emptyMap(), arcInfo = null, arcIgnored = emptyList(),
             )
         }
     }
@@ -531,13 +595,16 @@ class RemoteSession(
 
     /** [program] and [pid]: what the PC selects as soon as the transponder is there. */
     suspend fun tuneToScanned(index: Int, force: Boolean, program: Int = 0, pid: Int = 0) {
+        afterScan { command("scan_tune") { put("index", index); if (program != 0) put("program", program); if (pid != 0) put("pid", pid); if (force) put("force", true) } }
+    }
+
+    private suspend fun afterScan(action: suspend () -> JsonObject): JsonObject {
         // At the end of a scan the PC first tunes back to where it was, for some seconds
         val end = System.nanoTime() + 12_000_000_000L
         val instance = _state.value.attached
         while (true) {
             try {
-                command("scan_tune") { put("index", index); if (program != 0) put("program", program); if (pid != 0) put("pid", pid); if (force) put("force", true) }
-                return
+                return action()
             } catch (e: RemoteException) {
                 if (e.code != "busy" || !isOnScreen(instance) || !_state.value.status?.dialog.isNullOrEmpty() || System.nanoTime() > end) throw e
                 delay(400)
@@ -545,6 +612,65 @@ class RemoteSession(
                 if (!isOnScreen(instance)) throw e
             }
         }
+    }
+
+    // Blindscan the Belt
+
+    suspend fun loadArcInfo() {
+        val info = request("arc_info").decode(ArcInfo.serializer())
+        val ignored = request("arc_ignored")["ignored"].decode(ListSerializer(ArcIgnored.serializer()))
+        _state.update { it.copy(arcInfo = info, arcIgnored = ignored) }
+    }
+
+    /** Only what isn't null changes. The PC answers with all of it. */
+    suspend fun setArc(from: Double? = null, to: Double? = null, polarity: String? = null, peak: Boolean? = null, speed: Double? = null, places: List<ArcPlace> = emptyList()) {
+        val answer = command("arc_set") {
+            from?.let { putFrequency("from", it) }
+            to?.let { putFrequency("to", it) }
+            polarity?.let { put("polarity", it) }
+            peak?.let { put("peak", it) }
+            speed?.let { put("speed", it) }
+            if (places.isNotEmpty()) putJsonArray("satellites") {
+                for (p in places) addJsonObject {
+                    put("orbital", p.orbital)
+                    put("west", p.west)
+                    put("wanted", p.wanted)
+                    putJsonArray("skip") { p.skip.forEach { add(it) } }
+                }
+            }
+        }
+        _state.update { it.copy(arcInfo = answer.decode(ArcInfo.serializer())) }
+    }
+
+    suspend fun startArc(force: Boolean) { afterScan { command("arc_start") { if (force) put("force", true) } } }
+
+    suspend fun stopArc() { command("arc_stop") }
+
+    suspend fun dishIsThere() { command("arc_there") }
+
+    /** The profile of the other TSReader that will show it, or null, and how many seconds the dish needs. */
+    suspend fun tuneToArc(run: Int, item: Int, program: Int, pid: Int, force: Boolean): Pair<String?, Int> {
+        val answer = afterScan {
+            command("arc_tune") {
+                put("run", run); put("item", item)
+                if (program != 0) put("program", program)
+                if (pid != 0) put("pid", pid)
+                if (force) put("force", true)
+            }
+        }
+        return (answer["profile"] as? JsonPrimitive)?.contentOrNull to (answer.number("way") ?: 0)
+    }
+
+    suspend fun ignoreArc(run: Int, item: Int) {
+        command("arc_ignore") { put("run", run); put("item", item) }
+        loadArcInfo()
+    }
+
+    suspend fun dontIgnoreArc(one: ArcIgnored) {
+        command("arc_unignore") {
+            put("orbital", one.orbital); put("west", one.west); put("frequency", one.frequency); put("polarity", one.polarity); put("symbol_rate", one.symbolRate)
+        }
+        loadArcInfo()
     }
 
     /** [path] null: where recordings go now, empty: the drives. */

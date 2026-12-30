@@ -1073,6 +1073,7 @@ static void Request(CONNECTION * c, const char * pText, int nLength)
 	static const char * const szJobs[] = {"profiles", "instances", "start", "close"};
 	static const char * const szLogin[] = {"hello", "pair", "auth"};
 	static const char * const szInternal[] = {"open", "exit"};	// of the host to TSReader, never from an app
+	static const char * const szArcAllowed[] = {"arc_info", "arc_results", "arc_picture", "arc_ignored", "arc_stop"};
 	JSONVALUE * pRequest = Json_Parse(pText, nLength, c->fLoggedIn ? 8192 : 64);
 	const JSONVALUE * pID = Json_Get(pRequest, "id");
 	const char * szCommand = Json_GetString(pRequest, "cmd", "");
@@ -1124,6 +1125,9 @@ static void Request(CONNECTION * c, const char * pText, int nLength)
 		Command_Attach(c, pRequest, pID);
 	// Everything about the positioner needs the permission, also what this version doesn't know. Only stopping is always allowed
 	else if (strncmp(szCommand, "positioner", 10) == 0 && strcmp(szCommand, "positioner_stop") != 0 && !Devices_MayMoveDish(c->szDevice))
+		SendError(c, pID, "not_allowed", "This device may not move the dish. It can be allowed on the PC.");
+	// The same for Blindscan the Belt, but looking at what is there moves nothing
+	else if (strncmp(szCommand, "arc_", 4) == 0 && !IsOneOf(szCommand, szArcAllowed, _countof(szArcAllowed)) && !Devices_MayMoveDish(c->szDevice))
 		SendError(c, pID, "not_allowed", "This device may not move the dish. It can be allowed on the PC.");
 	else if (c->link.nState == LINK_NONE)
 		SendError(c, pID, "not_attached", "No TSReader is selected.");

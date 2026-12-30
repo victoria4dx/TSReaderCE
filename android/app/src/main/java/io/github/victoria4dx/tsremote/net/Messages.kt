@@ -68,6 +68,8 @@ data class Abilities(
     val folders: Boolean = false,
     val positions: Boolean = false,
     val keys: Boolean = false,
+    /** Blindscan the Belt: a motor and a tuner that can scan. */
+    val arc: Boolean = false,
 )
 
 @Immutable
@@ -240,6 +242,84 @@ data class ScanItem(
     val tsid: Int = 0,
     val services: List<ScanService> = emptyList(),
     val rough: Boolean = false,
+    /** Only from Blindscan the Belt: the profile of another tuner that has found it, and its pictures. */
+    val tuner: String = "",
+    val grab: Int = 0,
+    val pictures: List<ArcPicture> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ArcPicture(val program: Int = 0, val pid: Int = 0, val name: String = "", val state: String = "")
+
+/** A satellite with a stored position. [skip]: the tuners that don't scan it, by their number in [ArcInfo.tuners]. */
+@Immutable
+@Serializable
+data class ArcPlace(
+    val orbital: Double = 0.0,
+    val west: Boolean = false,
+    val name: String = "",
+    val position: Int = 0,
+    val wanted: Boolean = false,
+    val skip: List<Int> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ArcTuner(val name: String = "", val polarity: String = "", val from: Double = 0.0, val to: Double = 0.0, val motor: Boolean = false)
+
+/** What Blindscan the Belt will do, as it is stored in the profile. */
+@Immutable
+@Serializable
+data class ArcInfo(
+    val from: Double = 0.0,
+    val to: Double = 0.0,
+    val polarity: String = "",
+    val peak: Boolean = false,
+    val speed: Double = 1.0,
+    val tuners: List<ArcTuner> = emptyList(),
+    val satellites: List<ArcPlace> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ArcSatellite(
+    val orbital: Double = 0.0,
+    val west: Boolean = false,
+    val name: String = "",
+    val state: String = "",
+    val error: String = "",
+    val peak: String = "",
+    val count: Int = 0,
+    val locked: Int = 0,
+    val ignored: Int = 0,
+    val version: Long = 0,
+)
+
+/** Blindscan the Belt as it goes on. [run] is another number when the results have begun again. */
+@Immutable
+@Serializable
+data class Arc(
+    val active: Boolean = false,
+    val moving: Boolean = false,
+    val percent: Int = 0,
+    val message: String = "",
+    val waiting: Int = 0,
+    val run: Int = 0,
+    val version: Long = 0,
+    val satellites: List<ArcSatellite> = emptyList(),
+)
+
+/** A transponder that Blindscan the Belt leaves out. */
+@Immutable
+@Serializable
+data class ArcIgnored(
+    val orbital: Double = 0.0,
+    val west: Boolean = false,
+    val frequency: Double = 0.0,
+    val polarity: String = "",
+    @SerialName("symbol_rate") val symbolRate: Int = 0,
+    val name: String = "",
 )
 
 @Immutable

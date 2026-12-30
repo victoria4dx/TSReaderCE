@@ -1,4 +1,4 @@
-// record_ce.h - recordings without a dialog, for the remote control and the blind scan (TSReader CE). Only in the thread of the window
+// record_ce.h - recordings without a dialog, for the remote control and the blindscan (TSReader CE). Only in the thread of the window
 #ifndef RECORD_CE_H
 #define RECORD_CE_H
 

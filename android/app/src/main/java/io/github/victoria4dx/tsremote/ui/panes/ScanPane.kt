@@ -59,7 +59,7 @@ fun sortedScan(items: List<ScanItem>, order: ScanOrder): List<ScanItem> = when (
     ScanOrder.SNR -> items.sortedWith(compareByDescending<ScanItem> { it.snr ?: -100.0 }.thenBy { it.frequency })
 }
 
-/** The blind scan as a pane of its own. */
+/** The blindscan as a pane of its own. */
 @Composable
 fun ScanPane(state: UiState, actions: RemoteActions, modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(12.dp)) {
     val status = state.session.status
@@ -167,7 +167,15 @@ private fun ResultsHead(scan: Scan, results: ScanResults) {
 }
 
 @Composable
-private fun ScanRow(item: ScanItem, open: Boolean, onOpen: () -> Unit, onWatch: (Int, Int) -> Unit, onTune: () -> Unit) {
+internal fun ScanRow(
+    item: ScanItem,
+    open: Boolean,
+    onOpen: () -> Unit,
+    onWatch: (Int, Int) -> Unit,
+    more: (@Composable () -> Unit)? = null,
+    pictures: (@Composable () -> Unit)? = null,
+    onTune: () -> Unit,
+) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
@@ -179,18 +187,19 @@ private fun ScanRow(item: ScanItem, open: Boolean, onOpen: () -> Unit, onWatch: 
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.tuning_satellite, Format.frequency(item.frequency), item.polarity, item.symbolRate), style = MaterialTheme.typography.titleMedium.digits, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val names = item.services.joinToString { it.name.ifBlank { it.program.toString() } }
-                        val text = listOf(item.type, names.ifEmpty { item.network }).filter { it.isNotBlank() }.joinToString(" · ")
+                        val text = listOf(names.ifEmpty { item.network }, item.type).filter { it.isNotBlank() }.joinToString(" · ")
                         Text(text.ifEmpty { stringResource(R.string.scan_found_only) }, style = MaterialTheme.typography.bodyMedium, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (item.state == "checking") CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else ScanLevel(item)
                 }
-                IconButton(onOpen, Modifier.size(56.dp), enabled = item.services.isNotEmpty()) {
-                    if (item.services.isNotEmpty()) {
+                IconButton(onOpen, Modifier.size(56.dp), enabled = item.services.isNotEmpty() || more != null) {
+                    if (item.services.isNotEmpty() || more != null) {
                         Symbol(if (open) R.drawable.ic_expand_less else R.drawable.ic_expand_more, stringResource(if (open) R.string.hide_services else R.string.show_services))
                     }
                 }
             }
+            pictures?.invoke()
             if (open) {
                 Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     val facts = listOfNotNull(
@@ -199,9 +208,11 @@ private fun ScanRow(item: ScanItem, open: Boolean, onOpen: () -> Unit, onWatch: 
                         item.rate.takeIf { it > 0 }?.let { Format.rate(it) },
                         item.network.takeIf { it.isNotBlank() },
                         item.tsid.takeIf { it > 0 }?.let { "TSID $it" },
+                        item.tuner.takeIf { it.isNotBlank() },
                     )
                     if (facts.isNotEmpty()) Text(facts.joinToString(" · "), Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall.digits, color = quiet)
                     for (service in item.services) ServiceRow(service) { pid -> onWatch(service.program, pid) }
+                    more?.invoke()
                 }
             }
         }

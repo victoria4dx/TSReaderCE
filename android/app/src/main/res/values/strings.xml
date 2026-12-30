@@ -230,8 +230,8 @@
         <item quantity="other">%1$d transponders</item>
     </plurals>
 
-    <!-- Blind scan -->
-    <string name="scan">Blind scan</string>
+    <!-- Blindscan -->
+    <string name="scan">Blindscan</string>
     <string name="scan_from">From, MHz</string>
     <string name="scan_to">To, MHz</string>
     <string name="scan_last_range">Left empty, the PC takes the range of its last scan.</string>
@@ -245,7 +245,7 @@
     <string name="scan_nothing">Nothing was found</string>
     <string name="scan_found_only">Not checked yet</string>
     <string name="scan_not_possible">This tuner can’t scan</string>
-    <string name="scan_not_possible_hint">A blind scan needs a tuner that supports it.</string>
+    <string name="scan_not_possible_hint">A blindscan needs a tuner that supports it.</string>
     <string name="sort_by">Sort by</string>
     <string name="sort_frequency">Frequency</string>
     <string name="sort_snr">SNR</string>
@@ -255,6 +255,33 @@
         <item quantity="one">%1$d carrier</item>
         <item quantity="other">%1$d carriers</item>
     </plurals>
+
+    <!-- Blindscan the Belt -->
+    <string name="arc">Belt scan</string>
+    <string name="arc_title">Blindscan the Belt</string>
+    <string name="arc_start">Scan the belt</string>
+    <string name="arc_there">The dish is there</string>
+    <string name="arc_moves">The dish moves there, %1$s s</string>
+    <string name="arc_moving">The dish is moving</string>
+    <string name="arc_peak">Find the best level at every satellite</string>
+    <string name="arc_speed">Speed of the dish, ° per second</string>
+    <string name="arc_satellites">Satellites</string>
+    <string name="arc_satellites_count">%1$d of %2$d</string>
+    <string name="arc_satellites_none">No satellite has a stored position yet. They are assigned under “Dish”.</string>
+    <string name="arc_all">All</string>
+    <string name="arc_nobody">Not scanned: no tuner is chosen</string>
+    <string name="arc_tuners_hint">Tap a tuner to leave it out at this satellite.</string>
+    <string name="arc_tuner_motor">%1$s, moves the dish</string>
+    <string name="arc_not_possible">Not possible with this tuner</string>
+    <string name="arc_not_possible_hint">It needs a tuner that can scan and a dish with a motor.</string>
+    <string name="arc_wait">Waiting</string>
+    <string name="arc_running">Being scanned</string>
+    <string name="arc_partly">Stopped</string>
+    <string name="arc_left_out">%1$d left out</string>
+    <string name="arc_pictures">%1$d pictures are still being made</string>
+    <string name="arc_ignore">Leave this transponder out from now on</string>
+    <string name="arc_ignored">Transponders that are left out</string>
+    <string name="arc_unignore">Scan it again</string>
 
     <!-- Programs -->
     <string name="programs_search">Search</string>

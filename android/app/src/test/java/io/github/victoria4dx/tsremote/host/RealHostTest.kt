@@ -19,7 +19,9 @@ import io.github.victoria4dx.tsremote.session.LinkState
 import io.github.victoria4dx.tsremote.ui.Message
 import io.github.victoria4dx.tsremote.ui.Question
 import io.github.victoria4dx.tsremote.ui.RemoteViewModel
+import io.github.victoria4dx.tsremote.ui.TunePart
 import io.github.victoria4dx.tsremote.ui.UiState
+import io.github.victoria4dx.tsremote.ui.arcKey
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -54,7 +56,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class RealHostTest {
     @get:Rule
-    val limit: Timeout = Timeout.seconds(300)
+    val limit: Timeout = Timeout.seconds(420)
 
     @get:Rule
     val folder = TemporaryFolder()
@@ -206,6 +208,22 @@ class RealHostTest {
             ui { model.goToOrbital(170.0, false) }
             step("below the horizon") { messages.any { it.text?.contains("horizon") == true } }
             ui { model.storePosition(3); model.answer(true); model.stopDish() }
+
+            // Blindscan the Belt with one satellite. Its position is in the registry of the PC
+            ui { model.openTunePart(TunePart.ARC); model.showsArc(true); model.loadArcInfo() }
+            step("the satellites with a position") { state.session.arcInfo?.satellites?.any { it.orbital == 99.0 && it.position == 1 } == true && status!!.can.arc }
+            ui { model.setArcPlaces(state.session.arcInfo!!.satellites.map { it.copy(wanted = it.orbital == 99.0) }) }
+            step("only one is wanted") { state.session.arcInfo!!.satellites.single { it.wanted }.orbital == 99.0 }
+            ui { model.startArc(11700.0, 12200.0, "both", false, 3.0) }
+            step("the belt scan runs") { state.session.arc.active }
+            step("the belt scan has ended", 120) { !state.session.arc.active && state.session.arc.waiting == 0 && (state.session.arcItems[0]?.size ?: 0) >= 4 }
+            val feed = state.session.arcItems[0]!!.first { it.pictures.any { picture -> picture.state == "there" } }
+            val picture = feed.pictures.indexOfFirst { it.state == "there" }
+            ui { model.wantArcPicture(feed, picture) }
+            step("a picture of a feed") { arcKey(state.session.arc.run, feed, picture) in model.thumbnails.arc }
+            ui { model.tuneToArc(feed, feed.pictures[picture].program, feed.pictures[picture].pid) }
+            step("the feed is tuned", 40) { status?.lock == true && status?.program == feed.pictures[picture].program && kotlin.math.abs(status!!.tuning.frequency - feed.frequency) < 1.5 }
+            ui { model.showsArc(false) }
 
             ui { model.openProfile(state.session.profiles.first { it.name == second }) }
             step("the tuner is in use") { (state.question?.about as? Question.About.TunerInUse)?.holders?.singleOrNull()?.profile == first }

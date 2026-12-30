@@ -355,6 +355,33 @@ class SessionTest {
     }
 
     @Test
+    fun `scans the arc, with the transponders of every satellite`() {
+        startAndAttach()
+        run { session.loadArcInfo() }
+        val info = state.arcInfo!!
+        assertEquals(listOf("H", "V"), info.tuners.map { it.polarity })
+        run { session.setArc(places = listOf(info.satellites[3].copy(wanted = false), info.satellites[2].copy(skip = listOf(1)))) }
+        assertEquals(listOf(true, true, true, false), state.arcInfo!!.satellites.map { it.wanted })
+        assertEquals(listOf(1), state.arcInfo!!.satellites[2].skip)
+        run { session.arcVisible = true; session.startArc(false) }
+        await("first results during the scan") { state.arc.active && state.arcItems[0]?.isNotEmpty() == true }
+        assertEquals("busy", refusal { session.setArc(peak = true) })
+        await("the scan is done", 30) { !state.arc.active && state.arcItems.size == 3 && state.arcItems.values.all { it.size == 2 } }
+        val item = state.arcItems[1]!!.first()
+        run { session.ignoreArc(state.arc.run, item.index) }
+        assertEquals(item.frequency, state.arcIgnored.single().frequency, 0.01)
+        await("one less") { state.arcItems[1]?.size == 1 }
+        run { session.dontIgnoreArc(state.arcIgnored.single()) }
+        assertTrue(state.arcIgnored.isEmpty())
+        assertEquals("not_available", refusal { session.tuneToArc(state.arc.run + 1, 0, 0, 0, false) })
+        val run = state.arc.run
+        run { session.startArc(false) }
+        await("the old results are gone") { state.arc.run == run + 1 && state.arcItems.values.sumOf { it.size } < 2 }
+        run { session.stopArc() }
+        await("stopped", 5) { !state.arc.active }
+    }
+
+    @Test
     fun `the PC waits with a window open`() {
         startAndAttach()
         host.tell("dialog", "title" to "Record")

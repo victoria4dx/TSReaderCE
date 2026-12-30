@@ -1,7 +1,7 @@
 # TSReader Remote for Android
 
 Remote control of TSReader on a PC, from a phone, a foldable or a tablet: live picture, signal level, programs and PIDs,
-guide, recording, tuning, blind scan and the motor of the dish. The app talks to *TSReader Remote* on the PC
+guide, recording, tuning, blindscan, Blindscan the Belt and the motor of the dish. The app talks to *TSReader Remote* on the PC
 (`../TSReader_Remote`), and only to it. The protocol between the two is described in `../TSReader_Remote/PROTOCOL.md`.
 
 - Android 8.0 (API 26) or later, target Android 17 (API 37)

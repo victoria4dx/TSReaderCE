@@ -1,7 +1,7 @@
-// arcscan_ce.c - "Blindscan the Arc", see arcscan_ce.h
+// arcscan_ce.c - "Blindscan the Belt", see arcscan_ce.h
 //
 // The settings are in the key ArcScan of the profile. In its key Ignored each transponder is a value: "3020 4160000 H 29994" with its name.
-// The other tuners are the values Tuner1, Tuner2 ...: "V 3700 4200 3.7m C-V #1"
+// The other tuners are the values Tuner1, Tuner2 ...: "V 3700 4200 3.7m C-V #1". Skip0, Skip1 ... are the satellites that a tuner leaves out
 #include <windows.h>
 #include <commctrl.h>
 #include <stdio.h>
@@ -159,6 +159,80 @@ ARCPROFILE * ArcScan_ListProfiles(int * pnCount)
 static char * szWindowValue[4] = {"WindowX", "WindowY", "WindowW", "WindowH"};
 static char cPolarities[] = "VHBN";		// SCAN_VERTICAL, SCAN_HORIZONTAL, SCAN_BOTH, SCAN_NONE
 
+// The lists of satellites have four digits for each one
+static BOOL HasOrbital(const char * szList, int nOrbital)
+{
+	char szOrbital[16];
+
+	sprintf(szOrbital, "%04d", nOrbital);
+	return strstr(szList, szOrbital) != NULL;
+}
+
+BOOL ArcScan_IsWanted(const ARCSETTINGS * p, int nOrbital)
+{
+	return !p->fSatellites || HasOrbital(p->szSatellites, nOrbital);
+}
+
+BOOL ArcScan_IsSkipped(const ARCSETTINGS * p, int nTuner, int nOrbital)
+{
+	return HasOrbital(nTuner == 0 ? p->szSkip : p->tuner[nTuner - 1].szSkip, nOrbital);
+}
+
+void ArcScan_SetSkipped(ARCSETTINGS * p, int nTuner, int nOrbital, BOOL f)
+{
+	char * szList = nTuner == 0 ? p->szSkip : p->tuner[nTuner - 1].szSkip, * sz;
+	char szOrbital[16];
+	int nLength = (int)strlen(szList);
+
+	if (f == HasOrbital(szList, nOrbital))
+		return;
+	sprintf(szOrbital, "%04d", nOrbital);
+	if (f)
+	{
+		if (nLength < ARC_SKIP_SIZE - 8)
+			sprintf(szList + nLength, "%s%s", nLength > 0 ? "," : "", szOrbital);
+		return;
+	}
+	sz = strstr(szList, szOrbital);
+	if (sz[4] == ',')
+		memmove(sz, sz + 5, strlen(sz + 5) + 1);
+	else if (sz > szList)
+		sz[-1] = '\0';
+	else
+		szList[0] = '\0';
+}
+
+BOOL ArcScan_HasTuner(const ARCSETTINGS * p, int nOrbital)
+{
+	int i;
+
+	for (i = 0; i <= p->nTuners; i++)
+		if ((i == 0 ? p->nPolarity : p->tuner[i - 1].nPolarity) != SCAN_NONE && !ArcScan_IsSkipped(p, i, nOrbital))
+			return TRUE;
+	return FALSE;
+}
+
+static void ReadSkip(HKEY hKey, int nTuner, char * szSkip)
+{
+	char szName[16];
+	DWORD dwType, dwSize = ARC_SKIP_SIZE - 1;
+
+	sprintf(szName, "Skip%d", nTuner);
+	if (RegQueryValueEx(hKey, szName, NULL, &dwType, (BYTE *)szSkip, &dwSize) != ERROR_SUCCESS || dwType != REG_SZ)
+		szSkip[0] = '\0';
+}
+
+static void WriteSkip(HKEY hKey, int nTuner, const char * szSkip)
+{
+	char szName[16];
+
+	sprintf(szName, "Skip%d", nTuner);
+	if (szSkip[0] != '\0')
+		RegSetValueEx(hKey, szName, 0, REG_SZ, (BYTE *)szSkip, (DWORD)strlen(szSkip) + 1);
+	else
+		RegDeleteValue(hKey, szName);
+}
+
 void ArcScan_GetSettings(ARCSETTINGS * p)
 {
 	HKEY hKey = OpenKey("\\ArcScan");
@@ -184,6 +258,7 @@ void ArcScan_GetSettings(ARCSETTINGS * p)
 		p->nWindow[i] = ReadNumber(hKey, szWindowValue[i], 0);
 	nTuners = ReadNumber(hKey, "Tuners", 0);
 	p->nMotor = ReadNumber(hKey, "MotorTuner", 0);
+	ReadSkip(hKey, 0, p->szSkip);
 	for (i = 1; i <= nTuners && i < ARC_MAX_TUNERS; i++)
 	{
 		ARCTUNER * q = &p->tuner[p->nTuners];
@@ -197,6 +272,7 @@ void ArcScan_GetSettings(ARCSETTINGS * p)
 			break;						// the numbers of the ones after it wouldn't be right
 		q->nPolarity = (int)(strchr(cPolarities, cPolarity) - cPolarities);
 		lstrcpyn(q->szProfile, szValue + nLength + 1, sizeof(q->szProfile));
+		ReadSkip(hKey, i, q->szSkip);
 		p->nTuners++;
 	}
 	if (p->nMotor < 0 || p->nMotor > p->nTuners)
@@ -221,6 +297,7 @@ void ArcScan_SaveSettings(const ARCSETTINGS * p)
 		WriteNumber(hKey, szWindowValue[i], p->nWindow[i]);
 	WriteNumber(hKey, "Tuners", p->nTuners);
 	WriteNumber(hKey, "MotorTuner", p->nMotor);
+	WriteSkip(hKey, 0, p->szSkip);
 	for (i = 1; i < ARC_MAX_TUNERS; i++)
 	{
 		const ARCTUNER * q = &p->tuner[i - 1];
@@ -232,6 +309,7 @@ void ArcScan_SaveSettings(const ARCSETTINGS * p)
 			RegSetValueEx(hKey, szName, 0, REG_SZ, (BYTE *)szValue, (DWORD)strlen(szValue) + 1);
 		else
 			RegDeleteValue(hKey, szName);
+		WriteSkip(hKey, i, i <= p->nTuners ? q->szSkip : "");
 	}
 	RegCloseKey(hKey);
 }
@@ -780,6 +858,11 @@ static int PolarityOf(int nTuner)
 	return nTuner == 0 ? settings.nPolarity : settings.tuner[nTuner - 1].nPolarity;
 }
 
+static BOOL Scans(int nTuner, int nSatellite)	// not that it still works
+{
+	return PolarityOf(nTuner) != SCAN_NONE && !ArcScan_IsSkipped(&settings, nTuner, state.pSatellites[nSatellite].nOrbital);
+}
+
 const char * ArcScan_GetProfileOf(int nTuner)
 {
 	return settings.tuner[nTuner - 1].szProfile;
@@ -956,7 +1039,9 @@ static char * MoveDish(int nSatellite, BOOL fPeak)
 		nDishOrbital = p->nOrbital;
 		GetTuner(szDishTuner);
 		nDishMoves = Positioner_GetMoves();
-		if (fPeak)
+		if (fPeak && PolarityOf(settings.nMotor) != SCAN_NONE && !Scans(settings.nMotor, nSatellite))
+			SetPeak(p, "not peaked, the tuner that moves the dish doesn't scan here");
+		else if (fPeak)
 		{
 			job.nKind = ARC_JOB_PEAK;
 			fOK = DoAlone(settings.nMotor, &job);
@@ -973,32 +1058,43 @@ static void Search(int nSatellite, char * szErrors, int nSize)
 
 	szErrors[0] = '\0';
 	for (i = 1; i <= settings.nTuners; i++)
-		if (tuner[i].fUsed && PolarityOf(i) != SCAN_NONE)
+		if (tuner[i].fUsed && Scans(i, nSatellite))
 			Begin(i, &job);
-	if (PolarityOf(0) != SCAN_NONE)
+	if (Scans(0, nSatellite))
 		Begin(0, &job);
 	fSearching = TRUE;
 	Finish(&job);
 	fSearching = FALSE;
 	for (i = 0; i <= settings.nTuners; i++)
 	{
+		if (!Scans(i, nSatellite))
+			continue;
 		if (tuner[i].fDropped)
 			strcpy(tuner[i].szError, "not scanned, this tuner has failed before");	// it's missing in the results of each satellite
-		else if (!tuner[i].fUsed || PolarityOf(i) == SCAN_NONE)
-			continue;
 		tuner[i].nFailures = tuner[i].szError[0] != '\0' ? tuner[i].nFailures + 1 : 0;
 		if (tuner[i].nFailures > 0 && (int)strlen(szErrors) < nSize - 20)
 			_snprintf(szErrors + strlen(szErrors), nSize - strlen(szErrors) - 1, "%s%s", szErrors[0] != '\0' ? ", " : "", TunerError(i, tuner[i].szError));
 	}
 }
 
-static int CountTuners()				// that scan and work
+static int CountTuners(int nSatellite)	// that scan it and work
 {
 	int i, n = 0;
 
 	for (i = 0; i <= settings.nTuners; i++)
-		n += tuner[i].fUsed && PolarityOf(i) != SCAN_NONE && tuner[i].nFailures == 0;
+		n += tuner[i].fUsed && Scans(i, nSatellite) && tuner[i].nFailures == 0;
 	return n;
+}
+
+static BOOL IsAnyLeft(int nSatellite)	// a tuner for this one or the ones after it that hasn't failed again and again
+{
+	int i;
+
+	for (; nSatellite < state.nSatellites; nSatellite++)
+		for (i = 0; i <= settings.nTuners; i++)
+			if (tuner[i].fUsed && Scans(i, nSatellite) && tuner[i].nFailures < MAX_FAILURES)
+				return TRUE;
+	return FALSE;
 }
 
 static BOOL GetStrongestOf(int nSatellite, SCANITEM * pItem)	// that this tuner has received
@@ -1052,19 +1148,28 @@ static char * RunScan()
 {
 	SCANITEM strongest;
 	char * szError, szErrors[300];
-	int i, nErrors = 0;
+	int i, j, nErrors = 0;
 
 	memset(tuner, 0, sizeof(tuner));
 	for (i = 0; i <= settings.nTuners; i++)
-		tuner[i].fUsed = i == 0 || i == settings.nMotor || PolarityOf(i) != SCAN_NONE;
+	{
+		tuner[i].fUsed = i == 0 || i == settings.nMotor;
+		for (j = 0; j < state.nSatellites; j++)
+			tuner[i].fUsed |= Scans(i, j);
+	}
 	szError = StartTuners();
 	if (szError != NULL)
 		return szError;
 	for (i = 0; i < state.nSatellites && !BlindScan_IsStopping(); i++)
 	{
 		ARCSATELLITE * p = &state.pSatellites[i];
-		int j;
+		BOOL fMoved;
 
+		if (!ArcScan_HasTuner(&settings, p->nOrbital))
+		{
+			SetState(p, ARC_FAILED, "not scanned, no tuner is chosen for it");	// no reason to move the dish
+			continue;
+		}
 		ArcScan_Lock();
 		state.nCurrent = i;
 		nPercentFirst = 0;
@@ -1074,18 +1179,19 @@ static char * RunScan()
 		BlindScan_Clear();				// the dish leaves them
 		szErrors[0] = '\0';
 		szError = MoveDish(i, settings.fPeak);
+		fMoved = szError == NULL;
 		if (szError == NULL && !BlindScan_IsStopping())
 		{
 			nPercentFirst += nPercentPart;
 			nPercentPart = 100 - nPercentFirst;
 			Search(i, szErrors, sizeof(szErrors));
-			if (CountTuners() == 0)
+			if (CountTuners(i) == 0)
 				szError = szErrors;
 		}
 		SetState(p, BlindScan_IsStopping() ? ARC_STOPPED : szError != NULL ? ARC_FAILED : ARC_DONE, BlindScan_IsStopping() ? NULL : szError != NULL ? szError : szErrors);
 		// One satellite may be behind a tree, but when it goes on like this the tuner is the problem
 		nErrors = szError != NULL ? nErrors + 1 : 0;
-		if (nErrors == MAX_FAILURES)
+		if (nErrors >= MAX_FAILURES && (!fMoved || !IsAnyLeft(i + 1)))
 			break;
 		for (j = 1; j <= settings.nTuners; j++)
 			if (tuner[j].fUsed && j != settings.nMotor && tuner[j].nFailures >= MAX_FAILURES)
@@ -1112,6 +1218,8 @@ char * ArcScan_Run()
 
 	if (ArcLink_IsTuner())
 		return RunTuner();
+	ArcScan_Lock();						// until ArcScan_Start() has set the number of the run: the results of the other tuners come with it
+	ArcScan_Unlock();
 	fSearching = fOwnWork = FALSE;
 	szError = nTuneItem != -1 ? RunForTuning() : RunScan();
 	for (i = 1; i <= settings.nTuners; i++)
@@ -1363,6 +1471,16 @@ static int Check(int nMotor)
 	return nResult == SCAN_OK && nMotor == 0 && !Positioner_IsSupported() ? SCAN_NOT_SUPPORTED : nResult;
 }
 
+BOOL ArcScan_IsSupported()
+{
+	ARCSETTINGS s;
+
+	if (BlindScan_IsSupported() != SCAN_OK || Positioner_IsSupported())
+		return Check(0) == SCAN_OK;
+	ArcScan_GetSettings(&s);
+	return s.nMotor > 0;
+}
+
 int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTINGS * pSettings, BOOL fForce)
 {
 	ARCSATELLITE * pOldSatellites, * pNew;
@@ -1424,6 +1542,34 @@ int ArcScan_Start(const ARCSATELLITE * pSatellites, int nCount, const ARCSETTING
 	}
 	free(ppOldItems);
 	free(pOldSatellites);
+	return nResult;
+}
+
+int ArcScan_StartSaved(BOOL fForce)
+{
+	ARCSETTINGS s;
+	ARCSATELLITE * p;
+	int i, nCount, nWanted = 0, nResult = ARC_NOTHING_CHOSEN, nFrom, nTo;
+	BOOL fScans = FALSE;
+
+	ArcScan_GetSettings(&s);
+	BlindScan_GetRange(&nFrom, &nTo);
+	if (s.nFrom <= 0)
+		s.nFrom = nFrom;
+	if (s.nTo <= 0)
+		s.nTo = nTo;
+	if (s.nPolarity == -1)
+		s.nPolarity = SCAN_BOTH;
+	p = ArcScan_GetSatellites(&s, &nCount);
+	for (i = 0; p != NULL && i < nCount; i++)
+		if (ArcScan_IsWanted(&s, p[i].nOrbital))
+		{
+			fScans |= ArcScan_HasTuner(&s, p[i].nOrbital);
+			p[nWanted++] = p[i];
+		}
+	if (fScans)
+		nResult = s.nFrom <= 0 || s.nTo <= 0 ? SCAN_BAD_RANGE : ArcScan_Start(p, nWanted, &s, fForce);
+	free(p);
 	return nResult;
 }
 
@@ -1507,7 +1653,7 @@ void ArcScan_Ended()
 	fRunning = FALSE;
 }
 
-// What all tuners are doing. The text of this one is in the state of the blind scan
+// What all tuners are doing. The text of this one is in the state of the blindscan
 static void AllTuners(SCANSTATE * p, char * szText, int nSize, int * pnPercent)
 {
 	int i, nSum = 0, nCount = 0;
@@ -1515,7 +1661,7 @@ static void AllTuners(SCANSTATE * p, char * szText, int nSize, int * pnPercent)
 	szText[0] = '\0';
 	if (fOwnWork || !(fSearching || settings.nMotor > 0))
 		lstrcpyn(szText, p->szMessage, nSize);
-	if (fSearching && PolarityOf(0) != SCAN_NONE)
+	if (fSearching && Scans(0, state.nCurrent))
 	{
 		nSum += fOwnWork ? p->nPercent : 100;
 		nCount++;
@@ -1535,7 +1681,7 @@ static void AllTuners(SCANSTATE * p, char * szText, int nSize, int * pnPercent)
 			_snprintf(szText + strlen(szText), nSize - strlen(szText), "%s%s", szText[0] != '\0' ? "  |  " : "", status.szText);
 			szText[nSize - 1] = '\0';
 		}
-		if (fSearching ? tuner[i].fUsed && PolarityOf(i) != SCAN_NONE : i == settings.nMotor)
+		if (fSearching ? tuner[i].fUsed && Scans(i, state.nCurrent) : i == settings.nMotor)
 		{
 			nSum += fWorking ? status.nPercent : 100;
 			nCount++;

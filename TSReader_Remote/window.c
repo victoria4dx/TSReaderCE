@@ -10,6 +10,7 @@
 #include "remote.h"
 #include "crypto.h"
 #include "qr_ce.h"
+#include "../dark_ce.h"
 #include "resource.h"
 
 #define TITLE L"TSReader Remote"
@@ -457,7 +458,7 @@ static void DrawQR(const DRAWITEMSTRUCT * pDraw)
 	HBRUSH hBlack = GetStockObject(BLACK_BRUSH);
 	int nSize = min(pDraw->rcItem.right, pDraw->rcItem.bottom), nModule, nOffset, i, j;
 
-	FillRect(pDraw->hDC, &pDraw->rcItem, fQR ? (HBRUSH)GetStockObject(WHITE_BRUSH) : GetSysColorBrush(COLOR_BTNFACE));
+	FillRect(pDraw->hDC, &pDraw->rcItem, fQR ? (HBRUSH)GetStockObject(WHITE_BRUSH) : Dark_Brush(COLOR_BTNFACE));
 	if (!fQR)
 		return;
 	nModule = max(nSize / (qr.nSize + 2 * QR_BORDER), 1);
@@ -888,6 +889,7 @@ static INT_PTR CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 		}
 		return TRUE;
 	case WM_TIMER:
+		Dark_Refresh();					// it's an option of TSReader
 		Refresh();
 		return TRUE;
 	case WM_CTLCOLORSTATIC:
@@ -899,9 +901,9 @@ static INT_PTR CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			GetStateText(szState, _countof(szState), &fGood, &fBad);
 			if (fGood || fBad)
 			{
-				SetTextColor((HDC)wParam, fGood ? COLOR_GOOD : COLOR_BAD);
+				SetTextColor((HDC)wParam, Dark_Text(fGood ? COLOR_GOOD : COLOR_BAD));
 				SetBkMode((HDC)wParam, TRANSPARENT);
-				return (INT_PTR)GetSysColorBrush(COLOR_BTNFACE);
+				return (INT_PTR)Dark_Brush(COLOR_BTNFACE);
 			}
 		}
 		return FALSE;
@@ -976,6 +978,7 @@ void Window_Show()
 {
 	if (hDlgMain == NULL)
 		return;
+	Dark_Refresh();
 	Refresh();
 	SetTimer(hDlgMain, TIMER_REFRESH, 3000, NULL);
 	ShowDialog(hDlgMain);
@@ -990,6 +993,7 @@ static void ShowMenu(int x, int y)
 	HMENU hMenu = LoadMenuW(hInstance, MAKEINTRESOURCEW(IDM_TRAY));
 	HMENU hPopup = GetSubMenu(hMenu, 0);
 
+	Dark_Refresh();
 	SetMenuDefaultItem(hPopup, ID_TRAY_OPEN, FALSE);
 	ModifyMenuW(hPopup, ID_TRAY_PAUSE, MF_BYCOMMAND | (settings.fEnabled ? 0 : MF_GRAYED), ID_TRAY_PAUSE, fPaused ? L"&Resume" : L"&Pause");
 	SetForegroundWindow(hWndTray);		// otherwise the menu stays when somebody clicks beside it
@@ -1098,6 +1102,7 @@ BOOL Window_Create(HINSTANCE hNewInstance)
 		return FALSE;					// started with Windows, but there is nothing to do
 	LoadIconMetric(hInstance, MAKEINTRESOURCEW(IDI_REMOTE), LIM_LARGE, &hIconLarge);
 	LoadIconMetric(hInstance, MAKEINTRESOURCEW(IDI_REMOTE), LIM_SMALL, &hIconSmall);
+	Dark_Start();
 	uTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 	wc.lpfnWndProc = TrayWndProc;
 	wc.hInstance = hInstance;

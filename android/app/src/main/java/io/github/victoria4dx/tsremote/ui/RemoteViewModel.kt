@@ -15,6 +15,8 @@ import io.github.victoria4dx.tsremote.data.ThemeChoice
 import io.github.victoria4dx.tsremote.live.LiveController
 import io.github.victoria4dx.tsremote.live.PlayerEngine
 import io.github.victoria4dx.tsremote.live.Quality
+import io.github.victoria4dx.tsremote.net.ArcIgnored
+import io.github.victoria4dx.tsremote.net.ArcPlace
 import io.github.victoria4dx.tsremote.net.HostAddress
 import io.github.victoria4dx.tsremote.net.HostLink
 import io.github.victoria4dx.tsremote.net.OtherCertificateException
@@ -24,6 +26,7 @@ import io.github.victoria4dx.tsremote.net.Profile
 import io.github.victoria4dx.tsremote.net.Program
 import io.github.victoria4dx.tsremote.net.RemoteException
 import io.github.victoria4dx.tsremote.net.Satellite
+import io.github.victoria4dx.tsremote.net.ScanItem
 import io.github.victoria4dx.tsremote.net.isPairingCode
 import io.github.victoria4dx.tsremote.net.normalizePairingCode
 import io.github.victoria4dx.tsremote.net.protocolJson
@@ -50,12 +53,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.put
 
 /** The connection stays for a while when the app goes to the background, for a quick look at something else. */
@@ -64,6 +69,11 @@ private const val THUMBNAIL_WIDTH = 320
 /** Milliseconds until a preview picture is asked for again, and after an answer without one. */
 private const val THUMBNAIL_AGE = 18_000L
 private const val THUMBNAIL_RETRY = 4_000L
+
+/** So many pictures of Blindscan the Belt are kept, the others are loaded again when they are needed. */
+private const val ARC_PICTURES = 150
+/** Until another TSReader has started and shows what the dish was moved for, and until it knows its programs. */
+private const val OTHER_TIME = 60_000L
 
 private const val KEY_HOST = "host"
 private const val KEY_PROFILE = "profile"
@@ -127,6 +137,11 @@ class RemoteViewModel(
     }
 
     private val previews = HashMap<Int, Preview>()
+
+    private var arcVisible = false
+    private val arcAsked = HashSet<String>()
+    private val arcOrder = ArrayDeque<String>()
+    private var followJob: Job? = null
 
     /** What is being loaded for the screen, and what the user has already been told about. */
     private val loading = HashSet<String>()
@@ -197,6 +212,7 @@ class RemoteViewModel(
                     .distinctUntilChanged().collect(::takeAttached)
             }
             // Other transponders often have the same program numbers
+            launch { new.state.map { it.arc.run }.distinctUntilChanged().collect { arcAsked.clear(); arcOrder.clear(); thumbnails.arc.clear() } }
             launch { new.state.map { it.tuned }.distinctUntilChanged().collect { forgetThumbnails() } }
         }
         if (visible) new.start()
@@ -209,8 +225,17 @@ class RemoteViewModel(
         previews.clear()
     }
 
+    private fun forgetArc() {
+        followJob?.cancel()
+        thumbnails.arc.clear()
+        arcOrder.clear()
+        arcAsked.clear()
+    }
+
     private fun takeAttached(now: Attached) {
         forgetThumbnails()
+        forgetArc()
+        session?.arcVisible = arcVisible
         if (now.instance == 0) {
             live.stop()
             _state.update { it.copy(recent = emptyList(), guide = GuideState(), key = null, folders = null) }
@@ -742,6 +767,94 @@ class RemoteViewModel(
             if (session.state.value.status?.can?.video == true) startLive()
         }
     }
+
+    // Blindscan the Belt
+
+    override fun showsArc(visible: Boolean) {
+        arcVisible = visible
+        session?.arcVisible = visible
+    }
+
+    override fun loadArcInfo() = load("arc") { it.loadArcInfo() }
+
+    override fun setArcPlaces(places: List<ArcPlace>) = command { it.setArc(places = places) }
+
+    override fun startArc(from: Double?, to: Double?, polarity: String?, peak: Boolean, speed: Double?) = commandWithForce { session, force ->
+        session.setArc(from, to, polarity, peak, speed)
+        session.startArc(force)
+    }
+
+    override fun stopArc() = command { it.stopArc() }
+
+    override fun dishIsThere() = command { it.dishIsThere() }
+
+    override fun tuneToArc(item: ScanItem, program: Int, pid: Int) = commandWithForce { session, force ->
+        val run = session.state.value.arc.run
+        val attached = session.state.value.attached
+        val (profile, way) = session.tuneToArc(run, item.index, program, pid, force)
+        if (way > 0) _messages.tryEmit(Message(resource = R.string.arc_moves, argument = way.toString()))
+        if (program != 0) openSection(Section.LIVE)
+        if (profile != null) follow(session, attached, profile, item, way, program, pid)
+        else if (program != 0 && session.state.value.status?.can?.video == true) startLive()
+    }
+
+    /** The other tuner of the dish has a TSReader of its own. The app goes there when it shows the transponder. */
+    private fun follow(session: RemoteSession, attached: Int, profile: String, item: ScanItem, way: Int, program: Int, pid: Int) {
+        followJob?.cancel()
+        // Going to the other one ends what belongs to this one, but not this
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                delay(way * 1_000L)
+                val other = withTimeoutOrNull(OTHER_TIME) {
+                    session.state.map { s -> s.profiles.firstOrNull { it.running && it.instance != 0 && (it.name == profile || it.title == profile) } }.first { it != null }
+                } ?: return@launch
+                if (session.state.value.attached != attached) return@launch
+                followJob = null
+                session.attach(other.instance)
+                if (program == 0) return@launch
+                startLive()
+                withTimeoutOrNull(OTHER_TIME) {
+                    session.state.first { s ->
+                        s.attached != other.instance || s.status?.lock == true && kotlin.math.abs(s.status.tuning.frequency - item.frequency) < 1.5 && s.programs.any { it.program == program }
+                    }
+                } ?: return@launch
+                if (session.state.value.attached == other.instance) session.select(program, pid)
+            } catch (e: RemoteException) {
+                report(e)
+            } catch (e: IOException) {
+                report(e)
+            }
+        }
+        followJob = job
+        job.start()
+    }
+
+    override fun wantArcPicture(item: ScanItem, picture: Int) {
+        val session = session ?: return
+        val run = session.state.value.arc.run
+        val key = arcKey(run, item, picture)
+        if (!session.state.value.ready || key in thumbnails.arc || !arcAsked.add(key)) return
+        viewModelScope.launch {
+            try {
+                val bitmap = thumbnailTurns.withPermit {
+                    val answer = session.request("arc_picture") { put("run", run); put("item", item.index); put("picture", picture) }
+                    withContext(Dispatchers.Default) { decodePicture(answer.text("jpeg")) }
+                }
+                if (bitmap == null || key !in arcAsked) return@launch
+                thumbnails.arc[key] = bitmap.asImageBitmap()
+                arcOrder.addLast(key)
+                if (arcOrder.size > ARC_PICTURES) arcOrder.removeFirst().let { thumbnails.arc.remove(it); arcAsked.remove(it) }
+            } catch (_: RemoteException) {
+                // It isn't there any more
+            } catch (_: IOException) {
+                arcAsked.remove(key)
+            }
+        }
+    }
+
+    override fun ignoreArc(item: ScanItem) = command { it.ignoreArc(it.state.value.arc.run, item.index) }
+
+    override fun dontIgnoreArc(one: ArcIgnored) = command { it.dontIgnoreArc(one) }
 
     // Dish
 
